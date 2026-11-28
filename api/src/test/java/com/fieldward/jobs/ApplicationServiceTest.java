@@ -45,4 +45,12 @@ class ApplicationServiceTest {
         assertThatThrownBy(() -> service.updateProgress(7, 1, "INVALID", "request-2")).isInstanceOf(RuntimeException.class);
         verifyNoMoreInteractions(store);
     }
+    @Test void modelSuggestionsMustBeGroundedAndUseTheCurrentAccountAndTurnKey() {
+        when(jobs.listActive()).thenReturn(List.of(job("https://example.com/job")));
+        assertThat(service.updateFromInterpretation(7, "我昨天投了岗位", "mentor-turn:5", "岗位", "APPLIED")).contains("已更新");
+        verify(store).updateProgress(7, 1, "APPLIED", "mentor-turn:5");
+        assertThat(service.updateFromInterpretation(8, "我想投岗位", "mentor-turn:6", "岗位", "APPLIED")).contains("明确");
+        assertThat(service.updateFromInterpretation(8, "我昨天投了岗位", "mentor-turn:7", "岗位", "OFFER")).contains("明确");
+        verifyNoMoreInteractions(store);
+    }
 }

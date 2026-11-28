@@ -35,6 +35,15 @@ public class ApplicationService {
         String title = available.stream().filter(job -> job.id() == intent.jobId()).findFirst().orElseThrow().title();
         return "已更新「" + title + "」的投递进度：" + switch (intent.status()) { case "APPLIED" -> "已投递"; case "INTERVIEW" -> "面试中"; case "OFFER" -> "已获录用"; case "REJECTED" -> "未通过"; default -> "已撤回"; } + "。";
     }
+    public boolean mayDescribeProgress(String message) { return ApplicationMessage.mayDescribeProgress(message); }
+
+    @Transactional public String updateFromInterpretation(long accountId, String message, String requestId, String title, String status) {
+        var available = jobs.listActive().stream().filter(job -> sources.stream().anyMatch(source -> source.id().equals(job.sourceId()) && JobSourcePolicy.permits(source, job.sourceUrl()))).toList();
+        var intent = ApplicationMessage.grounded(message, available, title, status);
+        if (intent == null) return "请明确说明岗位名称和已经发生的投递进度；如有同名岗位，请在岗位页面更新。";
+        updateProgress(accountId, intent.jobId(), intent.status(), requestId);
+        return "已更新「" + title + "」的投递进度：" + switch (intent.status()) { case "APPLIED" -> "已投递"; case "INTERVIEW" -> "面试中"; case "OFFER" -> "已获录用"; case "REJECTED" -> "未通过"; default -> "已撤回"; } + "。";
+    }
     List<ApplicationStore.View> list(long accountId) {
         var available = jobs.listActive().stream().filter(job -> sources.stream().anyMatch(source -> source.id().equals(job.sourceId()) && JobSourcePolicy.permits(source,job.sourceUrl()))).map(JobMapper.JobView::id).collect(java.util.stream.Collectors.toSet());
         return store.list(accountId).stream().filter(entry -> available.contains(entry.jobId())).toList();

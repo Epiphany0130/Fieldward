@@ -104,6 +104,20 @@ class MentorTurns {
         return completed;
     }
 
+    boolean mayDescribeApplication(StoredTurn turn) { return applications.mayDescribeProgress(turn.studentMessage()); }
+
+    @Transactional
+    public StoredTurn completeApplicationInterpretation(StoredTurn turn, String title, String status) {
+        Long account = mapper.accountForConversation(turn.conversationId());
+        if (account == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "对话已过期");
+        String reply = applications.updateFromInterpretation(account, turn.studentMessage(), "mentor-turn:" + turn.id(), title, status);
+        var completed = mapper.complete(turn.id(), turn.attempt(), reply, memory.writeSources(List.of()));
+        if (completed == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "对话已过期");
+        credits.settleAi(creditRequest(turn));
+        if (turn.sideChatId() != null && reply.startsWith("已更新")) mapper.openLearning(turn.conversationId(), reply, memory.writeSources(List.of()));
+        return completed;
+    }
+
     @Transactional
     public StoredTurn complete(StoredTurn turn, String reply, List<MentorMemory.Source> sources) {
         var completed = mapper.complete(turn.id(), turn.attempt(), reply, memory.writeSources(sources));

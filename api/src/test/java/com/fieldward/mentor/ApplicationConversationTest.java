@@ -43,6 +43,118 @@ class ApplicationConversationTest extends PostgresIntegrationTest {
         assertThat(turns.completeApplicationMessage(ambiguous).mentorReply()).contains("明确");
         assertThat(db.queryForObject("SELECT count(*) FROM application_requests WHERE account_id=?",Integer.class,a)).isEqualTo(1);
     }
+    @Test @Transactional void modelInterpretationSettlesOnceAndReplayDoesNotRepeatTheWrite() throws Exception {
+        long a = account("model-app-a"), b = account("model-app-b");
+        conversation(a); conversation(b);
+        long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('application-chat','model') RETURNING id", Long.class);
+        db.update("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'Java 实习生','SQL','https://example.com/a')", job);
+        db.update("UPDATE credit_accounts SET balance=10 WHERE account_id=?", a);
+        db.update("DELETE FROM credit_stage_reserves WHERE account_id=?", a);
+        var side = turns.createSide(a, "进度");
+        String request = UUID.randomUUID().toString();
+        String message = "我昨天投了Java 实习生。";
+        var turn = turns.claim(a, Long.valueOf(side.id()), request, message, true);
+        var fake = org.mockito.Mockito.mock(MentorModel.class);
+        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new tools.jackson.databind.json.JsonMapper().readTree("{\"title\":\"Java 实习生\",\"status\":\"APPLIED\"}"));
+        var stream = new MentorStream(turns, fake);
+        try {
+            var result = stream.interpretApplication(turn);
+            assertThat(turns.completeApplicationInterpretation(turn, result.title(), result.status()).mentorReply()).contains("已更新");
+        } finally { stream.destroy(); }
+        session.clearCache();
+        assertThat(turns.claim(a, Long.valueOf(side.id()), request, message, true).status()).isEqualTo(MentorTurnMapper.Status.COMPLETED);
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, a)).isEqualTo(1);
+        assertThat(db.queryForObject("SELECT count(*) FROM application_requests WHERE account_id=?", Integer.class, a)).isEqualTo(1);
+        assertThat(db.queryForObject("SELECT count(*) FROM job_applications WHERE account_id=?", Integer.class, b)).isZero();
+        assertThat(turns.history(a, null, null, null, true).turns()).singleElement().satisfies(v -> assertThat(v.mentorReply()).contains("Java 实习生"));
+    }
+    @Test @Transactional void unreliableModelCannotWriteNegatedOrAmbiguousProgress() {
+        long a = account("model-unsafe"); conversation(a);
+        for (String id : java.util.List.of("unsafe-a", "unsafe-b")) {
+            long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('application-chat',?) RETURNING id", Long.class, id);
+            db.update("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'岗位','SQL','https://example.com/a')", job);
+        }
+        db.update("UPDATE credit_accounts SET balance=10 WHERE account_id=?", a);
+        db.update("DELETE FROM credit_stage_reserves WHERE account_id=?", a);
+        for (String message : java.util.List.of("我没有投了岗位", "我拒绝了岗位的 offer", "我投了岗位")) {
+            var turn = turns.claim(a, null, UUID.randomUUID().toString(), message, true);
+            assertThat(turns.completeApplicationInterpretation(turn, "岗位", "APPLIED").mentorReply()).contains("明确");
+            session.clearCache();
+        }
+        assertThat(db.queryForObject("SELECT count(*) FROM application_requests WHERE account_id=?", Integer.class, a)).isZero();
+        assertThat(db.queryForObject("SELECT count(*) FROM job_applications WHERE account_id=?", Integer.class, a)).isZero();
+    }
+    @Test @Transactional void realGenerateRoutesAdviceToMentorAndSettlesOnlyOneReservation() throws Exception {
+        long a = account("model-advice"); conversation(a);
+        db.update("UPDATE credit_accounts SET balance=10 WHERE account_id=?", a);
+        db.update("DELETE FROM credit_stage_reserves WHERE account_id=?", a);
+        var turn = turns.claim(a, null, UUID.randomUUID().toString(), "我投了岗位，该如何准备面试？", true);
+        var fake = org.mockito.Mockito.mock(MentorModel.class);
+        org.mockito.Mockito.doAnswer(invocation -> { ((MentorModel.Delta) invocation.getArgument(1)).accept("先了解岗位要求。"); return null; })
+                .when(fake).stream(org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any());
+        runGenerate(turn, fake, new java.util.concurrent.atomic.AtomicBoolean());
+        org.mockito.Mockito.verify(fake).stream(org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verify(fake, org.mockito.Mockito.never()).completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any());
+        assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE id=?", String.class, turn.id())).isEqualTo("COMPLETED");
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, a)).isEqualTo(1);
+        assertThat(db.queryForObject("SELECT count(*) FROM job_applications WHERE account_id=?", Integer.class, a)).isZero();
+    }
+
+    @Test @Transactional void realGeneratePersistsSuccessfulModelAssistedUpdate() throws Exception {
+        long a = account("model-generate"); conversation(a);
+        long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('application-chat','generate') RETURNING id", Long.class);
+        db.update("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'岗位','SQL','https://example.com/a')", job);
+        db.update("UPDATE credit_accounts SET balance=10 WHERE account_id=?", a);
+        db.update("DELETE FROM credit_stage_reserves WHERE account_id=?", a);
+        var turn = turns.claim(a, null, UUID.randomUUID().toString(), "我昨天投了岗位", true);
+        var fake = org.mockito.Mockito.mock(MentorModel.class);
+        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new tools.jackson.databind.json.JsonMapper().readTree("{\"title\":\"岗位\",\"status\":\"APPLIED\"}"));
+        runGenerate(turn, fake, new java.util.concurrent.atomic.AtomicBoolean());
+        assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE id=?", String.class, turn.id())).isEqualTo("COMPLETED");
+        assertThat(db.queryForObject("SELECT status FROM job_applications WHERE account_id=? AND job_id=?", String.class, a, job)).isEqualTo("APPLIED");
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, a)).isEqualTo(1);
+    }
+
+    @Test @Transactional void modelFailureInterruptsAndReleasesReservation() throws Exception {
+        long a = account("model-failure"); conversation(a);
+        db.update("UPDATE credit_accounts SET balance=10 WHERE account_id=?", a);
+        db.update("DELETE FROM credit_stage_reserves WHERE account_id=?", a);
+        var turn = turns.claim(a, null, UUID.randomUUID().toString(), "我昨天投了岗位", true);
+        var fake = org.mockito.Mockito.mock(MentorModel.class);
+        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any())).thenThrow(new java.io.IOException("unavailable"));
+        runGenerate(turn, fake, new java.util.concurrent.atomic.AtomicBoolean());
+        assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE id=?", String.class, turn.id())).isEqualTo("INTERRUPTED");
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE account_id=?", String.class, a)).isEqualTo("RELEASED");
+        assertThat(db.queryForObject("SELECT count(*) FROM job_applications WHERE account_id=?", Integer.class, a)).isZero();
+    }
+
+    @Test @Transactional void disconnectAfterExtractionDoesNotWriteProgress() throws Exception {
+        long a = account("model-disconnect"); conversation(a);
+        db.update("UPDATE credit_accounts SET balance=10 WHERE account_id=?", a);
+        db.update("DELETE FROM credit_stage_reserves WHERE account_id=?", a);
+        var turn = turns.claim(a, null, UUID.randomUUID().toString(), "我昨天投了岗位", true);
+        var finished = new java.util.concurrent.atomic.AtomicBoolean();
+        var fake = org.mockito.Mockito.mock(MentorModel.class);
+        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
+            finished.set(true); turns.interrupt(turn);
+            return new tools.jackson.databind.json.JsonMapper().readTree("{\"title\":\"岗位\",\"status\":\"APPLIED\"}");
+        });
+        runGenerate(turn, fake, finished);
+        assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE id=?", String.class, turn.id())).isEqualTo("INTERRUPTED");
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE account_id=?", String.class, a)).isEqualTo("RELEASED");
+        assertThat(db.queryForObject("SELECT count(*) FROM job_applications WHERE account_id=?", Integer.class, a)).isZero();
+    }
+
+    private void runGenerate(MentorTurnMapper.StoredTurn turn, MentorModel fake, java.util.concurrent.atomic.AtomicBoolean finished) throws Exception {
+        var stream = new MentorStream(turns, fake);
+        try {
+            var generate = MentorStream.class.getDeclaredMethod("generate", org.springframework.web.servlet.mvc.method.annotation.SseEmitter.class, MentorTurnMapper.StoredTurn.class, java.util.concurrent.atomic.AtomicBoolean.class);
+            generate.setAccessible(true);
+            generate.invoke(stream, org.mockito.Mockito.mock(org.springframework.web.servlet.mvc.method.annotation.SseEmitter.class), turn, finished);
+        } finally { stream.destroy(); }
+    }
     private long account(String name) { return db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,?, 'x','STUDENT') RETURNING id",Long.class,name+"@test.invalid",name); }
     private long conversation(long id) { db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')",id); return db.queryForObject("INSERT INTO mentor_main_conversations(account_id,first_resume_version,career_onboarding_required) VALUES (?,1,false) RETURNING id",Long.class,id); }
 }
