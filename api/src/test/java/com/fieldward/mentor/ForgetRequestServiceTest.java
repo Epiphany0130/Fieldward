@@ -169,6 +169,34 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void confirmationRejectsChangedSelectedFileContent() {
+        long owner = account("forget-file-content"), conversation = conversation(owner);
+        long file = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'one.pdf','application/pdf',?,'original',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), "d".repeat(64));
+        var scope = new ForgetRequestService.Scope(List.of(), List.of(), List.of(file), List.of());
+        var proposal = service.propose(owner, "forget", scope);
+        jdbc.update("UPDATE mentor_files SET extracted_text='changed' WHERE id=?", file);
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+    }
+
+    @Test
+    void confirmationRejectsOcrResultsChangedAfterPreview() {
+        long owner = account("forget-ocr-content"), conversation = conversation(owner);
+        String hash = "f".repeat(64);
+        long file = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'scan.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), hash);
+        jdbc.update("INSERT INTO mentor_document_ocr(account_id,sha256,status,attempt,available_at) VALUES (?,?,'PROCESSING',1,now())", owner, hash);
+        var scope = new ForgetRequestService.Scope(List.of(), List.of(), List.of(file), List.of());
+        var proposal = service.propose(owner, "forget", scope);
+        jdbc.update("UPDATE mentor_document_ocr SET status='READY',body='private OCR text' WHERE account_id=? AND sha256=?", owner, hash);
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        var second = service.propose(owner, "forget", scope);
+        jdbc.update("UPDATE mentor_document_ocr SET body='corrected OCR text' WHERE account_id=? AND sha256=?", owner, hash);
+        assertThatThrownBy(() -> service.confirm(owner, second.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+    }
+
+    @Test
     void confirmationRejectsNewSharedSourcesAndLegacyProposals() {
         long owner = account("forget-shared-revalidate"), conversation = conversation(owner);
         String sha = "c".repeat(64);

@@ -43,6 +43,10 @@ class ForgetRequestService {
         preview(objects, scope.turns(), "turn", "SELECT concat_ws(E'\\n',t.student_message,t.mentor_reply) FROM mentor_turns t JOIN mentor_main_conversations c ON c.id=t.conversation_id WHERE c.account_id=? AND t.id=? FOR SHARE OF t", accountId);
         preview(objects, scope.files(), "file", "SELECT f.file_name FROM mentor_files f JOIN mentor_main_conversations c ON c.id=f.conversation_id WHERE c.account_id=? AND f.id=? FOR SHARE OF f", accountId);
         preview(objects, scope.resumes(), "resume", "SELECT content::text FROM resume_versions WHERE account_id=? AND version=? FOR SHARE", accountId);
+        // Source content stays out of the returned preview and persisted proposal.
+        var fileState = new ArrayList<String>();
+        for (long file : scope.files()) fileState.add(jdbc.queryForObject(
+                "SELECT json_build_array(content_type, sha256, extracted_text, md5(file_bytes))::text FROM mentor_files WHERE id=?", String.class, file));
         var selected = new java.util.LinkedHashSet<Dependency>();
         for (var entry : java.util.Map.of("note", scope.notes(), "turn", scope.turns(), "file", scope.files(), "resume", scope.resumes()).entrySet())
             for (long source : entry.getValue()) selected.add(new Dependency(entry.getKey(), source));
@@ -51,6 +55,11 @@ class ForgetRequestService {
         var hashes = new java.util.LinkedHashSet<String>();
         for (long file : scope.files()) hashes.addAll(jdbc.queryForList("SELECT f.sha256 FROM mentor_files f JOIN mentor_main_conversations c ON c.id=f.conversation_id WHERE c.account_id=? AND f.id=?", String.class, accountId, file));
         for (long version : scope.resumes()) hashes.addAll(jdbc.queryForList("SELECT u.sha256 FROM resume_versions v JOIN resume_uploads u ON u.account_id=v.account_id AND u.request_id=v.upload_request_id WHERE v.account_id=? AND v.version=?", String.class, accountId, version));
+        var ocrState = new ArrayList<String>();
+        for (String hash : hashes.stream().sorted().toList()) {
+            var rows = jdbc.queryForList("SELECT json_build_array(sha256,status,body)::text FROM mentor_document_ocr WHERE account_id=? AND sha256=?", String.class, accountId, hash);
+            ocrState.add(rows.isEmpty() ? json.writeValueAsString(List.of(hash)) : rows.getFirst());
+        }
         var shared = new java.util.LinkedHashSet<SharedSource>();
         var sharedRoots = new java.util.LinkedHashSet<Dependency>();
         for (String hash : hashes) {
@@ -71,7 +80,7 @@ class ForgetRequestService {
         var sharedOrder = java.util.Comparator.comparing(SharedSource::type).thenComparing(SharedSource::id);
         return new PreviewSnapshot(List.copyOf(objects), dependencies.stream().sorted(dependencyOrder).toList(),
                 shared.stream().sorted(sharedOrder).toList(), sharedDependencies.stream().sorted(dependencyOrder).toList(),
-                hashes.stream().sorted().toList());
+                hashes.stream().sorted().toList(), List.copyOf(fileState), List.copyOf(ocrState));
     }
 
     private String fingerprint(PreviewSnapshot snapshot) {
@@ -162,7 +171,7 @@ class ForgetRequestService {
         if (total == 0 || total > 100) throw bad("请选择一至一百项资料");
     }
     private ResponseStatusException bad(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST, message); }
-    private record PreviewSnapshot(List<PreviewObject> objects, List<Dependency> dependencies, List<SharedSource> sharedSources, List<Dependency> sharedDependencies, List<String> hashes) {}
+    private record PreviewSnapshot(List<PreviewObject> objects, List<Dependency> dependencies, List<SharedSource> sharedSources, List<Dependency> sharedDependencies, List<String> hashes, List<String> fileState, List<String> ocrState) {}
     record Scope(List<Long> notes, List<Long> turns, List<Long> files, List<Long> resumes) {}
     record PreviewObject(String type, long id, String description) {}
     record Dependency(String type, long id) {}
