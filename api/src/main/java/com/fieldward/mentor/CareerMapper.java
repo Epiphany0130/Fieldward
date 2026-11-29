@@ -20,6 +20,8 @@ interface CareerMapper {
             JOIN career_assessments assessment ON assessment.id = target.assessment_id AND assessment.account_id = target.account_id
             """;
 
+    // Must remain compatible with the KEY SHARE taken by account foreign keys:
+    // diagnosis finish holds this lock while waiting for the conversation lock.
     @Select("SELECT id FROM accounts WHERE id = #{accountId} FOR NO KEY UPDATE")
     Long lockAccount(long accountId);
 

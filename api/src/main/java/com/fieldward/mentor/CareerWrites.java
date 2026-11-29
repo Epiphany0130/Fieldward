@@ -105,8 +105,10 @@ class CareerWrites {
     public void finish(Claim claim, CareerFit.Report report) {
         var assessment = claim.assessment();
         if (careers.lockAccount(assessment.accountId()) == null) return;
-        // Chat claims lock the conversation before the credit account; use the same order.
-        if (claim.earlierReport() != null) turns.lockConversation(assessment.accountId());
+        // Cleanup holds a shared conversation lock before touching assessments.
+        // Take the exclusive lock before settling, including the first report: the
+        // onboarding update below also writes the conversation in that case.
+        turns.lockConversation(assessment.accountId());
         if (careers.settle(assessment, "READY", json.writeValueAsString(report)) == 0) return;
         if (!claim.input().text().isBlank()) credits.settleAi(creditRequest(assessment.id(), assessment.attempt()));
         credits.protect(assessment.accountId(), "DIAGNOSIS", 0);

@@ -5,6 +5,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Component
 class MentorProvenance {
@@ -39,6 +40,8 @@ class MentorProvenance {
     // Call inside the context transaction. The shared row lock prevents a future
     // epoch writer from crossing the read-and-record boundary.
     long begin(MentorTurnMapper.StoredTurn turn) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("Provenance requires a transaction");
         var epochs = jdbc.queryForList("""
                 SELECT c.generation_epoch FROM mentor_main_conversations c
                 JOIN mentor_turns t ON t.conversation_id=c.id
@@ -50,6 +53,9 @@ class MentorProvenance {
     }
 
     void record(MentorTurnMapper.StoredTurn turn, long epoch, Set<Reference> sources) {
+        // Keep the conversation lock until the inserts commit, even if a future
+        // caller invokes record without first calling begin.
+        if (begin(turn) != epoch) throw stale();
         int changed = jdbc.update("""
                 UPDATE mentor_turns SET provenance_status='PARTIAL'
                 WHERE conversation_id=? AND id=? AND attempt=? AND status='STREAMING'

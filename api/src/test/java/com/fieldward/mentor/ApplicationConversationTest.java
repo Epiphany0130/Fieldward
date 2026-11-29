@@ -22,7 +22,62 @@ class ApplicationConversationTest extends PostgresIntegrationTest {
     }
     @Autowired JdbcTemplate db;
     @Autowired MentorTurns turns;
+    @Autowired MentorTurnMapper turnMapper;
+    @Autowired MentorGenerationBarrier barrier;
+    @Autowired CareerWrites careerWrites;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
     @Autowired org.apache.ibatis.session.SqlSession session;
+    @Test void applicationCompletionCanFinishWhileDiagnosisWaitsForConversation() throws Exception {
+        long a = account("application-diagnosis-" + UUID.randomUUID());
+        long conversation = conversation(a);
+        long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('application-chat',?) RETURNING id", Long.class, UUID.randomUUID().toString());
+        db.update("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'Java 实习生','SQL','https://example.com/a')", job);
+        var claim = careerWrites.claim(a, "java-backend", 1);
+        var report = new CareerFit(null, new tools.jackson.databind.json.JsonMapper()).analyze(CareerCatalog.require("java-backend"), new CareerFit.Input("", null, false));
+        var turn = turnMapper.start(conversation, null, UUID.randomUUID().toString(), "我已投递Java 实习生", 75);
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var locked = new java.util.concurrent.CountDownLatch(1);
+        var proceed = new java.util.concurrent.CountDownLatch(1);
+        var appPid = new java.util.concurrent.atomic.AtomicInteger();
+        var careerPid = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            var completion = executor.submit(() -> new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(status -> {
+                barrier.lockWriter(conversation);
+                appPid.set(db.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                locked.countDown();
+                try { if (!proceed.await(10, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("application timed out"); }
+                catch (InterruptedException e) { throw new RuntimeException(e); }
+                return turns.completeApplicationMessage(turn);
+            }));
+            assertThat(locked.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var started = new java.util.concurrent.CountDownLatch(1);
+            var diagnosis = executor.submit(() -> new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(status -> {
+                careerPid.set(db.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                started.countDown();
+                careerWrites.finish(claim, report);
+                return null;
+            }));
+            assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            boolean blocked = false;
+            while (System.nanoTime() < deadline) {
+                blocked = Boolean.TRUE.equals(db.queryForObject("SELECT ? = ANY(pg_blocking_pids(?))", Boolean.class, appPid.get(), careerPid.get()));
+                if (blocked) break;
+                Thread.sleep(10);
+            }
+            assertThat(blocked).as("diagnosis must wait on application conversation lock").isTrue();
+            proceed.countDown();
+            assertThat(completion.get(5, java.util.concurrent.TimeUnit.SECONDS).mentorReply()).contains("已投递");
+            diagnosis.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(db.queryForObject("SELECT status FROM job_applications WHERE account_id=? AND job_id=?", String.class, a, job)).isEqualTo("APPLIED");
+        } finally {
+            proceed.countDown();
+            executor.shutdownNow();
+            db.update("DELETE FROM accounts WHERE id=?", a);
+            db.update("DELETE FROM job_versions WHERE job_id=?", job);
+            db.update("DELETE FROM jobs WHERE id=?", job);
+        }
+    }
     @Test @Transactional void sideMessageUpdatesOnceNotifiesMainAndIsIsolated() {
         long a=account("app-chat-a"), b=account("app-chat-b");
         long conversation=conversation(a); conversation(b);

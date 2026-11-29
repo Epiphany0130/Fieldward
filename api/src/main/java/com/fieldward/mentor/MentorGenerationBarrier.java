@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.jdbc.core.ConnectionCallback;
 
 /** Database coordination primitive, not yet a complete forget or stream implementation. */
 @Component
@@ -16,6 +17,29 @@ class MentorGenerationBarrier {
     MentorGenerationBarrier(JdbcTemplate jdbc, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.transaction = new TransactionTemplate(manager);
+    }
+
+    // Acquire before reading the confirmation snapshot, and hold through invalidation
+    // and deletion. READ COMMITTED is essential: a repeatable-read snapshot taken
+    // while waiting for this lock can predate a writer that just committed.
+    // Callers must acquire this lock before proposal, turn, or source row locks.
+    void lockForSnapshot(long conversation) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("Snapshot barrier requires a transaction");
+        Integer isolation = jdbc.execute((ConnectionCallback<Integer>) connection -> connection.getTransactionIsolation());
+        if (isolation == null || isolation != java.sql.Connection.TRANSACTION_READ_COMMITTED)
+            throw new IllegalStateException("Snapshot barrier requires READ COMMITTED isolation");
+        var rows = jdbc.queryForList("SELECT id FROM mentor_main_conversations WHERE id=? FOR UPDATE", Long.class, conversation);
+        if (rows.size() != 1) throw new IllegalArgumentException("Conversation not found");
+    }
+
+    // Writers must take this before locking any source or turn rows and retain it
+    // until commit. The exclusive snapshot barrier then excludes these writes.
+    void lockWriter(long conversation) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("Writer barrier requires a transaction");
+        var rows = jdbc.queryForList("SELECT id FROM mentor_main_conversations WHERE id=? FOR SHARE", Long.class, conversation);
+        if (rows.size() != 1) throw new IllegalArgumentException("Conversation not found");
     }
 
     // The caller must include invalidation and its associated mutations in one transaction.

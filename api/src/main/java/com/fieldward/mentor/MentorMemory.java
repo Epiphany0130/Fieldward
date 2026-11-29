@@ -28,8 +28,10 @@ class MentorMemory {
     private final CareerMapper careers;
     private final SkillSessionMapper sessions;
     private final CareerDirections directions;
+    private final MentorGenerationBarrier barrier;
 
-    MentorMemory(MentorResumes resumes, MentorTurnMapper turns, MentorMemoryMapper memory, JsonMapper json, CareerMapper careers, SkillSessionMapper sessions, CareerDirections directions) {
+    MentorMemory(MentorResumes resumes, MentorTurnMapper turns, MentorMemoryMapper memory, JsonMapper json, CareerMapper careers, SkillSessionMapper sessions, CareerDirections directions, MentorGenerationBarrier barrier) {
+        this.barrier = barrier;
         this.directions = directions;
         this.sessions = sessions;
         this.careers = careers;
@@ -79,17 +81,21 @@ class MentorMemory {
         return new Page<>(visible, rows.size() > PAGE_SIZE ? key.apply(visible.getLast()) : null);
     }
 
-    void remember(long accountId, String raw) {
+    @Transactional
+    public void remember(long accountId, String raw) {
         String text = raw.strip();
         if (text.isBlank() || text.indexOf(0) >= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请输入要保存的记忆");
         }
-        memory.saveNote(conversation(accountId), null, "NOTE", text);
+        long id = conversation(accountId);
+        barrier.lockWriter(id);
+        memory.saveNote(id, null, "NOTE", text);
     }
 
     @Transactional
     public MentorMemoryMapper.FileInfo addFile(long accountId, String requestId, ResumeUpload file) {
         long id = conversation(accountId);
+        barrier.lockWriter(id);
         memory.saveFile(id, requestId, file);
         if (!file.sha256().equals(memory.fileHash(id, requestId))) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "这次上传的文件已变更，请重新选择文件");

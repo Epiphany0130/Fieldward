@@ -23,13 +23,15 @@ class MentorTurns {
     private final ExpiredCreditCleanup expiredCredits;
     private final MentorMemory memory;
     private final MentorProvenance provenance;
+    private final MentorGenerationBarrier barrier;
     private final CareerPlans careers;
     private final SkillSessions skills;
     private final LearningMapper learning;
     private final InterviewReports interviews;
     private final com.fieldward.jobs.ApplicationService applications;
 
-    MentorTurns(MentorTurnMapper mapper, MentorMemory memory, MentorProvenance provenance, CareerPlans careers, SkillSessions skills, CreditService credits, ExpiredCreditCleanup expiredCredits, LearningMapper learning, InterviewReports interviews, com.fieldward.jobs.ApplicationService applications) {
+    MentorTurns(MentorTurnMapper mapper, MentorMemory memory, MentorProvenance provenance, CareerPlans careers, SkillSessions skills, CreditService credits, ExpiredCreditCleanup expiredCredits, LearningMapper learning, InterviewReports interviews, com.fieldward.jobs.ApplicationService applications, MentorGenerationBarrier barrier) {
+        this.barrier = barrier;
         this.applications = applications;
         this.learning = learning;
         this.interviews = interviews;
@@ -108,6 +110,7 @@ class MentorTurns {
 
     @Transactional
     public StoredTurn completeApplicationMessage(StoredTurn turn) {
+        barrier.lockWriter(turn.conversationId());
         Long account = mapper.accountForConversation(turn.conversationId());
         if (account == null) return null;
         String reply = applications.updateFromMessage(account, turn.studentMessage(), "mentor-turn:" + turn.id());
@@ -122,6 +125,7 @@ class MentorTurns {
 
     @Transactional
     public StoredTurn completeApplicationInterpretation(StoredTurn turn, String title, String status) {
+        barrier.lockWriter(turn.conversationId());
         Long account = mapper.accountForConversation(turn.conversationId());
         if (account == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "对话已过期");
         String reply = applications.updateFromInterpretation(account, turn.studentMessage(), "mentor-turn:" + turn.id(), title, status);
@@ -134,6 +138,7 @@ class MentorTurns {
 
     @Transactional
     public StoredTurn complete(StoredTurn turn, String reply, List<MentorMemory.Source> sources) {
+        barrier.lockWriter(turn.conversationId());
         var completed = mapper.complete(turn.id(), turn.attempt(), reply, memory.writeSources(sources));
         if (completed != null) credits.settleAi(creditRequest(turn));
         return completed;
@@ -141,6 +146,7 @@ class MentorTurns {
 
     @Transactional
     public void interrupt(StoredTurn turn) {
+        barrier.lockWriter(turn.conversationId());
         if (mapper.interrupt(turn.id(), turn.attempt()) == 1) credits.releaseIfPresent(creditRequest(turn));
     }
 

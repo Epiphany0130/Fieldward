@@ -18,6 +18,9 @@ public class ExpiredCreditCleanup {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recover(long accountId) {
+        // Conversation first, before updating turns or locking credit rows. Accounts
+        // may have no conversation yet; then there are no mentor turns to recover.
+        db.queryForList("SELECT id FROM mentor_main_conversations WHERE account_id=? FOR SHARE", Long.class, accountId);
         var turns = db.query("""
             UPDATE mentor_turns t SET status='INTERRUPTED', lease_until=NULL, updated_at=now()
             FROM mentor_main_conversations c
