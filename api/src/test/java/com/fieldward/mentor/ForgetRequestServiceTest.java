@@ -177,16 +177,56 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void firstResumePreviewDoesNotIncludeOtherAccountsConversationAsSkillCascade() {
+    void skillSessionRejectsAnotherAccountsConversation() {
         long owner = account("forget-cross-skill-owner"), other = account("forget-cross-skill-other");
         conversation(owner);
         long otherConversation = conversation(other);
         jdbc.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,2,2,'{}')", owner);
         long assessment = jdbc.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,2,'design',?,'FAILED',1) RETURNING id", Long.class, owner, "b".repeat(64));
         long sideChat = jdbc.queryForObject("INSERT INTO mentor_side_chats(conversation_id,title) VALUES (?,'cross-account fixture') RETURNING id", Long.class, otherConversation);
-        jdbc.update("INSERT INTO career_skill_sessions(assessment_id,account_id,conversation_id,side_chat_id,state) VALUES (?,?,?,?,'{}')", assessment, owner, otherConversation, sideChat);
-        var proposal = service.propose(owner, "forget", new ForgetRequestService.Scope(List.of(), List.of(), List.of(), List.of(1L)));
-        assertThat(proposal.references()).doesNotContain(new ForgetRequestService.Reference("career_skill_session", "[" + assessment + "]", "cascade"));
+        assertThatThrownBy(() -> jdbc.update("INSERT INTO career_skill_sessions(assessment_id,account_id,conversation_id,side_chat_id,state) VALUES (?,?,?,?,'{}')", assessment, owner, otherConversation, sideChat))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void migrationPreservesLegacyMismatchButRejectsNewMismatches() throws Exception {
+        try (var connection = java.util.Objects.requireNonNull(jdbc.getDataSource()).getConnection()) {
+            connection.setAutoCommit(false);
+            try (var sql = connection.createStatement()) {
+                sql.execute("CREATE SCHEMA skill_owner_migration_test");
+                sql.execute("SET LOCAL search_path TO skill_owner_migration_test");
+                sql.execute("CREATE TABLE mentor_main_conversations (id bigint PRIMARY KEY, account_id bigint NOT NULL, first_resume_version bigint NOT NULL)");
+                sql.execute("CREATE TABLE career_skill_sessions (account_id bigint NOT NULL, conversation_id bigint NOT NULL, assessment_id bigint NOT NULL)");
+                sql.execute("CREATE TABLE career_assessments (id bigint PRIMARY KEY, account_id bigint NOT NULL, resume_version bigint NOT NULL)");
+                sql.execute("INSERT INTO mentor_main_conversations VALUES (10, 1, 1), (20, 2, 1)");
+                sql.execute("INSERT INTO career_assessments VALUES (100, 1, 2)");
+                sql.execute("INSERT INTO career_skill_sessions VALUES (1, 20, 100)");
+                try (var stream = java.util.Objects.requireNonNull(getClass().getResourceAsStream("/db/migration/V35__skill_session_account_integrity.sql"))) {
+                    sql.execute(new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                }
+                try (var rows = sql.executeQuery("SELECT count(*) FROM career_skill_sessions WHERE account_id=1 AND conversation_id=20")) {
+                    rows.next();
+                    assertThat(rows.getInt(1)).isEqualTo(1);
+                }
+                try (var check = connection.prepareStatement(ForgetRequestService.CROSS_ACCOUNT_SKILL_DEPENDENCY)) {
+                    for (long[] input : new long[][] {{1, 2, 1}, {2, 1, 1}, {1, 1, 0}, {2, 2, 0}}) {
+                        check.setLong(1, input[0]); check.setLong(2, input[1]);
+                        check.setLong(3, input[0]); check.setLong(4, input[1]);
+                        try (var rows = check.executeQuery()) {
+                            rows.next();
+                            assertThat(rows.getBoolean(1)).isEqualTo(input[2] == 1);
+                        }
+                    }
+                }
+                sql.execute("INSERT INTO career_skill_sessions VALUES (1, 10, 100)");
+                var savepoint = connection.setSavepoint();
+                assertThatThrownBy(() -> sql.execute("INSERT INTO career_skill_sessions VALUES (1, 20, 100)"))
+                        .isInstanceOf(java.sql.SQLException.class);
+                connection.rollback(savepoint);
+            } finally {
+                connection.rollback();
+            }
+        }
     }
 
     @Test

@@ -88,6 +88,7 @@ class SkillSessions {
             if (conversation == null) throw error(HttpStatus.NOT_FOUND, "找不到 Mentor 对话");
             var existing = sessions.find(account, id);
             if (existing != null) return existing;
+            if (sessions.exists(account, id)) throw error(HttpStatus.CONFLICT, "技能核验数据异常，请联系客服修复后重试");
             var tested = topics.stream().filter(topic -> marks.get(topic) != Mark.RED).toList();
             String title = "技能核验 · " + assessment.directionTitle() + " · " + UUID.randomUUID().toString().substring(0, 8);
             long side = turns.createDedicatedSide(conversation, title);

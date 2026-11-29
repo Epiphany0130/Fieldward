@@ -10,11 +10,15 @@ import org.apache.ibatis.annotations.Update;
 interface SkillSessionMapper {
     String COLUMNS = "assessment_id, conversation_id, side_chat_id, revision, state::text AS state";
 
-    @Select("SELECT " + COLUMNS + " FROM career_skill_sessions WHERE account_id = #{account} AND assessment_id = #{id}")
+    @Select("SELECT EXISTS (SELECT 1 FROM career_skill_sessions WHERE account_id = #{account} AND assessment_id = #{id})")
+    boolean exists(@Param("account") long account, @Param("id") long id);
+
+    @Select("SELECT " + COLUMNS + " FROM career_skill_sessions WHERE account_id = #{account} AND assessment_id = #{id} AND EXISTS (SELECT 1 FROM mentor_main_conversations c WHERE c.id = career_skill_sessions.conversation_id AND c.account_id = career_skill_sessions.account_id)")
     Stored find(@Param("account") long account, @Param("id") long id);
 
     @Select("SELECT " + COLUMNS + """
              FROM career_skill_sessions WHERE conversation_id = #{conversation} AND side_chat_id = #{side}
+                AND EXISTS (SELECT 1 FROM mentor_main_conversations c WHERE c.id = career_skill_sessions.conversation_id AND c.account_id = career_skill_sessions.account_id)
             """)
     Stored bySide(@Param("conversation") long conversation, @Param("side") long side);
 
@@ -22,6 +26,7 @@ interface SkillSessionMapper {
             SELECT session.assessment_id, session.conversation_id, session.side_chat_id, session.revision, session.state::text AS state
             FROM career_skill_sessions session
             JOIN career_targets target ON target.account_id = session.account_id AND target.assessment_id = session.assessment_id
+            JOIN mentor_main_conversations c ON c.id = session.conversation_id AND c.account_id = session.account_id
             WHERE session.conversation_id = #{conversation}
             """)
     Stored current(long conversation);

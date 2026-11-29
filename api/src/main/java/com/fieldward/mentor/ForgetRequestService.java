@@ -123,6 +123,10 @@ class ForgetRequestService {
                 accountId, version, accountId, version, accountId, version);
             budget.consume(affected.size());
             references.addAll(affected);
+            if (Boolean.TRUE.equals(jdbc.queryForObject(CROSS_ACCOUNT_SKILL_DEPENDENCY, Boolean.class,
+                    accountId, version, accountId, version))) {
+                references.add(new Reference("cross_account_skill_session", "[]", "review_required"));
+            }
             if (references.size() > 500) throw tooLarge();
         }
         var dependencies = traverse(accountId, selected, budget);
@@ -230,6 +234,18 @@ class ForgetRequestService {
     }
     private ResponseStatusException bad(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST, message); }
     private record PreviewSnapshot(List<PreviewObject> objects, List<Dependency> dependencies, List<SharedSource> sharedSources, List<Dependency> sharedDependencies, List<Reference> references, List<String> hashes, List<String> fileState, List<String> ocrState) {}
+    // Report only the presence of an invalid legacy link, never the other account's identifiers.
+    static final String CROSS_ACCOUNT_SKILL_DEPENDENCY = """
+            SELECT EXISTS (
+                SELECT 1 FROM career_skill_sessions s
+                JOIN career_assessments a ON a.account_id=s.account_id AND a.id=s.assessment_id
+                JOIN mentor_main_conversations c ON c.id=s.conversation_id
+                WHERE c.account_id <> s.account_id
+                  AND ((a.account_id=? AND a.resume_version=?)
+                       OR (c.account_id=? AND c.first_resume_version=?))
+            )
+            """;
+
     record Scope(List<Long> notes, List<Long> turns, List<Long> files, List<Long> resumes) {}
     record PreviewObject(String type, long id, String description) {}
     record Dependency(String type, long id) {}

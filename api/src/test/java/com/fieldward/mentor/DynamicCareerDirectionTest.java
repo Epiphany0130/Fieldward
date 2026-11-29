@@ -72,6 +72,29 @@ class DynamicCareerDirectionTest extends PostgresIntegrationTest {
 
     }
 
+    @Test @org.springframework.transaction.annotation.Transactional void startReportsLegacyCrossAccountSessionConflict() throws Exception {
+        long owner = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('skill-legacy-owner@test.invalid','Test','hash','STUDENT') RETURNING id", Long.class);
+        long other = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('skill-legacy-other@test.invalid','Test','hash','STUDENT') RETURNING id", Long.class);
+        for (long account : new long[] {owner, other}) {
+            db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", account);
+            db.update("INSERT INTO mentor_main_conversations(account_id,first_resume_version) VALUES (?,1)", account);
+        }
+        var selection = directions.require("java-backend");
+        var report = fit.analyze(selection.direction(), new CareerFit.Input("", null, false), selection.route());
+        long assessment = db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt,report) VALUES (?,1,'java-backend',?,'READY',1,CAST(? AS jsonb)) RETURNING id", Long.class, owner, "b".repeat(64), json.writeValueAsString(report));
+        long otherConversation = db.queryForObject("SELECT id FROM mentor_main_conversations WHERE account_id=?", Long.class, other);
+        long side = db.queryForObject("INSERT INTO mentor_side_chats(conversation_id,title) VALUES (?,'private') RETURNING id", Long.class, otherConversation);
+        // Model a row written before V35; the enclosing transaction rolls back the DDL.
+        db.execute("ALTER TABLE career_skill_sessions DROP CONSTRAINT career_skill_sessions_conversation_owner_fk");
+        db.update("INSERT INTO career_skill_sessions(account_id,assessment_id,conversation_id,side_chat_id,state) VALUES (?,?,?,?,'{}')", owner, assessment, otherConversation, side);
+        var marks = new java.util.HashMap<String, CareerFit.Mark>();
+        report.route().topics().forEach(topic -> marks.put(topic, CareerFit.Mark.RED));
+        var error = assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> sessions.start(owner, assessment, marks));
+        assertEquals(409, error.getStatusCode().value());
+        assertEquals("技能核验数据异常，请联系客服修复后重试", error.getReason());
+        assertEquals(1, db.queryForObject("SELECT count(*) FROM career_skill_sessions WHERE assessment_id=?", Integer.class, assessment));
+    }
+
     @Test @org.springframework.transaction.annotation.Transactional void snapshotDoesNotMixDirectionAndRouteVersions() {
         var instrumented = org.mockito.Mockito.spy(db);
         var triggered = new java.util.concurrent.atomic.AtomicBoolean();

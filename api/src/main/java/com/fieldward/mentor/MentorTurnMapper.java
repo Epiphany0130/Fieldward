@@ -37,6 +37,7 @@ interface MentorTurnMapper {
             FROM mentor_side_chats side
             LEFT JOIN career_skill_sessions session ON session.conversation_id = side.conversation_id
                 AND session.side_chat_id = side.id
+                AND EXISTS (SELECT 1 FROM mentor_main_conversations c WHERE c.id = side.conversation_id AND c.account_id = session.account_id)
             WHERE side.conversation_id = #{conversation} ORDER BY side.id DESC
             """)
     List<Side> sides(long conversation);
@@ -57,6 +58,7 @@ interface MentorTurnMapper {
             FROM mentor_side_chats side
             LEFT JOIN career_skill_sessions session ON session.conversation_id = side.conversation_id
                 AND session.side_chat_id = side.id
+                AND EXISTS (SELECT 1 FROM mentor_main_conversations c WHERE c.id = side.conversation_id AND c.account_id = session.account_id)
             WHERE side.conversation_id = #{conversation} AND side.title = #{title}
             """)
     Side sideByTitle(@Param("conversation") long conversation, @Param("title") String title);
