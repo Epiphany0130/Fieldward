@@ -25,11 +25,13 @@ class MentorTurns {
     private final CareerPlans careers;
     private final SkillSessions skills;
     private final LearningMapper learning;
+    private final InterviewReports interviews;
     private final com.fieldward.jobs.ApplicationService applications;
 
-    MentorTurns(MentorTurnMapper mapper, MentorMemory memory, CareerPlans careers, SkillSessions skills, CreditService credits, ExpiredCreditCleanup expiredCredits, LearningMapper learning, com.fieldward.jobs.ApplicationService applications) {
+    MentorTurns(MentorTurnMapper mapper, MentorMemory memory, CareerPlans careers, SkillSessions skills, CreditService credits, ExpiredCreditCleanup expiredCredits, LearningMapper learning, InterviewReports interviews, com.fieldward.jobs.ApplicationService applications) {
         this.applications = applications;
         this.learning = learning;
+        this.interviews = interviews;
         this.expiredCredits = expiredCredits;
         this.credits = credits;
         this.mapper = mapper;
@@ -154,6 +156,8 @@ class MentorTurns {
                     + "。相关学习目标：" + (topic.objectives() == null ? "按学生需要确定" : topic.objectives())
                     + "。结合学生回答解释概念并给出小练习，一次只问一个问题；不要把学习或自述当作验证通过。";
         }
+        String interviewContext = interviews.context(turn.sideChatId());
+        if (!interviewContext.isBlank()) guidance += "\n当前旁聊用于面经复习，请结合以下回答要点和反馈引导学生：" + interviewContext;
         if (!guidance.isBlank()) messages.add(new MentorModel.Message("user", guidance));
         var context = memory.retrieve(turn, recent);
         messages.add(new MentorModel.Message("user", context.prompt()));

@@ -29,6 +29,9 @@ class RealtimeDisabledTest {
         mvc.perform(post("/api/internal/realtime/segment").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"accountId\":1,\"sessionId\":\"00000000-0000-0000-0000-000000000001\",\"eventId\":\"event\",\"segment\":0}"))
                 .andExpect(status().isServiceUnavailable());
+        mvc.perform(post("/api/internal/realtime/completion-grant").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"accountId\":1,\"sessionId\":\"00000000-0000-0000-0000-000000000001\"}"))
+                .andExpect(status().isServiceUnavailable());
         verifyNoInteractions(sessions);
     }
     @Test void cleanupIsNotScheduled() throws Exception {

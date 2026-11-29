@@ -10,6 +10,43 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RealtimeInternalControllerTest {
+    @Test void reportHandoffRequiresEnabledServiceAndSessionBoundGrant() {
+        var sessions = mock(RealtimeSessionService.class);
+        var reports = mock(com.fieldward.mentor.InterviewReports.class);
+        String secret = "01234567890123456789012345678901";
+        var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UUID id = UUID.randomUUID();
+        var report = new com.fieldward.mentor.InterviewReports.Input("目标", "反馈", java.util.List.of(new com.fieldward.mentor.InterviewReports.Topic("问题", "要点", "建议")));
+        var event = new RealtimeInternalController.InterviewCompletion(42, id, "event", report);
+        var disabled = new RealtimeInternalController(sessions, auth, reports, false);
+        assertThatThrownBy(() -> disabled.interviewReport(secret, auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
+        var enabled = new RealtimeInternalController(sessions, auth, reports, true);
+        assertThatThrownBy(() -> enabled.interviewReport(secret, auth.issue(43,id), event)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> enabled.interviewReport("wrong", auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(reports);
+        enabled.interviewReport(secret, auth.issue(42,id), event);
+        verify(reports).complete(42,id,"event",report);
+    }
+    @Test void completedInterviewCanRenewGrantForReportRetries() {
+        var sessions = mock(RealtimeSessionService.class);
+        var reports = mock(com.fieldward.mentor.InterviewReports.class);
+        String secret = "01234567890123456789012345678901";
+        var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:10:00Z"), ZoneOffset.UTC));
+        var controller = new RealtimeInternalController(sessions, auth, reports, true);
+        UUID id = UUID.randomUUID();
+        var event = new RealtimeInternalController.CompletionGrantRequest(42, id);
+        when(sessions.get(42,id)).thenReturn(new RealtimeSessionService.SessionView(id, "INTERVIEW", "PHONE", "COMPLETED", 1, ""));
+        assertThatThrownBy(() -> controller.completionGrant("wrong", event)).isInstanceOf(ResponseStatusException.class);
+        var grant = controller.completionGrant(secret,event);
+        assertThat(auth.verify(grant.token(),42,id)).isTrue();
+        assertThat(auth.verify(grant.token(),43,id)).isFalse();
+        when(sessions.get(43,id)).thenThrow(new ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+        assertThatThrownBy(() -> controller.completionGrant(secret,new RealtimeInternalController.CompletionGrantRequest(43,id))).isInstanceOf(ResponseStatusException.class);
+        when(sessions.get(42,id)).thenReturn(new RealtimeSessionService.SessionView(id, "DIAGNOSIS", "PHONE", "COMPLETED", 1, ""));
+        assertThatThrownBy(() -> controller.completionGrant(secret,event)).isInstanceOf(ResponseStatusException.class);
+        when(sessions.get(42,id)).thenReturn(new RealtimeSessionService.SessionView(id, "INTERVIEW", "PHONE", "ACTIVE", 1, ""));
+        assertThatThrownBy(() -> controller.completionGrant(secret,event)).isInstanceOf(ResponseStatusException.class);
+    }
     @Test void requiresServiceCredentialAndBoundGrant() {
         var service = mock(RealtimeSessionService.class);
         String secret = "01234567890123456789012345678901";
