@@ -150,9 +150,10 @@ class MentorTurns {
             remaining -= length;
         }
         var messages = new ArrayList<>(prior.reversed());
-        var guidance = skills.guidance(turn.conversationId(), turn.sideChatId());
+        var references = new HashSet<MentorProvenance.Reference>();
+        var guidance = skills.guidance(turn.conversationId(), turn.sideChatId(), references);
         if (guidance.isBlank()) {
-            guidance = careers.guidance(turn.conversationId()) + "\n" + skills.overview(turn.conversationId());
+            guidance = careers.guidance(turn.conversationId(), references) + "\n" + skills.overview(turn.conversationId(), references);
         }
         var topic = learning.context(turn.conversationId(), turn.sideChatId());
         if (topic != null) {
@@ -160,11 +161,13 @@ class MentorTurns {
                     + "。相关学习目标：" + (topic.objectives() == null ? "按学生需要确定" : topic.objectives())
                     + "。结合学生回答解释概念并给出小练习，一次只问一个问题；不要把学习或自述当作验证通过。";
         }
-        String interviewContext = interviews.context(turn.sideChatId());
-        if (!interviewContext.isBlank()) guidance += "\n当前旁聊用于面经复习，请结合以下回答要点和反馈引导学生：" + interviewContext;
+        var interviewContext = interviews.context(turn.conversationId(), turn.sideChatId());
+        if (interviewContext != null) guidance += "\n当前旁聊用于面经复习，请结合以下回答要点和反馈引导学生：" + interviewContext.text();
         if (!guidance.isBlank()) messages.add(new MentorModel.Message("user", guidance));
         var context = memory.retrieve(turn, recent);
-        var references = new HashSet<>(context.references());
+        references.addAll(context.references());
+        if (topic != null) references.add(new MentorProvenance.Reference(MentorProvenance.Type.LEARNING, topic.capabilityId()));
+        if (interviewContext != null) references.add(new MentorProvenance.Reference(MentorProvenance.Type.INTERVIEW, interviewContext.sessionId()));
         for (long id : recent) references.add(new MentorProvenance.Reference(MentorProvenance.Type.TURN, id));
         provenance.record(turn, generationEpoch, references);
         messages.add(new MentorModel.Message("user", context.prompt()));

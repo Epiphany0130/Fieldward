@@ -53,6 +53,9 @@ class MentorProvenance {
         return new ResponseStatusException(HttpStatus.CONFLICT, "对话已过期");
     }
 
-    enum Type { TURN, NOTE, FILE, RESUME }
-    record Reference(Type type, long id) {}
+    enum Type { TURN, NOTE, FILE, RESUME, ASSESSMENT, SKILL_SESSION, INTERVIEW, LEARNING }
+    record Reference(Type type, String id) {
+        Reference(Type type, long id) { this(type, Long.toString(id)); }
+        Reference(Type type, java.util.UUID id) { this(type, id.toString()); }
+    }
 }

@@ -183,17 +183,17 @@ interface LearningMapper {
     MentorTurnMapper.Side topic(long conversation, String capabilityId);
 
     @Select("""
-            SELECT capability.title, string_agg(DISTINCT item.objective, '；') AS objectives
+            SELECT capability.id AS capability_id, capability.title, string_agg(DISTINCT item.objective, '；') AS objectives
             FROM learning_topic_chats topic
             JOIN career_capabilities capability ON capability.id = topic.capability_id
             LEFT JOIN career_route_items item ON item.capability_id = capability.id
                 AND item.version = (SELECT max(v.version) FROM career_route_versions v WHERE v.direction_id = item.direction_id)
             WHERE topic.conversation_id = #{conversation} AND topic.side_chat_id = #{side}
-            GROUP BY capability.title
+            GROUP BY capability.id, capability.title
             """)
     TopicContext context(long conversation, Long side);
 
-    record TopicContext(String title, String objectives) {}
+    record TopicContext(String capabilityId, String title, String objectives) {}
 
     @Select(value = """
             WITH next_id AS (SELECT nextval(pg_get_serial_sequence('mentor_side_chats', 'id')) AS id)

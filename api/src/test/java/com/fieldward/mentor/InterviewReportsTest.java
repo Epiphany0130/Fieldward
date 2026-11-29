@@ -12,6 +12,7 @@ import static org.assertj.core.api.Assertions.*;
 class InterviewReportsTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired InterviewReports reports;
+    @Autowired MentorTurns turns;
     @Test @Transactional void reportsAndTopicChatsArePrivateAndIdempotent() {
         long owner=account("interview-owner"), other=account("interview-other");
         db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", owner);
@@ -26,14 +27,20 @@ class InterviewReportsTest extends PostgresIntegrationTest {
         var side=reports.openTopic(owner,session,0);
         assertThat(reports.openTopic(owner,session,0)).isEqualTo(side);
         assertThatThrownBy(() -> reports.openTopic(other,session,0)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
-        assertThat(reports.context(Long.parseLong(side.id()))).contains("能解释索引", "优化查询");
+        long conversation = db.queryForObject("SELECT id FROM mentor_main_conversations WHERE account_id=?", Long.class, owner);
+        assertThat(reports.context(conversation, Long.parseLong(side.id())).text()).contains("能解释索引", "优化查询");
+        db.update("UPDATE mentor_main_conversations SET career_onboarding_required=false WHERE id=?", conversation);
+        var turn = turns.claim(owner, Long.parseLong(side.id()), UUID.randomUUID().toString(), "如何优化？", true);
+        assertThat(turns.context(turn).messages().toString()).contains("能解释索引");
+        assertThat(db.queryForObject("SELECT count(*) FROM mentor_generation_sources WHERE turn_id=? AND source_type='INTERVIEW' AND source_id=?", Integer.class, turn.id(), session.toString())).isEqualTo(1);
+        assertThat(reports.context(-1, Long.parseLong(side.id()))).isNull();
         UUID second=UUID.randomUUID();
         db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'INTERVIEW','VIDEO','COMPLETED')",second,owner,second.toString());
         String longQuestion = "题".repeat(500);
         reports.complete(owner,second,"finish",new InterviewReports.Input("目标","反馈",List.of(new InterviewReports.Topic(longQuestion,"要点","建议"),new InterviewReports.Topic("SQL 查询","要点","建议"))));
         var longSide=reports.openTopic(owner,second,0);
         assertThat(longSide.title().length()).isLessThanOrEqualTo(80);
-        assertThat(reports.context(Long.parseLong(longSide.id()))).contains(longQuestion);
+        assertThat(reports.context(conversation, Long.parseLong(longSide.id())).text()).contains(longQuestion);
         assertThat(reports.openTopic(owner,second,1).id()).isNotEqualTo(side.id());
         assertThatThrownBy(() -> reports.complete(other,session,"finish",input)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }

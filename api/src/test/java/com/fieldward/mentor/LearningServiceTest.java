@@ -72,6 +72,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
         db.update("UPDATE mentor_main_conversations SET career_onboarding_required=false WHERE account_id=?", owner);
         var turn = turns.claim(owner, Long.valueOf(first.id()), "10000000-0000-0000-0000-000000000011", "请教我", true);
         assertThat(turns.context(turn).messages().toString()).contains("SQL", "表结构", "练习");
+        assertThat(db.queryForObject("SELECT count(*) FROM mentor_generation_sources WHERE turn_id=? AND source_type='LEARNING' AND source_id='sql'", Integer.class, turn.id())).isEqualTo(1);
         assertThat(service.openTopic(other, "sql").id()).isNotEqualTo(first.id());
         assertThat(service.openTopic(owner, "java-backend:api").id()).isNotEqualTo(first.id());
         assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=?", Integer.class, owner)).isEqualTo(1);

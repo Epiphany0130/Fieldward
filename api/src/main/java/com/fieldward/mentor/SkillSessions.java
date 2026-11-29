@@ -261,18 +261,20 @@ class SkillSessions {
         return phase != Phase.LEARNING && phase != Phase.DONE;
     }
 
-    String overview(long conversation) {
+    String overview(long conversation, java.util.Set<MentorProvenance.Reference> references) {
         var session = sessions.current(conversation);
         if (session == null) return "";
+        references.add(new MentorProvenance.Reference(MentorProvenance.Type.SKILL_SESSION, session.assessmentId()));
         var view = view(session);
         return "当前方向的技能核验与带学进度如下。掌握状态为核验评分或仍保留的自评，未作答的红项属于待学。"
                 + json.writeValueAsString(view);
     }
 
-    String guidance(long conversation, Long side) {
+    String guidance(long conversation, Long side, java.util.Set<MentorProvenance.Reference> references) {
         if (side == null) return "";
         var session = sessions.bySide(conversation, side);
         if (session == null) return "";
+        references.add(new MentorProvenance.Reference(MentorProvenance.Type.SKILL_SESSION, session.assessmentId()));
         var state = state(session);
         if (state.phase() == Phase.DONE) return "这条技能学习路线已走完，按学生的选择回顾。";
         if (state.phase() != Phase.LEARNING) return "";

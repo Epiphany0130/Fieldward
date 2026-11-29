@@ -61,9 +61,13 @@ public class InterviewReports {
         turns.logSideTurn(conversation,side,null,"我们来复习「"+topic.question()+"」。你想先从哪里开始？");
         return new MentorTurnMapper.Side(Long.toString(side),title,null);
     }
+    record Context(UUID sessionId, String text) {}
     @Transactional(readOnly=true)
-    public String context(Long side) {
-        if (side==null) return "";
-        return db.query("SELECT r.report::text,t.topic_index FROM interview_topic_chats t JOIN interview_reports r ON r.session_id=t.session_id WHERE t.side_chat_id=?",(r,n)-> { var topic=json.readValue(r.getString(1),Report.class).topics().get(r.getInt(2)); return "面经题目："+topic.question()+"；回答要点："+topic.answerHighlights()+"；反馈："+topic.feedback(); },side).stream().findFirst().orElse("");
+    Context context(long conversation, Long side) {
+        if (side == null) return null;
+        return db.query("SELECT r.session_id,r.report::text,t.topic_index FROM interview_topic_chats t JOIN interview_reports r ON r.session_id=t.session_id JOIN mentor_side_chats s ON s.id=t.side_chat_id JOIN mentor_main_conversations c ON c.id=s.conversation_id AND c.account_id=r.account_id WHERE s.conversation_id=? AND t.side_chat_id=?", (r,n)-> {
+            var topic=json.readValue(r.getString(2),Report.class).topics().get(r.getInt(3));
+            return new Context(r.getObject(1, UUID.class), "面经题目："+topic.question()+"；回答要点："+topic.answerHighlights()+"；反馈："+topic.feedback());
+        }, conversation, side).stream().findFirst().orElse(null);
     }
 }

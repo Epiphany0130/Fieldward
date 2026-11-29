@@ -104,8 +104,10 @@ class CareerPlans {
         return careers.needsOnboarding(conversation);
     }
 
-    String guidance(long conversation) {
-        var active = summary(careers.currentForConversation(conversation));
+    String guidance(long conversation, java.util.Set<MentorProvenance.Reference> references) {
+        var assessment = careers.currentForConversation(conversation);
+        if (assessment != null) references.add(new MentorProvenance.Reference(MentorProvenance.Type.ASSESSMENT, assessment.id()));
+        var active = summary(assessment);
         if (active == null || active.report() == null) return "";
         var report = active.report();
         return "以下结构化学习数据来自工作台。根据当前目标和用户回答，用一次一个问题或小练习的方式继续引导。"
