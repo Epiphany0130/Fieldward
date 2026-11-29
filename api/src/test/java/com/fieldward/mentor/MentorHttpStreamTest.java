@@ -29,6 +29,11 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
     @Autowired PasswordEncoder passwords;
     @Autowired JsonMapper json;
     @MockitoBean MentorModel model;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean MentorAsyncStream asyncStream;
+    @Autowired MentorTurnMapper mapper;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean MentorGenerationBarrier barrier;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean MentorTurns turns;
 
     @Test void completedReplayRetainsTheSseProtocolOverHttp() throws Exception {
         var fixture = fixture();
@@ -52,7 +57,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
             MentorModel.Delta sink = invocation.getArgument(1);
             if (calls.incrementAndGet() == 1) { sink.accept("partial"); throw new java.io.IOException("provider failed"); }
             sink.accept("recovered"); return null;
-        }).when(model).stream(anyList(), any());
+        }).when(model).stream(anyList(), any(), any());
         try {
             var client = login(fixture.email());
             var request = request(client, fixture.account(), UUID.randomUUID());
@@ -72,7 +77,6 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
         var generating = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var exited = new CountDownLatch(1);
-        boolean submitted = false;
         when(model.available()).thenReturn(true);
         doAnswer(invocation -> {
             try {
@@ -82,16 +86,13 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
                 release.await(15, TimeUnit.SECONDS);
                 return null;
             } finally { exited.countDown(); }
-        }).when(model).stream(anyList(), any());
+        }).when(model).stream(anyList(), any(), any());
         try {
             var client = login(fixture.email());
-            var httpRequest = request(client, fixture.account(), UUID.randomUUID());
-            submitted = true;
-            var response = client.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream());
-            try (var body = response.body()) {
-                assertThat(response.statusCode()).isEqualTo(200);
-                assertThat(generating.await(5, TimeUnit.SECONDS)).isTrue();
-            }
+            var response = client.send(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofInputStream());
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(generating.await(5, TimeUnit.SECONDS)).isTrue();
+            response.body().close();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
             String status;
             do {
@@ -105,10 +106,435 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
         } finally {
             release.countDown();
             if (generating.getCount() == 0) assertThat(exited.await(5, TimeUnit.SECONDS)).isTrue();
-            // On timeout, keep the isolated fixture rather than delete under a live worker.
-            if (submitted) awaitTerminal(fixture);
             delete(fixture);
         }
+    }
+
+    @Test void invalidatedGenerationDoesNotSendLaterChunksOrComplete() throws Exception {
+        String email = UUID.randomUUID() + "@test.invalid";
+        long account = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,?,?,'STUDENT') RETURNING id", Long.class,
+                email, "HTTP fixture", passwords.encode("password123"));
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", account);
+        long conversation = db.queryForObject("INSERT INTO mentor_main_conversations(account_id,first_resume_version,career_onboarding_required) VALUES (?,1,false) RETURNING id", Long.class, account);
+        var firstChunk = new CountDownLatch(1);
+        var continueGeneration = new CountDownLatch(1);
+        when(model.available()).thenReturn(true);
+        doAnswer(invocation -> {
+            MentorModel.Delta sink = invocation.getArgument(1);
+            sink.accept("first");
+            firstChunk.countDown();
+            if (!continueGeneration.await(10, TimeUnit.SECONDS)) throw new AssertionError("generation timed out");
+            sink.accept("stale-secret");
+            return null;
+        }).when(model).stream(anyList(), any(), any());
+        try {
+            var client = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+            var csrf = client.send(HttpRequest.newBuilder(uri("/api/auth/csrf")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            var token = json.readTree(csrf.body());
+            var login = client.send(HttpRequest.newBuilder(uri("/api/auth/login"))
+                    .header("Content-Type", "application/json").header(token.path("headerName").asString(), token.path("token").asString())
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"email\":\"" + email + "\",\"password\":\"password123\"}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(login.statusCode()).as(login.body()).isEqualTo(200);
+            csrf = client.send(HttpRequest.newBuilder(uri("/api/auth/csrf")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            token = json.readTree(csrf.body());
+            var response = client.sendAsync(HttpRequest.newBuilder(uri("/api/mentor/turns"))
+                    .header("Content-Type", "application/json").header(token.path("headerName").asString(), token.path("token").asString())
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"accountId\":\"" + account + "\",\"requestId\":\"" + UUID.randomUUID() + "\",\"content\":\"hello\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(firstChunk.await(10, TimeUnit.SECONDS)).isTrue();
+            db.update("UPDATE mentor_main_conversations SET generation_epoch=generation_epoch+1 WHERE id=?", conversation);
+            continueGeneration.countDown();
+            var result = response.get(10, TimeUnit.SECONDS);
+            assertThat(result.statusCode()).isEqualTo(200);
+            assertThat(result.body()).contains("event:turn", "first").doesNotContain("stale-secret", "event:done");
+            assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, conversation)).isEqualTo("INTERRUPTED");
+        } finally {
+            continueGeneration.countDown();
+            db.update("DELETE FROM accounts WHERE id=?", account);
+        }
+    }
+
+    @Test void completionSurvivesHeartbeatWhileItsTransactionIsFinishing() throws Exception {
+        var fixture = fixture();
+        var completed = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(model.available()).thenReturn(true);
+        doAnswer(invocation -> { ((MentorModel.Delta) invocation.getArgument(1)).accept("answer"); return null; })
+                .when(model).stream(anyList(), any(), any());
+        doAnswer(invocation -> {
+            var result = invocation.callRealMethod();
+            completed.countDown();
+            if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("completion timed out");
+            return result;
+        }).when(turns).complete(any(), anyString(), anyList());
+        try {
+            var client = login(fixture.email());
+            var response = client.sendAsync(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
+            assertThat(completed.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(4000);
+            release.countDown();
+            assertThat(response.get(10, TimeUnit.SECONDS).body()).contains("event:done", "answer");
+        } finally { release.countDown(); delete(fixture); }
+    }
+
+    @Test void timedOutGenerationReleasesCredit() throws Exception {
+        var fixture = fixture();
+        var started = new CountDownLatch(1);
+        var exited = new CountDownLatch(1);
+        when(model.available()).thenReturn(true);
+        doAnswer(invocation -> {
+            try { started.countDown(); new CountDownLatch(1).await(); return null; }
+            finally { exited.countDown(); }
+        }).when(model).stream(anyList(), any(), any());
+        org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 1000L);
+        try {
+            var client = login(fixture.email());
+            var response = client.sendAsync(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            response.get(10, TimeUnit.SECONDS);
+            assertThat(exited.await(5, TimeUnit.SECONDS)).isTrue();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline && !"INTERRUPTED".equals(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation()))) Thread.sleep(50);
+            assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation())).isEqualTo("INTERRUPTED");
+            assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='ACTIVE'", Integer.class, fixture.account())).isZero();
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 60000L);
+            delete(fixture);
+        }
+    }
+
+    @Test void oldAttemptCannotWriteAfterRetry() throws Exception {
+        var fixture = fixture();
+        var firstReady = new CountDownLatch(1);
+        var resumeFirst = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        when(model.available()).thenReturn(true);
+        doAnswer(invocation -> {
+            MentorModel.Delta sink = invocation.getArgument(1);
+            if (calls.incrementAndGet() == 1) {
+                sink.accept("first"); firstReady.countDown();
+                if (!resumeFirst.await(10, TimeUnit.SECONDS)) throw new AssertionError("first attempt timed out");
+                sink.accept("old-attempt-secret");
+            } else { sink.accept("new-attempt"); }
+            return null;
+        }).when(model).stream(anyList(), any(), any());
+        try {
+            var client = login(fixture.email());
+            var requestId = UUID.randomUUID();
+            var httpRequest = request(client, fixture.account(), requestId);
+            var old = client.sendAsync(httpRequest, HttpResponse.BodyHandlers.ofString());
+            assertThat(firstReady.await(5, TimeUnit.SECONDS)).isTrue();
+            var turn = mapper.find(fixture.conversation(), null, requestId.toString());
+            turns.interrupt(turn);
+            var retry = client.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+            assertThat(retry.body()).contains("new-attempt", "event:done");
+            resumeFirst.countDown();
+            assertThat(old.get(10, TimeUnit.SECONDS).body()).doesNotContain("old-attempt-secret", "event:done");
+            assertThat(db.queryForObject("SELECT attempt FROM mentor_turns WHERE conversation_id=?", Integer.class, fixture.conversation())).isEqualTo(2);
+        } finally { resumeFirst.countDown(); delete(fixture); }
+    }
+
+    @Test void timeoutCancelsRealStalledProvider() throws Exception {
+        var fixture = fixture();
+        var provider = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var providerStarted = new CountDownLatch(1);
+        var releaseProvider = new CountDownLatch(1);
+        var upstreamExited = new CountDownLatch(1);
+        provider.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write("data: partial".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            exchange.getResponseBody().flush();
+            providerStarted.countDown();
+            try { releaseProvider.await(10, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+            exchange.close();
+        });
+        provider.start();
+        var real = new MentorModel(json, "http://127.0.0.1:" + provider.getAddress().getPort(), "fixture", "fixture");
+        when(model.available()).thenReturn(true);
+        doAnswer(invocation -> {
+            try { real.stream(invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2)); }
+            finally { upstreamExited.countDown(); }
+            return null;
+        }).when(model).stream(anyList(), any(), any());
+        org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 2000L);
+        try {
+            var client = login(fixture.email());
+            var response = client.sendAsync(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
+            assertThat(providerStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            response.get(5, TimeUnit.SECONDS);
+            assertThat(upstreamExited.await(3, TimeUnit.SECONDS)).isTrue();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline && !"INTERRUPTED".equals(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation()))) Thread.sleep(20);
+            assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation())).isEqualTo("INTERRUPTED");
+            assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, fixture.account())).isZero();
+        } finally {
+            releaseProvider.countDown(); provider.stop(0); real.destroy();
+            org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 60000L); delete(fixture);
+        }
+    }
+
+    @Test void replayRemainsValidWhenHeartbeatFallsBetweenFrames() throws Exception {
+        var fixture = fixture();
+        var id = UUID.randomUUID();
+        db.update("INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt) VALUES (?,?,'hello','answer','COMPLETED',1)", fixture.conversation(), id);
+        var calls = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (calls.incrementAndGet() == 2) Thread.sleep(4000);
+            return invocation.callRealMethod();
+        }).when(turns).view(any());
+        try {
+            var client = login(fixture.email());
+            var result = client.send(request(client, fixture.account(), id), HttpResponse.BodyHandlers.ofString());
+            assertThat(result.body()).contains("event:turn", "event:done", "answer");
+        } finally { delete(fixture); }
+    }
+
+    @Test void timeoutWhileCompletionAwaitsLockCannotPersistOrConsume() throws Exception {
+        var fixture = fixture();
+        var first = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var lockHeld = new CountDownLatch(1);
+        var releaseLock = new CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        when(model.available()).thenReturn(true);
+        doAnswer(invocation -> {
+            ((MentorModel.Delta) invocation.getArgument(1)).accept("answer");
+            first.countDown();
+            resume.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(model).stream(anyList(), any(), any());
+        org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 2000L);
+        try {
+            var client = login(fixture.email());
+            var response = client.sendAsync(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
+            assertThat(first.await(5, TimeUnit.SECONDS)).isTrue();
+            var locked = executor.submit(() -> new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(status -> {
+                db.queryForObject("SELECT id FROM mentor_main_conversations WHERE id=? FOR UPDATE", Long.class, fixture.conversation());
+                lockHeld.countDown();
+                try { releaseLock.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                return null;
+            }));
+            assertThat(lockHeld.await(5, TimeUnit.SECONDS)).isTrue();
+            resume.countDown();
+            response.get(5, TimeUnit.SECONDS);
+            releaseLock.countDown(); locked.get(5, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline && !"INTERRUPTED".equals(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation()))) Thread.sleep(20);
+            assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation())).isEqualTo("INTERRUPTED");
+            assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, fixture.account())).isZero();
+        } finally { releaseLock.countDown(); resume.countDown(); executor.shutdownNow(); org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 60000L); Thread.sleep(100); delete(fixture); }
+    }
+
+    @Test void timeoutWhileSettlementAwaitsCreditLockRespondsPromptly() throws Exception {
+        var fixture = fixture();
+        var first = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var lockHeld = new CountDownLatch(1);
+        var releaseLock = new CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        when(model.available()).thenReturn(true);
+        doAnswer(invocation -> {
+            ((MentorModel.Delta) invocation.getArgument(1)).accept("answer");
+            first.countDown();
+            resume.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(model).stream(anyList(), any(), any());
+        org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 2000L);
+        try {
+            var client = login(fixture.email());
+            var response = client.sendAsync(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
+            assertThat(first.await(5, TimeUnit.SECONDS)).isTrue();
+            var locked = executor.submit(() -> new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(status -> {
+                db.queryForObject("SELECT account_id FROM credit_accounts WHERE account_id=? FOR UPDATE", Long.class, fixture.account());
+                lockHeld.countDown();
+                try { releaseLock.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                return null;
+            }));
+            assertThat(lockHeld.await(5, TimeUnit.SECONDS)).isTrue();
+            resume.countDown();
+            response.get(5, TimeUnit.SECONDS);
+            releaseLock.countDown(); locked.get(5, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline && !"INTERRUPTED".equals(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation()))) Thread.sleep(20);
+            assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation())).isEqualTo("INTERRUPTED");
+            assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, fixture.account())).isZero();
+        } finally { releaseLock.countDown(); resume.countDown(); executor.shutdownNow(); org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 60000L); Thread.sleep(100); delete(fixture); }
+    }
+
+    @Test void cancellationRollsBackCompletionEvenWhenDatabaseWorkIgnoresInterrupt() throws Exception {
+        var fixture = fixture();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(model.available()).thenReturn(true);
+        doAnswer(invocation -> { ((MentorModel.Delta) invocation.getArgument(1)).accept("answer"); return null; }).when(model).stream(anyList(), any(), any());
+        doAnswer(invocation -> {
+            entered.countDown();
+            boolean done = false;
+            while (!done) try { done = release.await(10, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+            Thread.interrupted();
+            return invocation.callRealMethod();
+        }).when(turns).complete(any(), anyString(), anyList());
+        org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 2000L);
+        try {
+            var client = login(fixture.email());
+            var response = client.sendAsync(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            response.get(5, TimeUnit.SECONDS);
+            release.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline && !"INTERRUPTED".equals(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation()))) Thread.sleep(20);
+            assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation())).isEqualTo("INTERRUPTED");
+            assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, fixture.account())).isZero();
+        } finally { release.countDown(); org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 60000L); Thread.sleep(100); delete(fixture); }
+    }
+
+    @Test void completedReplayKeepsTheEpochFromItsClaim() {
+        var fixture = fixture();
+        var id = UUID.randomUUID();
+        db.update("INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt) VALUES (?,?,'hello','answer','COMPLETED',1)", fixture.conversation(), id);
+        try {
+            var claim = turns.claimStream(fixture.account(), null, id.toString(), "hello", false);
+            db.update("UPDATE mentor_main_conversations SET generation_epoch=generation_epoch+1 WHERE id=?", fixture.conversation());
+            assertThat(claim.epoch()).isZero();
+            assertThat(claim.turn().mentorReply()).isEqualTo("answer");
+        } finally { delete(fixture); }
+    }
+
+    @Test void replayClaimedBeforeInvalidationCannotExposeOldReply() throws Exception {
+        var fixture = fixture();
+        var id = UUID.randomUUID();
+        db.update("INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt) VALUES (?,?,'hello','old-secret','COMPLETED',1)", fixture.conversation(), id);
+        var claimed = new CountDownLatch(1);
+        var continueOpen = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            claimed.countDown();
+            if (!continueOpen.await(10, TimeUnit.SECONDS)) throw new AssertionError("open timed out");
+            return invocation.callRealMethod();
+        }).when(asyncStream).open(any(), any(), any());
+        try {
+            var client = login(fixture.email());
+            var response = client.sendAsync(request(client, fixture.account(), id), HttpResponse.BodyHandlers.ofString());
+            assertThat(claimed.await(5, TimeUnit.SECONDS)).isTrue();
+            db.update("UPDATE mentor_main_conversations SET generation_epoch=generation_epoch+1 WHERE id=?", fixture.conversation());
+            continueOpen.countDown();
+            assertThat(response.get(10, TimeUnit.SECONDS).body()).doesNotContain("old-secret");
+        } finally { continueOpen.countDown(); delete(fixture); }
+    }
+
+    @Test void timeoutIsNotBlockedByGuardWaitingForDatabaseLock() throws Exception {
+        var fixture = fixture();
+        var first = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var lockHeld = new CountDownLatch(1);
+        var releaseLock = new CountDownLatch(1);
+        var modelExited = new CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        when(model.available()).thenReturn(true);
+        doAnswer(invocation -> {
+            try {
+                MentorModel.Delta sink = invocation.getArgument(1);
+                sink.accept("first"); first.countDown();
+                if (!resume.await(10, TimeUnit.SECONDS)) throw new AssertionError("model timed out");
+                sink.accept("must-not-arrive"); return null;
+            } finally { modelExited.countDown(); }
+        }).when(model).stream(anyList(), any(), any());
+        org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 2000L);
+        try {
+            var client = login(fixture.email());
+            var response = client.sendAsync(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
+            assertThat(first.await(5, TimeUnit.SECONDS)).isTrue();
+            var locked = executor.submit(() -> new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(status -> {
+                db.queryForObject("SELECT id FROM mentor_main_conversations WHERE id=? FOR UPDATE", Long.class, fixture.conversation());
+                lockHeld.countDown();
+                try { if (!releaseLock.await(8, TimeUnit.SECONDS)) throw new AssertionError("lock timed out"); }
+                catch (InterruptedException e) { throw new RuntimeException(e); }
+                return null;
+            }));
+            assertThat(lockHeld.await(5, TimeUnit.SECONDS)).isTrue();
+            resume.countDown();
+            assertThat(response.get(5, TimeUnit.SECONDS).body()).doesNotContain("must-not-arrive");
+            assertThat(modelExited.await(5, TimeUnit.SECONDS)).isTrue();
+            releaseLock.countDown(); locked.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseLock.countDown(); resume.countDown(); executor.shutdownNow();
+            org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 60000L);
+            Thread.sleep(100);
+            delete(fixture);
+        }
+    }
+
+    @Test void stalledSocketDoesNotHoldGuardAndDropsBytesAfterInvalidation() throws Exception {
+        var fixture = fixture();
+        var id = UUID.randomUUID();
+        String sources = json.writeValueAsString(java.util.List.of(java.util.Map.of("id", "S1", "label", "source", "href", "", "excerpt", "x".repeat(8_000_000) + "end-secret-marker")));
+        db.update("INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt,sources) VALUES (?,?,'hello','answer','COMPLETED',1,CAST(? AS jsonb))", fixture.conversation(), id, sources);
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var client = login(fixture.email());
+            var token = csrf(client);
+            var manager = (CookieManager) client.cookieHandler().orElseThrow();
+            String cookie = manager.getCookieStore().getCookies().stream().map(c -> c.getName() + "=" + c.getValue()).collect(java.util.stream.Collectors.joining("; "));
+            String jsonBody = "{\"accountId\":\"" + fixture.account() + "\",\"requestId\":\"" + id + "\",\"content\":\"hello\"}";
+            try (var socket = new java.net.Socket()) {
+                socket.setReceiveBufferSize(1024);
+                socket.connect(new java.net.InetSocketAddress("127.0.0.1", port));
+                socket.setSoTimeout(15000);
+                String headers = "POST /api/mentor/turns HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nCookie: " + cookie + "\r\n" + token.header() + ": " + token.value() + "\r\nContent-Length: " + jsonBody.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + "\r\n\r\n";
+                socket.getOutputStream().write((headers + jsonBody).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                socket.getOutputStream().flush();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                int previous = -1, stable = 0;
+                while (System.nanoTime() < deadline && stable < 10) {
+                    int calls = (int) mockingDetails(barrier).getInvocations().stream().filter(i -> i.getMethod().getName().equals("withCurrentAttempt")).count();
+                    if (calls > 0 && calls == previous) stable++; else stable = 0;
+                    previous = calls;
+                    Thread.sleep(100);
+                }
+                assertThat(stable).as("output stalls while the socket is not read").isGreaterThanOrEqualTo(10);
+                var invalidated = executor.submit(() -> db.update("UPDATE mentor_main_conversations SET generation_epoch=generation_epoch+1 WHERE id=?", fixture.conversation()));
+                assertThat(invalidated.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+                var output = new java.io.ByteArrayOutputStream();
+                socket.getInputStream().transferTo(output);
+                assertThat(output.toString(java.nio.charset.StandardCharsets.UTF_8)).doesNotContain("end-secret-marker");
+            }
+        } finally { executor.shutdownNow(); delete(fixture); }
+    }
+
+    @Test void providerFailureWaitsForPendingHeartbeatBeforeInterruptedEvent() throws Exception {
+        var fixture = fixture();
+        var started = new CountDownLatch(1);
+        var failProvider = new CountDownLatch(1);
+        var lockHeld = new CountDownLatch(1);
+        var releaseLock = new CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        when(model.available()).thenReturn(true);
+        doAnswer(invocation -> {
+            ((MentorModel.Delta) invocation.getArgument(1)).accept("first");
+            started.countDown();
+            if (!failProvider.await(10, TimeUnit.SECONDS)) throw new AssertionError("model timed out");
+            throw new java.io.IOException("provider failure");
+        }).when(model).stream(anyList(), any(), any());
+        try {
+            var client = login(fixture.email());
+            var response = client.sendAsync(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            int before = (int) mockingDetails(barrier).getInvocations().stream().filter(i -> i.getMethod().getName().equals("withCurrentAttempt")).count();
+            var locked = executor.submit(() -> new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(status -> {
+                db.queryForObject("SELECT id FROM mentor_main_conversations WHERE id=? FOR UPDATE", Long.class, fixture.conversation());
+                lockHeld.countDown();
+                try { if (!releaseLock.await(10, TimeUnit.SECONDS)) throw new AssertionError("lock timed out"); }
+                catch (InterruptedException e) { throw new RuntimeException(e); }
+                return null;
+            }));
+            assertThat(lockHeld.await(5, TimeUnit.SECONDS)).isTrue();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+            while (System.nanoTime() < deadline && mockingDetails(barrier).getInvocations().stream().filter(i -> i.getMethod().getName().equals("withCurrentAttempt")).count() <= before) Thread.sleep(50);
+            assertThat(mockingDetails(barrier).getInvocations().stream().filter(i -> i.getMethod().getName().equals("withCurrentAttempt")).count()).isGreaterThan(before);
+            failProvider.countDown();
+            Thread.sleep(500);
+            releaseLock.countDown(); locked.get(5, TimeUnit.SECONDS);
+            assertThat(response.get(10, TimeUnit.SECONDS).body()).contains("event:interrupted").doesNotContain("event:done");
+        } finally { failProvider.countDown(); releaseLock.countDown(); executor.shutdownNow(); Thread.sleep(100); delete(fixture); }
     }
 
     private Fixture fixture() {
@@ -143,15 +569,6 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
         var response = client.send(HttpRequest.newBuilder(uri("/api/auth/csrf")).timeout(java.time.Duration.ofSeconds(10)).GET().build(), HttpResponse.BodyHandlers.ofString());
         var token = json.readTree(response.body());
         return new Token(token.path("headerName").asString(), token.path("token").asString());
-    }
-    private void awaitTerminal(Fixture fixture) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            var states = db.queryForList("SELECT status FROM mentor_turns WHERE conversation_id=?", String.class, fixture.conversation());
-            if (!states.isEmpty() && states.stream().noneMatch("STREAMING"::equals)) return;
-            Thread.sleep(50);
-        }
-        throw new AssertionError("Generation did not reach a terminal state");
     }
     private void delete(Fixture fixture) { db.update("DELETE FROM accounts WHERE id=?", fixture.account()); }
     private URI uri(String path) { return URI.create("http://127.0.0.1:" + port + path); }

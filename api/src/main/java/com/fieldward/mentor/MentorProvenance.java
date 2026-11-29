@@ -12,6 +12,10 @@ class MentorProvenance {
 
     MentorProvenance(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
+    long currentEpoch(long conversation) {
+        return jdbc.queryForObject("SELECT generation_epoch FROM mentor_main_conversations WHERE id=?", Long.class, conversation);
+    }
+
     // Claim already holds the conversation's exclusive row lock.
     void bindClaim(MentorTurnMapper.StoredTurn turn) {
         int inserted = jdbc.update("""

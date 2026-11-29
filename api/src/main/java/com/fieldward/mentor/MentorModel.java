@@ -69,13 +69,23 @@ public class MentorModel {
     }
 
     void stream(List<Message> conversation, Delta sink) throws IOException, InterruptedException {
+        stream(conversation, sink, new StreamCancellation());
+    }
+
+    void stream(List<Message> conversation, Delta sink, StreamCancellation cancellation) throws IOException, InterruptedException {
         var messages = new ArrayList<Message>();
         messages.add(new Message("system", INSTRUCTIONS));
         messages.addAll(conversation);
         var payload = Map.of("model", model, "stream", true, "max_completion_tokens", 1200,
                 "thinking", Map.of("type", "disabled"), "messages", messages);
         var request = request(payload, Duration.ofSeconds(55), "text/event-stream");
-        var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        var pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+        cancellation.register(pending);
+        HttpResponse<java.io.InputStream> response;
+        try { response = pending.get(); }
+        catch (ExecutionException e) { throw new IOException("Mentor provider request failed", e.getCause()); }
+        catch (java.util.concurrent.CancellationException e) { throw new IOException("Mentor provider request cancelled", e); }
+        cancellation.register(response.body());
         try (var input = response.body();
              var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             if (response.statusCode() != 200) {
@@ -148,6 +158,26 @@ public class MentorModel {
     @PreDestroy
     void destroy() {
         http.shutdownNow();
+    }
+
+    static final class StreamCancellation {
+        private boolean cancelled;
+        private java.util.concurrent.CompletableFuture<?> pending;
+        private java.io.InputStream input;
+        synchronized void register(java.util.concurrent.CompletableFuture<?> future) {
+            if (cancelled) future.cancel(true); else pending = future;
+        }
+        synchronized void register(java.io.InputStream stream) throws IOException {
+            if (cancelled) { stream.close(); throw new IOException("Mentor provider request cancelled"); }
+            input = stream;
+        }
+        void cancel() {
+            java.util.concurrent.CompletableFuture<?> future;
+            java.io.InputStream stream;
+            synchronized (this) { cancelled = true; future = pending; stream = input; }
+            if (future != null) future.cancel(true);
+            if (stream != null) try { stream.close(); } catch (IOException ignored) { }
+        }
     }
 
     record Message(String role, String content) {}

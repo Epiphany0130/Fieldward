@@ -50,7 +50,7 @@ class ServletNonblockingExperimentTest extends PostgresIntegrationTest {
                     @Override public void onWritePossible() {
                         try {
                             while (output.isReady()) {
-                                if (!barrier.withCurrentEpoch(conversation, 0, () -> output.write(chunk))) {
+                                if (!barrier.withCurrentEpoch(conversation, 0, () -> { output.write(chunk); output.flush(); })) {
                                     stale.countDown(); async.complete(); return;
                                 }
                             }

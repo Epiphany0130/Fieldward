@@ -96,6 +96,14 @@ class MentorTurns {
         return turn;
     }
 
+    @Transactional
+    public StreamClaim claimStream(long accountId, Long side, String requestId, String rawMessage, boolean available) {
+        var turn = claim(accountId, side, requestId, rawMessage, available);
+        return new StreamClaim(turn, provenance.currentEpoch(turn.conversationId()));
+    }
+
+    record StreamClaim(StoredTurn turn, long epoch) { }
+
     private String creditRequest(StoredTurn turn) { return "mentor:" + turn.id() + ":" + turn.attempt(); }
 
     @Transactional

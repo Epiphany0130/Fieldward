@@ -20,16 +20,17 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 @RestController
 @RequestMapping("/api/mentor/turns")
 class MentorChatController {
     private final MentorTurns turns;
     private final MentorModel model;
-    private final MentorStream stream;
+    private final MentorAsyncStream stream;
 
-    MentorChatController(MentorTurns turns, MentorModel model, MentorStream stream) {
+    MentorChatController(MentorTurns turns, MentorModel model, MentorAsyncStream stream) {
         this.turns = turns;
         this.model = model;
         this.stream = stream;
@@ -44,18 +45,16 @@ class MentorChatController {
     }
 
     @PostMapping(produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    ResponseEntity<SseEmitter> send(@AuthenticationPrincipal AccountPrincipal student,
+    void send(@AuthenticationPrincipal AccountPrincipal student,
                                     @RequestParam(required = false) @Positive Long side,
-                                    @RequestBody @Valid StudentMessage message) throws IOException {
+                                    @RequestBody @Valid StudentMessage message, HttpServletRequest request, HttpServletResponse response) throws IOException {
         if (!Long.toString(student.accountId()).equals(message.accountId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前登录账号已变更，请重新登录后再发送");
         }
-        var turn = turns.claim(student.accountId(), side, message.requestId().toString(), message.content(), model.available());
+        var claim = turns.claimStream(student.accountId(), side, message.requestId().toString(), message.content(), model.available());
+        var turn = claim.turn();
         try {
-            return ResponseEntity.ok()
-                    .header("Cache-Control", "no-store")
-                    .header("X-Accel-Buffering", "no")
-                    .body(stream.open(turn));
+            stream.open(request, response, claim);
         } catch (IOException | RuntimeException error) {
             if (turn.status() != MentorTurnMapper.Status.COMPLETED) turns.interrupt(turn);
             throw error;
