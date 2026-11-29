@@ -11,6 +11,7 @@ import static org.assertj.core.api.Assertions.*;
 
 class ForgetRequestServiceTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate jdbc;
+    @Autowired tools.jackson.databind.json.JsonMapper json;
     @Autowired ForgetRequestService service;
     @Autowired MentorLibraryController controller;
 
@@ -32,9 +33,9 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
         assertThat(proposal.objects()).extracting(ForgetRequestService.PreviewObject::description).contains("private fact");
         assertThat(jdbc.queryForObject("SELECT proposed_scope::text FROM mentor_forget_requests WHERE id=?::uuid", String.class, proposal.id())).contains(Long.toString(selected));
         assertThat(jdbc.queryForObject("SELECT row_to_json(r)::text FROM mentor_forget_requests r WHERE id=?::uuid", String.class, proposal.id())).doesNotContain("private fact", "sensitive description");
-        assertThatThrownBy(() -> service.confirm(other, proposal.id(), scope)).isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), new ForgetRequestService.Scope(List.of(retained), List.of(), List.of(), List.of()))).isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> service.confirm(other, proposal.id(), scope, true)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), new ForgetRequestService.Scope(List.of(retained), List.of(), List.of(), List.of()), true)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, true)).isInstanceOf(ResponseStatusException.class);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_memory_notes WHERE id IN (?,?)", Integer.class, selected, retained)).isEqualTo(2);
     }
 
@@ -55,7 +56,7 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
         assertThat(proposal.dependencies()).extracting(ForgetRequestService.Dependency::type, ForgetRequestService.Dependency::id)
                 .contains(org.assertj.core.groups.Tuple.tuple("note", dependentNote), org.assertj.core.groups.Tuple.tuple("turn", derivedTurn), org.assertj.core.groups.Tuple.tuple("note", downstreamNote));
         assertThat(proposal.incompleteProvenance()).isTrue();
-        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, true)).isInstanceOf(ResponseStatusException.class);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_memory_notes WHERE id=?", Integer.class, dependentNote)).isEqualTo(1);
     }
 
@@ -138,6 +139,65 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
         jdbc.update("INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body) SELECT ?,?,'NOTE','n' || i FROM generate_series(1,501) i", conversation, turn);
         assertThatThrownBy(() -> service.propose(owner, "forget", new ForgetRequestService.Scope(List.of(), List.of(turn), List.of(), List.of())))
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(422));
+    }
+
+    @Test
+    void confirmationRequiresConsentAndRejectsChangedPreview() {
+        long owner = account("forget-revalidate"), conversation = conversation(owner);
+        long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'source','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
+        var scope = new ForgetRequestService.Scope(List.of(), List.of(turn), List.of(), List.of());
+        var proposal = service.propose(owner, "forget", scope);
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, false))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(400));
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(503));
+        jdbc.update("INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body) VALUES (?,?,'NOTE','new dependency')", conversation, turn);
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_turns WHERE id=?", Integer.class, turn)).isEqualTo(1);
+    }
+
+    @Test
+    void confirmationRejectsChangedSelectedContent() {
+        long owner = account("forget-content"), conversation = conversation(owner);
+        long selected = note(conversation, "original");
+        var scope = new ForgetRequestService.Scope(List.of(selected), List.of(), List.of(), List.of());
+        var proposal = service.propose(owner, "forget", scope);
+        jdbc.update("UPDATE mentor_memory_notes SET body='changed' WHERE id=?", selected);
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+    }
+
+    @Test
+    void confirmationRejectsNewSharedSourcesAndLegacyProposals() {
+        long owner = account("forget-shared-revalidate"), conversation = conversation(owner);
+        String sha = "c".repeat(64);
+        long selected = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'one.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), sha);
+        var scope = new ForgetRequestService.Scope(List.of(), List.of(), List.of(selected), List.of());
+        var proposal = service.propose(owner, "forget", scope);
+        jdbc.update("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'two.pdf','application/pdf',?,'',decode('01','hex'))", conversation, java.util.UUID.randomUUID(), sha);
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        jdbc.update("UPDATE mentor_forget_requests SET preview_fingerprint=NULL WHERE id=?::uuid", proposal.id());
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+    }
+
+    @Test
+    void fingerprintsAreKeyedAndExpiredProposalsAreRejected() throws Exception {
+        long owner = account("forget-expiry"), conversation = conversation(owner);
+        long selected = note(conversation, "short private value");
+        var scope = new ForgetRequestService.Scope(List.of(selected), List.of(), List.of(), List.of());
+        var proposal = service.propose(owner, "forget", scope);
+        String fingerprint = jdbc.queryForObject("SELECT preview_fingerprint FROM mentor_forget_requests WHERE id=?::uuid", String.class, proposal.id());
+        assertThat(fingerprint).matches("[0-9a-f]{64}");
+        var differentProcess = new ForgetRequestService(jdbc, json);
+        assertThatThrownBy(() -> differentProcess.confirm(owner, proposal.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        jdbc.update("UPDATE mentor_forget_requests SET created_at=now()-interval '25 hours' WHERE id=?::uuid", proposal.id());
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(404));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_forget_requests WHERE id=?::uuid", Integer.class, proposal.id())).isEqualTo(1);
     }
 
     @Test

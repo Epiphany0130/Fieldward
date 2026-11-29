@@ -14,6 +14,8 @@ import tools.jackson.databind.json.JsonMapper;
 class ForgetRequestService {
     private final JdbcTemplate jdbc;
     private final JsonMapper json;
+    // Ephemeral per-process key: restart or another instance invalidates old previews safely.
+    private final byte[] previewKey = new java.security.SecureRandom().generateSeed(32);
     ForgetRequestService(JdbcTemplate jdbc, JsonMapper json) { this.jdbc = jdbc; this.json = json; }
 
     // Internal groundwork only. The public endpoints remain unavailable until derived content
@@ -27,12 +29,20 @@ class ForgetRequestService {
         if (description == null || description.isBlank() || description.length() > 1000 || description.indexOf(0) >= 0)
             throw bad("请输入要忘记的信息");
         validate(scope);
+        Scope fixed = new Scope(List.copyOf(scope.notes()), List.copyOf(scope.turns()), List.copyOf(scope.files()), List.copyOf(scope.resumes()));
+        var snapshot = snapshot(accountId, fixed);
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO mentor_forget_requests(id,account_id,description,proposed_scope,preview_fingerprint) VALUES (?,?,?,CAST(? AS jsonb),?)",
+                id, accountId, "", json.writeValueAsString(fixed), fingerprint(snapshot));
+        return new ForgetProposal(id.toString(), description.strip(), fixed, snapshot.objects(), snapshot.dependencies(), snapshot.sharedSources(), snapshot.sharedDependencies(), true);
+    }
+
+    private PreviewSnapshot snapshot(long accountId, Scope scope) {
         List<PreviewObject> objects = new ArrayList<>();
         preview(objects, scope.notes(), "note", "SELECT n.body FROM mentor_memory_notes n JOIN mentor_main_conversations c ON c.id=n.conversation_id WHERE c.account_id=? AND n.id=? FOR SHARE OF n", accountId);
         preview(objects, scope.turns(), "turn", "SELECT concat_ws(E'\\n',t.student_message,t.mentor_reply) FROM mentor_turns t JOIN mentor_main_conversations c ON c.id=t.conversation_id WHERE c.account_id=? AND t.id=? FOR SHARE OF t", accountId);
         preview(objects, scope.files(), "file", "SELECT f.file_name FROM mentor_files f JOIN mentor_main_conversations c ON c.id=f.conversation_id WHERE c.account_id=? AND f.id=? FOR SHARE OF f", accountId);
         preview(objects, scope.resumes(), "resume", "SELECT content::text FROM resume_versions WHERE account_id=? AND version=? FOR SHARE", accountId);
-        Scope fixed = new Scope(List.copyOf(scope.notes()), List.copyOf(scope.turns()), List.copyOf(scope.files()), List.copyOf(scope.resumes()));
         var selected = new java.util.LinkedHashSet<Dependency>();
         for (var entry : java.util.Map.of("note", scope.notes(), "turn", scope.turns(), "file", scope.files(), "resume", scope.resumes()).entrySet())
             for (long source : entry.getValue()) selected.add(new Dependency(entry.getKey(), source));
@@ -57,11 +67,20 @@ class ForgetRequestService {
         var sharedDependencies = traverse(accountId, sharedRoots, budget);
         sharedDependencies.removeAll(selected);
         sharedDependencies.removeAll(dependencies);
-        UUID id = UUID.randomUUID();
-        jdbc.update("INSERT INTO mentor_forget_requests(id,account_id,description,proposed_scope) VALUES (?,?,?,CAST(? AS jsonb))",
-                id, accountId, "", json.writeValueAsString(fixed));
-        // These records are evidence only; other derived artifacts lack complete lineage.
-        return new ForgetProposal(id.toString(), description.strip(), fixed, List.copyOf(objects), List.copyOf(dependencies), List.copyOf(shared), List.copyOf(sharedDependencies), true);
+        var dependencyOrder = java.util.Comparator.comparing(Dependency::type).thenComparingLong(Dependency::id);
+        var sharedOrder = java.util.Comparator.comparing(SharedSource::type).thenComparing(SharedSource::id);
+        return new PreviewSnapshot(List.copyOf(objects), dependencies.stream().sorted(dependencyOrder).toList(),
+                shared.stream().sorted(sharedOrder).toList(), sharedDependencies.stream().sorted(dependencyOrder).toList(),
+                hashes.stream().sorted().toList());
+    }
+
+    private String fingerprint(PreviewSnapshot snapshot) {
+        try {
+            byte[] bytes = json.writeValueAsBytes(snapshot);
+            var mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(previewKey, "HmacSHA256"));
+            return java.util.HexFormat.of().formatHex(mac.doFinal(bytes));
+        } catch (java.security.GeneralSecurityException e) { throw new IllegalStateException(e); }
     }
 
     private java.util.LinkedHashSet<Dependency> traverse(long accountId, java.util.Set<Dependency> roots, PreviewBudget budget) {
@@ -102,15 +121,26 @@ class ForgetRequestService {
         void consume(int amount) { rows += amount; if (amount > 500 || rows > 5000) throw tooLarge(); }
     }
 
-    @Transactional
-    public ForgetResult confirm(long accountId, String proposalId, Scope scope) {
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ, propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    public ForgetResult confirm(long accountId, String proposalId, Scope scope, boolean consent) {
+        if (!consent) throw bad("请明确确认遗忘范围");
         UUID id;
         try { id = UUID.fromString(proposalId); } catch (RuntimeException e) { throw bad("请求编号无效"); }
         validate(scope);
-        var rows = jdbc.queryForList("SELECT proposed_scope::text FROM mentor_forget_requests WHERE id=? AND account_id=? FOR UPDATE", String.class, id, accountId);
+        var rows = jdbc.queryForList("SELECT proposed_scope::text, preview_fingerprint FROM mentor_forget_requests WHERE id=? AND account_id=? AND created_at > now()-interval '24 hours' FOR UPDATE", id, accountId);
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到遗忘请求");
-        if (rows.getFirst() == null || !json.readTree(rows.getFirst()).equals(json.readTree(json.writeValueAsString(scope))))
+        if (rows.getFirst().get("proposed_scope") == null || !json.readTree((String) rows.getFirst().get("proposed_scope")).equals(json.readTree(json.writeValueAsString(scope))))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "确认范围与预览不一致");
+        String expected = (String) rows.getFirst().get("preview_fingerprint");
+        String actual;
+        try { actual = fingerprint(snapshot(accountId, scope)); }
+        catch (ResponseStatusException e) {
+            if (e.getStatusCode().value() == 404 || e.getStatusCode().value() == 422)
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "预览已变更，请重新预览");
+            throw e;
+        }
+        if (expected == null || !expected.equals(actual))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "预览已变更，请重新预览");
         throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "遗忘功能尚未开放，请稍后再试");
     }
 
@@ -132,6 +162,7 @@ class ForgetRequestService {
         if (total == 0 || total > 100) throw bad("请选择一至一百项资料");
     }
     private ResponseStatusException bad(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST, message); }
+    private record PreviewSnapshot(List<PreviewObject> objects, List<Dependency> dependencies, List<SharedSource> sharedSources, List<Dependency> sharedDependencies, List<String> hashes) {}
     record Scope(List<Long> notes, List<Long> turns, List<Long> files, List<Long> resumes) {}
     record PreviewObject(String type, long id, String description) {}
     record Dependency(String type, long id) {}
