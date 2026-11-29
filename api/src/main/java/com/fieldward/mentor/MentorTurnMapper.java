@@ -142,7 +142,7 @@ interface MentorTurnMapper {
                                  @Param("opening") String opening, @Param("sources") String sources);
 
     @Select(value = """
-            UPDATE mentor_turns SET status = 'STREAMING', attempt = attempt + 1, updated_at = CURRENT_TIMESTAMP,
+            UPDATE mentor_turns SET status = 'STREAMING', attempt = attempt + 1, provenance_status = 'UNKNOWN', updated_at = CURRENT_TIMESTAMP,
                 lease_until = CURRENT_TIMESTAMP + make_interval(secs => #{leaseSeconds})
             WHERE id = #{id} AND status = 'INTERRUPTED'
             RETURNING

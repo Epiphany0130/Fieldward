@@ -29,8 +29,20 @@ class ExplorationFlowTest extends PostgresIntegrationTest {
         org.mockito.Mockito.when(principal.accountId()).thenReturn(owner);
         assertThat(workspaceController.workspace(principal).nextStep()).contains("数据库");
         var side = turns.createSide(owner, "通用学习");
+        long file = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,gen_random_uuid(),'notes.txt','text/plain',?,'数据库资料',decode('01','hex')) RETURNING id", Long.class, conversation, "a".repeat(64));
+        jdbc.update("UPDATE mentor_main_conversations SET generation_epoch=7 WHERE id=?", conversation);
         var sideTurn = turns.claim(owner, Long.valueOf(side.id()), "10000000-0000-0000-0000-000000000002", "数据库怎么入门？", true);
         assertThat(turns.context(sideTurn).messages().toString()).contains("我想学习数据库", "当前目标与进度");
+        assertThat(jdbc.queryForObject("SELECT provenance_status FROM mentor_turns WHERE id=?", String.class, main.id())).isEqualTo("UNKNOWN");
+        assertThat(jdbc.queryForObject("SELECT provenance_status FROM mentor_turns WHERE id=?", String.class, sideTurn.id())).isEqualTo("PARTIAL");
+        assertThat(jdbc.queryForObject("SELECT generation_epoch FROM mentor_generation_contexts WHERE conversation_id=? AND turn_id=? AND attempt=?", Long.class, conversation, sideTurn.id(), sideTurn.attempt())).isEqualTo(7L);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_generation_sources WHERE conversation_id=? AND turn_id=? AND attempt=? AND source_type='TURN' AND source_id=?", Integer.class, conversation, sideTurn.id(), sideTurn.attempt(), main.id())).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_generation_sources WHERE conversation_id=? AND turn_id=? AND attempt=? AND source_type='RESUME' AND source_id=1", Integer.class, conversation, sideTurn.id(), sideTurn.attempt())).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_generation_sources WHERE conversation_id=? AND turn_id=? AND attempt=? AND source_type='NOTE'", Integer.class, conversation, sideTurn.id(), sideTurn.attempt())).isGreaterThan(0);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_generation_sources WHERE conversation_id=? AND turn_id=? AND attempt=? AND source_type='FILE' AND source_id=?", Integer.class, conversation, sideTurn.id(), sideTurn.attempt(), file)).isEqualTo(1);
+        turns.context(sideTurn);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_generation_sources WHERE conversation_id=? AND turn_id=? AND attempt=? AND source_type='TURN' AND source_id=?", Integer.class, conversation, sideTurn.id(), sideTurn.attempt(), main.id())).isEqualTo(1);
+
         turns.complete(sideTurn, "从基础开始", java.util.List.of());
         var sideNote = turns.claim(owner, Long.valueOf(side.id()), "10000000-0000-0000-0000-000000000004", "我喜欢做网页。", true);
         turns.complete(sideNote, "了解", java.util.List.of());
@@ -44,6 +56,8 @@ class ExplorationFlowTest extends PostgresIntegrationTest {
         assertThat(workspaceController.workspace(otherPrincipal).nextStep()).contains("Java").doesNotContain("数据库");
         var outsider = turns.claim(other, null, "10000000-0000-0000-0000-000000000003", "数据库怎么入门？", true);
         assertThat(turns.context(outsider).messages().toString()).contains("WAITING_TEXT", "Java").doesNotContain("我想学习数据库");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_generation_sources WHERE conversation_id=? AND turn_id=? AND source_type='TURN' AND source_id=?", Integer.class, otherConversation, outsider.id(), main.id())).isZero();
+
         assertThat(otherConversation).isNotEqualTo(conversation);
         long assessment = jdbc.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt,report) VALUES (?,1,'java-backend',?,'READY',1,CAST(? AS jsonb)) RETURNING id", Long.class, owner, "b".repeat(64), "{\"interviewThreshold\":0,\"coreCovered\":false,\"skills\":[],\"roadmap\":[{\"title\":\"Java 基础\"}]}");
         jdbc.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, assessment);

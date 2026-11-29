@@ -22,13 +22,14 @@ class MentorTurns {
     private final CreditService credits;
     private final ExpiredCreditCleanup expiredCredits;
     private final MentorMemory memory;
+    private final MentorProvenance provenance;
     private final CareerPlans careers;
     private final SkillSessions skills;
     private final LearningMapper learning;
     private final InterviewReports interviews;
     private final com.fieldward.jobs.ApplicationService applications;
 
-    MentorTurns(MentorTurnMapper mapper, MentorMemory memory, CareerPlans careers, SkillSessions skills, CreditService credits, ExpiredCreditCleanup expiredCredits, LearningMapper learning, InterviewReports interviews, com.fieldward.jobs.ApplicationService applications) {
+    MentorTurns(MentorTurnMapper mapper, MentorMemory memory, MentorProvenance provenance, CareerPlans careers, SkillSessions skills, CreditService credits, ExpiredCreditCleanup expiredCredits, LearningMapper learning, InterviewReports interviews, com.fieldward.jobs.ApplicationService applications) {
         this.applications = applications;
         this.learning = learning;
         this.interviews = interviews;
@@ -36,6 +37,7 @@ class MentorTurns {
         this.credits = credits;
         this.mapper = mapper;
         this.memory = memory;
+        this.provenance = provenance;
         this.careers = careers;
         this.skills = skills;
     }
@@ -132,7 +134,9 @@ class MentorTurns {
         if (mapper.interrupt(turn.id(), turn.attempt()) == 1) credits.releaseIfPresent(creditRequest(turn));
     }
 
-    Generation context(StoredTurn turn) {
+    @Transactional
+    public Generation context(StoredTurn turn) {
+        long generationEpoch = provenance.begin(turn);
         var prior = new ArrayList<MentorModel.Message>();
         var recent = new HashSet<Long>();
         int remaining = CONTEXT_BUDGET - turn.studentMessage().length();
@@ -160,6 +164,9 @@ class MentorTurns {
         if (!interviewContext.isBlank()) guidance += "\n当前旁聊用于面经复习，请结合以下回答要点和反馈引导学生：" + interviewContext;
         if (!guidance.isBlank()) messages.add(new MentorModel.Message("user", guidance));
         var context = memory.retrieve(turn, recent);
+        var references = new HashSet<>(context.references());
+        for (long id : recent) references.add(new MentorProvenance.Reference(MentorProvenance.Type.TURN, id));
+        provenance.record(turn, generationEpoch, references);
         messages.add(new MentorModel.Message("user", context.prompt()));
         messages.add(new MentorModel.Message("user", turn.studentMessage()));
         return new Generation(messages, context.sources());
