@@ -24,11 +24,11 @@ class ResumeOcr {
     private static final Logger log = LoggerFactory.getLogger(ResumeOcr.class);
     private static final int MAX_PAGES = 10;
     private static final int MAX_TEXT = 30_000;
-    private final ResumeOcrMapper documents;
+    private final ResumeOcrJobs documents;
     private final String command;
     private final String languages;
 
-    ResumeOcr(ResumeOcrMapper documents, @Value("${fieldward.mentor.ocr.command}") String command,
+    ResumeOcr(ResumeOcrJobs documents, @Value("${fieldward.mentor.ocr.command}") String command,
               @Value("${fieldward.mentor.ocr.languages}") String languages) {
         this.documents = documents;
         this.command = command;

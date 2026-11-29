@@ -27,12 +27,14 @@ class AdminController {
     private final CreditService credits;
     private final org.springframework.jdbc.core.JdbcTemplate db;
     private final org.springframework.security.crypto.password.PasswordEncoder passwords;
+    private final com.fieldward.mentor.ForgetSourceBarrier sourceBarrier;
 
-    AdminController(AccountMapper accounts, CreditService credits, org.springframework.jdbc.core.JdbcTemplate db, org.springframework.security.crypto.password.PasswordEncoder passwords) {
+    AdminController(AccountMapper accounts, CreditService credits, org.springframework.jdbc.core.JdbcTemplate db, org.springframework.security.crypto.password.PasswordEncoder passwords, com.fieldward.mentor.ForgetSourceBarrier sourceBarrier) {
         this.accounts = accounts;
         this.credits = credits;
         this.db = db;
         this.passwords = passwords;
+        this.sourceBarrier = sourceBarrier;
     }
 
     @GetMapping
@@ -77,6 +79,7 @@ class AdminController {
 
     @org.springframework.web.bind.annotation.DeleteMapping("/{id}") @org.springframework.transaction.annotation.Transactional
     void delete(@AuthenticationPrincipal AccountPrincipal operator, @PathVariable @Min(1) long id) {
+        sourceBarrier.lock(id);
         guardAdmin(operator, id);
         db.update("DELETE FROM accounts WHERE id=?", id);
     }
