@@ -78,8 +78,8 @@ class RealtimeInternalControllerTest {
         verifyNoInteractions(service);
         when(service.get(42, id)).thenReturn(new RealtimeSessionService.SessionView(id, "DIAGNOSIS", "PHONE", "PAUSED", 1, "saved"));
         assertThatThrownBy(() -> controller.context(secret, grant, 42, id)).isInstanceOf(ResponseStatusException.class);
-        when(service.get(42, id)).thenReturn(new RealtimeSessionService.SessionView(id, "DIAGNOSIS", "PHONE", "ACTIVE", 1, "saved"));
-        assertThat(controller.context(secret, grant, 42, id).summary()).isEqualTo("saved");
+        when(service.get(42, id)).thenReturn(new RealtimeSessionService.SessionView(id, "INTERVIEW", "PHONE", "ACTIVE", 1, "saved"));
+        assertThat(((RealtimeSessionService.SessionView) controller.context(secret, grant, 42, id)).summary()).isEqualTo("saved");
         controller.segment(secret, grant, event);
         verify(service).segment(42, id, "event", 0);
     }

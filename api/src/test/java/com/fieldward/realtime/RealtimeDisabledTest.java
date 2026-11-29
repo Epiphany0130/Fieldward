@@ -48,6 +48,23 @@ class RealtimeDisabledTest {
         verify(diagnosis).start(42, "java-backend", "PHONE", "request");
         verifyNoInteractions(sessions);
     }
+    @Test void diagnosisContextRequiresBothCredentialsAndUsesBoundAccount() {
+        var sessions = mock(RealtimeSessionService.class);
+        var authorization = mock(RealtimeAuthorization.class);
+        var reports = mock(com.fieldward.mentor.DiagnosisReports.class);
+        var id = java.util.UUID.randomUUID();
+        var controller = new RealtimeInternalController(sessions, authorization, null, reports, true);
+        assertThatThrownBy(() -> controller.context("bad", "grant", 42, id)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verifyNoInteractions(sessions, reports);
+        when(authorization.serviceCredential("service")).thenReturn(true);
+        when(authorization.verify("grant", 42, id)).thenReturn(true);
+        when(sessions.get(42, id)).thenReturn(new RealtimeSessionService.SessionView(id, "DIAGNOSIS", "PHONE", "ACTIVE", 0, ""));
+        var context = new com.fieldward.mentor.DiagnosisReports.Context("DIAGNOSIS", "java", "resume", java.util.List.of());
+        when(reports.context(42, id)).thenReturn(context);
+        assertThat(controller.context("service", "grant", 42, id)).isEqualTo(context);
+        assertThatThrownBy(() -> controller.context("service", "grant", 43, id)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verify(reports).context(42, id);
+    }
     @Test void cleanupIsNotScheduled() throws Exception {
         assertThat(RealtimeSessionService.class.getMethod("expire").getAnnotation(Scheduled.class)).isNull();
     }

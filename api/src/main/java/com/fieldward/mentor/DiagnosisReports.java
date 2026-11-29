@@ -16,10 +16,24 @@ public class DiagnosisReports {
     private final JdbcTemplate db;
     private final CapabilityService capabilities;
     private final JsonMapper json;
-    DiagnosisReports(JdbcTemplate db, CapabilityService capabilities, JsonMapper json) { this.db=db; this.capabilities=capabilities; this.json=json; }
+    private final MentorResumeMapper resumes;
+    DiagnosisReports(JdbcTemplate db, CapabilityService capabilities, JsonMapper json, MentorResumeMapper resumes) { this.db=db; this.capabilities=capabilities; this.json=json; this.resumes=resumes; }
     public record Finding(String capabilityId, String outcome, String highlight) {}
     public record Input(String directionId, String summary, List<Finding> findings, String presentationAdvice) {}
     public record Report(UUID sessionId, String directionId, String summary, List<Finding> findings, List<String> pending, List<String> routeTasks, String presentation) {}
+    public record RouteItem(String capabilityId, String title, String objective) {}
+    public record Context(String purpose, String directionId, String resume, List<RouteItem> route) {}
+    @Transactional(readOnly=true)
+    public Context context(long account, UUID session) {
+        var contexts = db.query("SELECT c.direction_id,c.resume_snapshot,c.route_version FROM diagnosis_session_context c JOIN realtime_sessions s ON s.id=c.session_id WHERE s.id=? AND s.account_id=? AND s.purpose='DIAGNOSIS' AND s.status='ACTIVE' AND c.resume_snapshot IS NOT NULL AND c.route_version IS NOT NULL",
+            (r,n)->new Object[]{r.getString(1),r.getString(2),r.getInt(3)}, session, account);
+        if (contexts.isEmpty()) throw missing();
+        var row = contexts.getFirst();
+        return new Context("DIAGNOSIS", (String) row[0], (String) row[1], route((String) row[0], (Integer) row[2]));
+    }
+    private List<RouteItem> route(String direction, int version) {
+        return db.query("SELECT capability_id,title,objective FROM career_route_items WHERE direction_id=? AND version=? ORDER BY position", (r,n)->new RouteItem(r.getString(1),r.getString(2),r.getString(3)), direction, version);
+    }
     private ResponseStatusException missing() { return new ResponseStatusException(HttpStatus.NOT_FOUND, "诊断报告不存在"); }
     private ResponseStatusException conflict() { return new ResponseStatusException(HttpStatus.CONFLICT, "诊断报告已存在或会话未完成"); }
     @Transactional
@@ -31,9 +45,12 @@ public class DiagnosisReports {
             return;
         }
         if (!"DIAGNOSIS".equals(row[0]) || !"ACTIVE".equals(row[1])) throw conflict();
-        var current = db.query("SELECT a.direction_id FROM career_targets t JOIN career_assessments a ON a.id=t.assessment_id AND a.account_id=t.account_id WHERE t.account_id=?", (r,n)->r.getString(1), account).stream().findFirst().orElseThrow(this::missing);
-        if (!current.equals(direction)) throw conflict();
-        db.update("INSERT INTO diagnosis_session_context(session_id,direction_id) VALUES (?,?)", session, direction);
+        var current = db.query("SELECT a.direction_id, (SELECT max(version) FROM career_route_versions WHERE direction_id=a.direction_id) FROM career_targets t JOIN career_assessments a ON a.id=t.assessment_id AND a.account_id=t.account_id WHERE t.account_id=?", (r,n)->new Object[]{r.getString(1),r.getObject(2)}, account).stream().findFirst().orElseThrow(this::missing);
+        if (!current[0].equals(direction) || current[1] == null) throw conflict();
+        var resume = resumes.latestForAccount(account);
+        if (resume == null || !resume.readable() || resume.body() == null || resume.body().isBlank())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "简历文本尚未就绪");
+        db.update("INSERT INTO diagnosis_session_context(session_id,direction_id,resume_snapshot,route_version) VALUES (?,?,?,?)", session, direction, resume.body(), current[1]);
     }
     @Transactional(readOnly=true)
     public boolean hasCompleted(long account) { return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE account_id=?)", Boolean.class, account)); }
@@ -53,13 +70,15 @@ public class DiagnosisReports {
         if (!"DIAGNOSIS".equals(row[0]) || !"COMPLETED".equals(row[2])) throw conflict();
         var direction = db.query("SELECT direction_id FROM diagnosis_session_context WHERE session_id=?", (r,n)->r.getString(1), session).stream().findFirst().orElseThrow(this::conflict);
         if (!direction.equals(input.directionId())) throw conflict();
-        var route = capabilities.currentRoute(account, input.directionId());
-        var ids = route.capabilities().stream().map(CapabilityService.RouteCapability::capabilityId).toList();
+        var versions = db.query("SELECT route_version FROM diagnosis_session_context WHERE session_id=? AND route_version IS NOT NULL", (r,n)->r.getInt(1), session);
+        if (versions.isEmpty()) throw conflict();
+        var route = route(direction, versions.getFirst());
+        var ids = route.stream().map(RouteItem::capabilityId).toList();
         if (input.findings().stream().anyMatch(f -> f==null || !ids.contains(f.capabilityId()) || !Set.of("PASSED","NEEDS_PRACTICE","PENDING").contains(f.outcome()) || f.highlight()==null || f.highlight().length()>500) || input.findings().stream().map(Finding::capabilityId).distinct().count()!=input.findings().size()) throw new IllegalArgumentException("invalid findings");
         for (var finding : input.findings()) capabilities.recordEvidence(account, finding.capabilityId(), new CapabilityService.EvidenceInput("DIAGNOSIS", session.toString(), finding.outcome()));
         var assessed = input.findings().stream().filter(f -> !f.outcome().equals("PENDING")).map(Finding::capabilityId).toList();
         var pending = ids.stream().filter(id -> !assessed.contains(id)).toList();
-        var tasks = route.capabilities().stream().filter(c -> input.findings().stream().noneMatch(f -> f.capabilityId().equals(c.capabilityId()) && f.outcome().equals("PASSED"))).map(CapabilityService.RouteCapability::objective).toList();
+        var tasks = route.stream().filter(c -> input.findings().stream().noneMatch(f -> f.capabilityId().equals(c.capabilityId()) && f.outcome().equals("PASSED"))).map(RouteItem::objective).toList();
         String presentation = "PHONE".equals(row[1]) ? "未评估" : input.presentationAdvice();
         if (presentation == null || presentation.isBlank()) presentation = "暂无建议";
         var report = new Report(session,input.directionId(),input.summary(),List.copyOf(input.findings()),pending,tasks,presentation);

@@ -54,11 +54,12 @@ class RealtimeInternalController {
         return diagnosisReports.complete(event.accountId(), event.sessionId(), event.eventId(), event.report());
     }
     @GetMapping("/{id}/context")
-    RealtimeSessionService.SessionView context(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
+    Object context(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
             @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @RequestParam long accountId, @PathVariable UUID id) {
         authenticate(credential, grant, accountId, id);
         var session = sessions.get(accountId, id);
         if (!session.status().equals("ACTIVE")) throw new ResponseStatusException(HttpStatus.CONFLICT, "会话未进行");
+        if ("DIAGNOSIS".equals(session.purpose())) return diagnosisReports.context(accountId, id);
         return session;
     }
     @PostMapping("/segment")

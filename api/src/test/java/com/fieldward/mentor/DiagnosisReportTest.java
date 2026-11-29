@@ -48,6 +48,41 @@ class DiagnosisReportTest extends PostgresIntegrationTest {
         assertThat(reports.hasCompleted(owner)).isTrue();
         assertThat(reports.hasCompleted(other)).isFalse();
     }
+    @Test @Transactional
+    void contextIsFrozenAndScopedToTheActiveOwnerSession() {
+        long owner = account("diagnosis-context-owner"), other = account("diagnosis-context-other");
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{\"skills\":[\"original\"]}')", owner);
+        long assessment = db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,1,'java-backend',?,'WAITING_TEXT',1) RETURNING id", Long.class, owner, "a".repeat(64));
+        db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, assessment);
+        UUID session = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        reports.bind(owner, session, "java-backend");
+        var initial = reports.context(owner, session);
+        db.update("UPDATE resume_versions SET content='{\"skills\":[\"changed\"]}' WHERE account_id=? AND version=1", owner);
+        db.update("INSERT INTO career_route_versions(direction_id,version) VALUES ('java-backend',999)");
+        assertThat(reports.context(owner, session)).isEqualTo(initial);
+        assertThat(initial.resume()).contains("original").doesNotContain("changed");
+        assertThat(initial.route()).isNotEmpty();
+        assertThatThrownBy(() -> reports.context(other, session)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        db.update("UPDATE realtime_sessions SET status='PAUSED' WHERE id=?", session);
+        assertThatThrownBy(() -> reports.context(owner, session)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+    @Test @Transactional
+    void contextUsesLatestResumeAndRequiresCompletedOcr() {
+        long owner = account("diagnosis-ocr-owner");
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{\"skills\":[\"old\"]}')", owner);
+        long assessment = db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,1,'java-backend',?,'WAITING_TEXT',1) RETURNING id", Long.class, owner, "a".repeat(64));
+        db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, assessment);
+        UUID upload = UUID.randomUUID(), session = UUID.randomUUID();
+        db.update("INSERT INTO resume_uploads(account_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'scan.pdf','application/pdf',?,'',?)", owner, upload, "b".repeat(64), new byte[]{1});
+        db.update("INSERT INTO resume_versions(account_id,version,upload_request_id) VALUES (?,2,?)", owner, upload);
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        assertThatThrownBy(() -> reports.bind(owner, session, "java-backend")).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        db.update("INSERT INTO mentor_document_ocr(account_id,sha256,status,attempt,available_at,body) VALUES (?,?,'READY',1,now(),'OCR resume')", owner, "b".repeat(64));
+        reports.bind(owner, session, "java-backend");
+        db.update("UPDATE mentor_document_ocr SET body='changed' WHERE account_id=?", owner);
+        assertThat(reports.context(owner, session).resume()).isEqualTo("OCR resume");
+    }
     @Test
     void startingDiagnosisBindsCurrentDirectionAtomicallyAndRejectsMismatches() {
         long owner = account("diagnosis-start-" + UUID.randomUUID());

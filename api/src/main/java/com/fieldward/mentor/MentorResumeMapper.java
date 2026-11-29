@@ -32,6 +32,15 @@ interface MentorResumeMapper {
     List<Item> catalog(@Param("conversationId") long conversationId, @Param("before") Long before,
                        @Param("limit") int limit);
 
+    @Select("SELECT " + ITEM + DOCUMENT_BODY + """
+            FROM resume_versions version
+            LEFT JOIN resume_uploads upload ON upload.account_id=version.account_id AND upload.request_id=version.upload_request_id
+            LEFT JOIN mentor_document_ocr ocr ON ocr.account_id=version.account_id AND ocr.sha256=upload.sha256
+            WHERE version.account_id=#{accountId} ORDER BY version.version DESC LIMIT 1
+            """)
+    @org.apache.ibatis.annotations.Options(useCache = false, flushCache = org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
+    Document latestForAccount(@Param("accountId") long accountId);
+
     @Select("SELECT " + ITEM + DOCUMENT_BODY + VERSIONS + """
             WHERE mentor.id = #{conversationId} AND version.version = #{version}
             """)

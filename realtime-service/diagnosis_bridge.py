@@ -1,0 +1,31 @@
+"""Provider-independent diagnosis orchestration; no media or transcript persistence.
+
+The caller supplies an authenticated API adapter and a provider. This module does
+not implement a network provider or enable the production realtime endpoints.
+"""
+
+
+class DiagnosisBridge:
+    def __init__(self, api, provider):
+        self.api = api
+        self.provider = provider
+
+    def begin(self, account, session, grant):
+        context = self.api.context(account, session, grant)
+        if context.get('purpose') != 'DIAGNOSIS' or not context.get('directionId') or not isinstance(context.get('resume'), str):
+            raise ValueError('invalid diagnosis context')
+        route = [item['capabilityId'] for item in context['route']]
+        if not route or len(set(route)) != len(route):
+            raise ValueError('invalid route')
+        plan = self.provider.plan(context['directionId'], context['resume'], route)
+        modules = plan.get('modules')
+        if (not isinstance(modules, list) or not modules or len(set(modules)) != len(modules)
+                or any(module not in route for module in modules) or not plan.get('question')):
+            raise ValueError('invalid diagnosis plan')
+        return {'directionId': context['directionId'], 'modules': list(modules), 'question': plan['question']}
+
+    def complete(self, account, session, grant, event, plan):
+        result = self.provider.finish(list(plan['modules']))
+        report = {'directionId': plan['directionId'], 'summary': result['summary'],
+                  'findings': result['findings'], 'presentationAdvice': result.get('presentationAdvice')}
+        return self.api.report(account, session, grant, event, report)
