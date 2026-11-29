@@ -18,7 +18,11 @@ class ForgetRequestService {
 
     // Internal groundwork only. The public endpoints remain unavailable until derived content
     // and in-flight generation can be invalidated reliably.
-    @Transactional
+    // This independent transaction sees only committed caller data and commits its proposal
+    // even if an outer transaction later rolls back. Callers must not hold locks on selected
+    // rows while invoking it: the inner transaction may wait on those locks indefinitely.
+    // REQUIRES_NEW prevents an outer READ_COMMITTED transaction from weakening the snapshot.
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ, propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
     public ForgetProposal propose(long accountId, String description, Scope scope) {
         if (description == null || description.isBlank() || description.length() > 1000 || description.indexOf(0) >= 0)
             throw bad("请输入要忘记的信息");
@@ -62,27 +66,35 @@ class ForgetRequestService {
 
     private java.util.LinkedHashSet<Dependency> traverse(long accountId, java.util.Set<Dependency> roots, PreviewBudget budget) {
         var discovered = new java.util.LinkedHashSet<>(roots);
-        var pending = new java.util.ArrayDeque<>(roots);
-        while (!pending.isEmpty()) {
-            var source = pending.removeFirst();
+        var frontier = new java.util.LinkedHashSet<>(roots);
+        while (!frontier.isEmpty()) {
             var next = new ArrayList<Dependency>();
-            if (source.type().equals("turn")) {
-                next.addAll(jdbc.query("SELECT n.id FROM mentor_memory_notes n JOIN mentor_main_conversations c ON c.id=n.conversation_id WHERE c.account_id=? AND n.source_turn_id=? ORDER BY n.id LIMIT 501",
-                        (rs, row) -> new Dependency("note", rs.getLong(1)), accountId, source.id()));
+            var turns = frontier.stream().filter(d -> d.type().equals("turn")).map(Dependency::id).toList();
+            if (!turns.isEmpty()) {
+                var args = new ArrayList<Object>();
+                args.add(accountId); args.addAll(turns);
+                next.addAll(jdbc.query("SELECT n.id FROM mentor_memory_notes n JOIN mentor_main_conversations c ON c.id=n.conversation_id WHERE c.account_id=? AND n.source_turn_id IN (" + placeholders(turns.size()) + ") ORDER BY n.id LIMIT 501",
+                        (rs, row) -> new Dependency("note", rs.getLong(1)), args.toArray()));
             }
-            next.addAll(jdbc.query("""
-                    SELECT DISTINCT s.turn_id FROM mentor_generation_sources s
-                    JOIN mentor_main_conversations c ON c.id=s.conversation_id
-                    WHERE c.account_id=? AND s.source_type=? AND s.source_id=? ORDER BY s.turn_id LIMIT 501
-                    """, (rs, row) -> new Dependency("turn", rs.getLong(1)), accountId,
-                    source.type().toUpperCase(java.util.Locale.ROOT), Long.toString(source.id())));
+            for (String type : List.of("note", "turn", "file", "resume")) {
+                var ids = frontier.stream().filter(d -> d.type().equals(type)).map(d -> Long.toString(d.id())).toList();
+                if (ids.isEmpty()) continue;
+                var args = new ArrayList<Object>();
+                args.add(accountId); args.add(type.toUpperCase(java.util.Locale.ROOT)); args.addAll(ids);
+                next.addAll(jdbc.query("SELECT DISTINCT s.turn_id FROM mentor_generation_sources s JOIN mentor_main_conversations c ON c.id=s.conversation_id WHERE c.account_id=? AND s.source_type=? AND s.source_id IN (" + placeholders(ids.size()) + ") ORDER BY s.turn_id LIMIT 501",
+                        (rs, row) -> new Dependency("turn", rs.getLong(1)), args.toArray()));
+            }
             budget.consume(next.size());
-            for (var dependency : next) if (discovered.add(dependency)) pending.addLast(dependency);
+            var following = new java.util.LinkedHashSet<Dependency>();
+            for (var dependency : next) if (discovered.add(dependency)) following.add(dependency);
             if (discovered.size() > 500) throw tooLarge();
+            frontier = following;
         }
         discovered.removeAll(roots);
         return discovered;
     }
+
+    private String placeholders(int count) { return String.join(",", java.util.Collections.nCopies(count, "?")); }
 
     private ResponseStatusException tooLarge() { return new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "关联资料过多，无法安全预览"); }
     private class PreviewBudget {

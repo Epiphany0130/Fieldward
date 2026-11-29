@@ -14,7 +14,7 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
     @Autowired ForgetRequestService service;
     @Autowired MentorLibraryController controller;
 
-    @Test @Transactional
+    @Test
     void previewIsBoundToExplicitOwnedObjectsAndConfirmRemainsUnavailable() {
         long owner = account("forget-owner"), other = account("forget-other");
         long conversation = conversation(owner), otherConversation = conversation(other);
@@ -38,7 +38,7 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_memory_notes WHERE id IN (?,?)", Integer.class, selected, retained)).isEqualTo(2);
     }
 
-    @Test @Transactional
+    @Test
     void previewDisclosesDependentNotesAndUnknownLineageWithoutDeleting() {
         long owner = account("forget-dependencies");
         long conversation = conversation(owner);
@@ -59,7 +59,7 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_memory_notes WHERE id=?", Integer.class, dependentNote)).isEqualTo(1);
     }
 
-    @Test @Transactional
+    @Test
     void previewDisclosesOtherFilesSharingOcrWithoutChangingEither() {
         long owner = account("forget-ocr");
         long conversation = conversation(owner);
@@ -82,7 +82,56 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_files WHERE id IN (?,?)", Integer.class, selected, shared)).isEqualTo(2);
     }
 
-    @Test @Transactional
+    @Test
+    void proposalUsesOneRepeatableReadSnapshot() throws Exception {
+        var transaction = ForgetRequestService.class.getDeclaredMethod("propose", long.class, String.class, ForgetRequestService.Scope.class)
+                .getAnnotation(Transactional.class);
+        assertThat(transaction.isolation()).isEqualTo(org.springframework.transaction.annotation.Isolation.REPEATABLE_READ);
+        assertThat(transaction.propagation()).isEqualTo(org.springframework.transaction.annotation.Propagation.REQUIRES_NEW);
+    }
+
+    @Test
+    void previewExcludesDependenciesCommittedAfterItsSnapshot() throws Exception {
+        long owner = account("forget-snapshot"), conversation = conversation(owner);
+        long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'source','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (var blocker = java.util.Objects.requireNonNull(jdbc.getDataSource()).getConnection()) {
+            blocker.setAutoCommit(false);
+            try (var lock = blocker.prepareStatement("SELECT id FROM mentor_turns WHERE id=? FOR UPDATE")) {
+                lock.setLong(1, turn); lock.executeQuery().close();
+            }
+            var future = executor.submit(() -> service.propose(owner, "forget", new ForgetRequestService.Scope(List.of(), List.of(turn), List.of(), List.of())));
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (jdbc.queryForObject("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%FOR SHARE OF t%'", Integer.class) == 0 && System.nanoTime() < deadline) Thread.sleep(10);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%FOR SHARE OF t%'", Integer.class)).isPositive();
+            try (var insert = blocker.prepareStatement("INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body) VALUES (?,?,'NOTE','late')")) {
+                insert.setLong(1, conversation); insert.setLong(2, turn); insert.executeUpdate();
+            }
+            blocker.commit();
+            assertThat(future.get(5, java.util.concurrent.TimeUnit.SECONDS).dependencies()).isEmpty();
+        } finally { executor.shutdownNow(); }
+    }
+
+    @Test
+    void resumePreviewFindsDirectAndSharedFileDependencies() {
+        long owner = account("forget-resume-cross-type"), conversation = conversation(owner);
+        String hash = "b".repeat(64);
+        var upload = java.util.UUID.randomUUID();
+        jdbc.update("INSERT INTO resume_uploads(account_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'resume.pdf','application/pdf',?,'',decode('01','hex'))", owner, upload, hash);
+        jdbc.update("INSERT INTO resume_versions(account_id,version,upload_request_id) VALUES (?,2,?)", owner, upload);
+        long file = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'same.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), hash);
+        long direct = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'resume derived','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
+        long shared = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'file derived','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
+        for (long turn : List.of(direct, shared)) jdbc.update("INSERT INTO mentor_generation_contexts(conversation_id,turn_id,attempt,generation_epoch) VALUES (?,?,1,0)", conversation, turn);
+        jdbc.update("INSERT INTO mentor_generation_sources(conversation_id,turn_id,attempt,source_type,source_id) VALUES (?,?,1,'RESUME','2')", conversation, direct);
+        jdbc.update("INSERT INTO mentor_generation_sources(conversation_id,turn_id,attempt,source_type,source_id) VALUES (?,?,1,'FILE',?)", conversation, shared, Long.toString(file));
+        var proposal = service.propose(owner, "forget", new ForgetRequestService.Scope(List.of(), List.of(), List.of(), List.of(2L)));
+        assertThat(proposal.dependencies()).contains(new ForgetRequestService.Dependency("turn", direct));
+        assertThat(proposal.sharedSources()).contains(new ForgetRequestService.SharedSource("file", Long.toString(file)), new ForgetRequestService.SharedSource("resume_upload", upload.toString()));
+        assertThat(proposal.sharedDependencies()).contains(new ForgetRequestService.Dependency("turn", shared));
+    }
+
+    @Test
     void previewRejectsOversizedDependencyGraphs() {
         long owner = account("forget-graph-limit"), conversation = conversation(owner);
         long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'source','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
@@ -91,7 +140,7 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(422));
     }
 
-    @Test @Transactional
+    @Test
     void endpointsRemainUnavailableAndDoNotStoreDescriptions() {
         long owner = account("forget-disabled");
         var principal = org.mockito.Mockito.mock(com.fieldward.account.AccountPrincipal.class);
