@@ -1,0 +1,84 @@
+import io
+import json
+import socket
+import unittest
+from urllib.error import HTTPError
+
+from java_api import JavaApi
+
+
+class Response:
+    def __init__(self, value):
+        self.value = json.dumps(value).encode()
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def read(self, size): return self.value
+
+
+class FakeJava:
+    def __init__(self):
+        self.requests = []
+        self.fail = None
+    def __call__(self, request, timeout):
+        self.requests.append((request, timeout))
+        if self.fail:
+            error, self.fail = self.fail, None
+            raise error
+        if request.full_url.endswith('/completion-grant'):
+            return Response({'token': 'fresh'})
+        return Response({'ok': True})
+
+
+class JavaApiTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeJava()
+        self.api = JavaApi('http://127.0.0.1:9999', 'service-secret', opener=self.fake)
+    def test_context_and_report_contract(self):
+        self.api.context(3, '00000000-0000-0000-0000-000000000001', 'session-grant')
+        self.api.report(3, '00000000-0000-0000-0000-000000000001', 'completion-grant', 'event', {'summary': 'final'})
+        first, second = [item[0] for item in self.fake.requests]
+        self.assertTrue(first.full_url.endswith('/00000000-0000-0000-0000-000000000001/context?accountId=3'))
+        self.assertEqual(first.get_header('X-realtime-service'), 'service-secret')
+        self.assertEqual(first.get_header('X-realtime-grant'), 'session-grant')
+        self.assertEqual(second.get_header('X-realtime-grant'), 'completion-grant')
+        self.assertEqual(json.loads(second.data)['eventId'], 'event')
+    def test_disabled_error_is_propagated_without_retry(self):
+        self.fake.fail = HTTPError('http://127.0.0.1', 503, 'disabled', {}, io.BytesIO())
+        with self.assertRaises(HTTPError) as error: self.api.completion_grant(3, 's')
+        error.exception.close()
+        self.assertEqual(len(self.fake.requests), 1)
+    def test_timeout_is_propagated_for_caller_to_retry(self):
+        self.fake.fail = socket.timeout('timeout')
+        with self.assertRaises(TimeoutError): self.api.completion_grant(3, 's')
+        self.assertEqual(self.api.completion_grant(3, 's'), 'fresh')
+        self.assertEqual(len(self.fake.requests), 2)
+    def test_rejects_non_loopback(self):
+        with self.assertRaises(ValueError): JavaApi('http://example.com', 'secret', opener=self.fake)
+
+class FakeJavaServerTest(unittest.TestCase):
+    def test_real_http_auth_and_disabled(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                self.send_response(503 if self.headers.get('X-Realtime-Service') == 'secret'
+                                   and self.headers.get('X-Realtime-Grant') == 'grant' else 401)
+                self.end_headers()
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            api = JavaApi(f'http://127.0.0.1:{server.server_port}', 'secret')
+            with self.assertRaises(HTTPError) as error:
+                api.context(3, '00000000-0000-0000-0000-000000000001', 'grant')
+            self.assertEqual(error.exception.code, 503)
+            error.exception.close()
+            with self.assertRaises(HTTPError) as error:
+                api.context(3, '00000000-0000-0000-0000-000000000001', 'wrong')
+            self.assertEqual(error.exception.code, 401)
+            error.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()

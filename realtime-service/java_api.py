@@ -1,0 +1,53 @@
+"""Loopback-only Java API adapter for local integration tests, not deployment."""
+import ipaddress
+import json
+from urllib.parse import urlencode, urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class JavaApi:
+    def __init__(self, base_url, credential, opener=None, timeout=5):
+        parsed = urlsplit(base_url)
+        try:
+            loopback = ipaddress.ip_address(parsed.hostname or '').is_loopback
+        except ValueError:
+            loopback = False
+        if (parsed.scheme != 'http' or not loopback or parsed.username or parsed.password
+                or parsed.path not in ('', '/') or parsed.query or parsed.fragment
+                or not isinstance(credential, str) or not credential or timeout <= 0):
+            raise ValueError('invalid local Java API configuration')
+        self.base = base_url.rstrip('/') + '/api/internal/realtime'
+        self.credential, self.timeout = credential, timeout
+        self.opener = opener or build_opener(ProxyHandler({}), _NoRedirect()).open
+
+    def _request(self, path, grant=None, payload=None):
+        headers = {'X-Realtime-Service': self.credential, 'Accept': 'application/json'}
+        if grant is not None:
+            headers['X-Realtime-Grant'] = grant
+        body = None
+        if payload is not None:
+            body = json.dumps(payload, separators=(',', ':')).encode()
+            headers['Content-Type'] = 'application/json'
+        request = Request(self.base + path, data=body, headers=headers)
+        with self.opener(request, timeout=self.timeout) as response:
+            raw = response.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError('response too large')
+        return json.loads(raw)
+
+    def context(self, account, session, grant):
+        import uuid
+        session = str(uuid.UUID(session))
+        return self._request('/' + session + '/context?' + urlencode({'accountId': account}), grant)
+
+    def completion_grant(self, account, session):
+        return self._request('/completion-grant', payload={'accountId': account, 'sessionId': session})['token']
+
+    def report(self, account, session, grant, event, report):
+        return self._request('/diagnosis-report', grant, {'accountId': account, 'sessionId': session,
+                             'eventId': event, 'report': report})
