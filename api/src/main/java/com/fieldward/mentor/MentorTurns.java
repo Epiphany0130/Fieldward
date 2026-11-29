@@ -85,10 +85,12 @@ class MentorTurns {
         if (previous != null) {
             credits.releaseIfPresent(creditRequest(previous));
             var retry = mapper.retry(previous.id(), LEASE_SECONDS);
+            provenance.bindClaim(retry);
             if (!applicationMessage) credits.reserveAi(accountId, creditRequest(retry), "FREE");
             return retry;
         }
         var turn = mapper.start(conversation, side, requestId, message, LEASE_SECONDS);
+        provenance.bindClaim(turn);
         if (!applicationMessage) credits.reserveAi(accountId, creditRequest(turn), "FREE");
         memory.capture(turn);
         return turn;
@@ -137,6 +139,8 @@ class MentorTurns {
     @Transactional
     public Generation context(StoredTurn turn) {
         long generationEpoch = provenance.begin(turn);
+        if (generationEpoch != provenance.claimedEpoch(turn))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "对话已过期");
         var prior = new ArrayList<MentorModel.Message>();
         var recent = new HashSet<Long>();
         int remaining = CONTEXT_BUDGET - turn.studentMessage().length();

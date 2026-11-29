@@ -70,6 +70,32 @@ class MentorGenerationBarrierTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void rejectsStaleAttemptEvenWhenEpochIsUnchanged() throws Exception {
+        long account = jdbc.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,?,'fixture','STUDENT') RETURNING id", Long.class, UUID.randomUUID()+"@test.invalid", "attempt");
+        jdbc.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", account);
+        long conversation = jdbc.queryForObject("INSERT INTO mentor_main_conversations(account_id,first_resume_version) VALUES (?,1) RETURNING id", Long.class, account);
+        long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt,lease_until) VALUES (?,?,'hello','STREAMING',1,now()+interval '1 minute') RETURNING id", Long.class, conversation, UUID.randomUUID());
+        try {
+            var called = new java.util.concurrent.atomic.AtomicBoolean();
+            assertThat(barrier.withCurrentAttempt(conversation, turn, 1, 0, MentorTurnMapper.Status.STREAMING, () -> called.set(true))).isTrue();
+            assertThat(called).isTrue();
+            jdbc.update("UPDATE mentor_turns SET attempt=2 WHERE id=?", turn);
+            called.set(false);
+            assertThat(barrier.withCurrentAttempt(conversation, turn, 1, 0, MentorTurnMapper.Status.STREAMING, () -> called.set(true))).isFalse();
+            assertThat(called).isFalse();
+            assertThat(barrier.withCurrentAttempt(conversation, turn, 2, 0, MentorTurnMapper.Status.STREAMING, () -> called.set(true))).isTrue();
+            jdbc.update("UPDATE mentor_turns SET status='INTERRUPTED',lease_until=NULL WHERE id=?", turn);
+            called.set(false);
+            assertThat(barrier.withCurrentAttempt(conversation, turn, 2, 0, MentorTurnMapper.Status.STREAMING, () -> called.set(true))).isFalse();
+            assertThat(called).isFalse();
+            jdbc.update("UPDATE mentor_turns SET status='COMPLETED',mentor_reply='done' WHERE id=?", turn);
+            assertThat(barrier.withCurrentAttempt(conversation, turn, 2, 0, MentorTurnMapper.Status.STREAMING, () -> called.set(true))).isFalse();
+            assertThat(barrier.withCurrentAttempt(conversation, turn, 2, 0, MentorTurnMapper.Status.COMPLETED, () -> called.set(true))).isTrue();
+            assertThat(called).isTrue();
+        } finally { jdbc.update("DELETE FROM accounts WHERE id=?", account); }
+    }
+
+    @Test
     void invalidationMustJoinTransactionAndRollsBackWithIt() {
         long account = jdbc.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,?,'fixture','STUDENT') RETURNING id", Long.class, UUID.randomUUID()+"@test.invalid", "barrier rollback");
         jdbc.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", account);

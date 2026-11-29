@@ -147,6 +147,32 @@ class ApplicationConversationTest extends PostgresIntegrationTest {
         assertThat(db.queryForObject("SELECT count(*) FROM job_applications WHERE account_id=?", Integer.class, a)).isZero();
     }
 
+    @Test @Transactional void contextRejectsEpochChangedAfterClaim() {
+        long a = account("claim-epoch"); long conversation = conversation(a);
+        db.update("UPDATE credit_accounts SET balance=10 WHERE account_id=?", a);
+        db.update("DELETE FROM credit_stage_reserves WHERE account_id=?", a);
+        var turn = turns.claim(a, null, UUID.randomUUID().toString(), "请帮我准备面试", true);
+        db.update("UPDATE mentor_main_conversations SET generation_epoch=generation_epoch+1 WHERE id=?", conversation);
+        assertThatThrownBy(() -> turns.context(turn)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+
+    @Test @Transactional void retryCapturesNewEpochAndKeepsReservationsSeparate() {
+        long a = account("claim-retry-epoch"); long conversation = conversation(a);
+        db.update("UPDATE credit_accounts SET balance=10 WHERE account_id=?", a);
+        db.update("DELETE FROM credit_stage_reserves WHERE account_id=?", a);
+        String request = UUID.randomUUID().toString();
+        var first = turns.claim(a, null, request, "请帮我准备面试", true);
+        turns.interrupt(first);
+        db.update("UPDATE mentor_main_conversations SET generation_epoch=generation_epoch+1 WHERE id=?", conversation);
+        var retry = turns.claim(a, null, request, "请帮我准备面试", true);
+        assertThat(retry.id()).isEqualTo(first.id());
+        assertThat(retry.attempt()).isEqualTo(first.attempt()+1);
+        assertThat(db.queryForList("SELECT generation_epoch FROM mentor_generation_contexts WHERE turn_id=? ORDER BY attempt", Long.class, first.id())).containsExactly(0L, 1L);
+        assertThatThrownBy(() -> turns.context(first)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(turns.context(retry).messages()).isNotEmpty();
+        assertThat(db.queryForList("SELECT status FROM credit_reservations WHERE account_id=?", String.class, a)).containsExactlyInAnyOrder("RELEASED", "ACTIVE");
+    }
+
     private void runGenerate(MentorTurnMapper.StoredTurn turn, MentorModel fake, java.util.concurrent.atomic.AtomicBoolean finished) throws Exception {
         var stream = new MentorStream(turns, fake);
         try {

@@ -49,6 +49,22 @@ class MentorGenerationBarrier {
         }
     }
 
+    // Lock the conversation before the turn, matching claim/retry's lock order.
+    // Holding the turn lock also serializes output against interruption and retry.
+    boolean withCurrentAttempt(long conversation, long turn, int attempt, long epoch, MentorTurnMapper.Status expectedStatus, CheckedAction action) throws Exception {
+        try { return withCurrentEpoch(conversation, epoch, () -> {
+            var matches = jdbc.queryForList("""
+                    SELECT id FROM mentor_turns
+                    WHERE conversation_id=? AND id=? AND attempt=? AND status=?
+                    FOR UPDATE
+                    """, Long.class, conversation, turn, attempt, expectedStatus.name());
+            if (matches.isEmpty()) throw new StaleAttempt();
+            action.run();
+        }); } catch (StaleAttempt stale) { return false; }
+    }
+
+    private static class StaleAttempt extends Exception {}
+
     @FunctionalInterface interface CheckedAction { void run() throws Exception; }
     private static class ActionFailed extends RuntimeException {
         final Exception cause;

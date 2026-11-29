@@ -12,6 +12,26 @@ class MentorProvenance {
 
     MentorProvenance(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
+    // Claim already holds the conversation's exclusive row lock.
+    void bindClaim(MentorTurnMapper.StoredTurn turn) {
+        int inserted = jdbc.update("""
+                INSERT INTO mentor_generation_contexts(conversation_id,turn_id,attempt,generation_epoch)
+                SELECT c.id, t.id, t.attempt, c.generation_epoch
+                FROM mentor_main_conversations c JOIN mentor_turns t ON t.conversation_id=c.id
+                WHERE c.id=? AND t.id=? AND t.attempt=? AND t.status='STREAMING'
+                """, turn.conversationId(), turn.id(), turn.attempt());
+        if (inserted != 1) throw stale();
+    }
+
+    long claimedEpoch(MentorTurnMapper.StoredTurn turn) {
+        var epochs = jdbc.queryForList("""
+                SELECT generation_epoch FROM mentor_generation_contexts
+                WHERE conversation_id=? AND turn_id=? AND attempt=?
+                """, Long.class, turn.conversationId(), turn.id(), turn.attempt());
+        if (epochs.size() != 1) throw stale();
+        return epochs.getFirst();
+    }
+
     // Call inside the context transaction. The shared row lock prevents a future
     // epoch writer from crossing the read-and-record boundary.
     long begin(MentorTurnMapper.StoredTurn turn) {
