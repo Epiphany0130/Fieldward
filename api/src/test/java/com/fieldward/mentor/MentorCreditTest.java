@@ -26,7 +26,7 @@ class MentorCreditTest extends PostgresIntegrationTest {
         db.update("INSERT INTO mentor_main_conversations(account_id,first_resume_version,career_onboarding_required) VALUES (?,1,false)", id);
         String request = UUID.randomUUID().toString();
         assertThatThrownBy(() -> turns.claim(id, null, request, "hello", true)).isInstanceOf(RuntimeException.class);
-        assertThat(db.queryForObject("SELECT count(*) FROM mentor_turns", Integer.class)).isZero();
+        assertThat(db.queryForObject("SELECT count(*) FROM mentor_turns WHERE conversation_id IN (SELECT id FROM mentor_main_conversations WHERE account_id = ?)", Integer.class, id)).isZero();
         credits.adjust(id, id, 1, "test", "mentor-test-grant");
         var first = turns.claim(id, null, request, "hello", true);
         turns.interrupt(first);
