@@ -39,6 +39,59 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
     }
 
     @Test @Transactional
+    void previewDisclosesDependentNotesAndUnknownLineageWithoutDeleting() {
+        long owner = account("forget-dependencies");
+        long conversation = conversation(owner);
+        long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'private','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
+        long dependentNote = jdbc.queryForObject("INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body) VALUES (?,?,'NOTE','derived') RETURNING id", Long.class, conversation, turn);
+        long derivedTurn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'derived','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
+        jdbc.update("INSERT INTO mentor_generation_contexts(conversation_id,turn_id,attempt,generation_epoch) VALUES (?,?,1,0)", conversation, derivedTurn);
+        jdbc.update("INSERT INTO mentor_generation_sources(conversation_id,turn_id,attempt,source_type,source_id) VALUES (?,?,1,'TURN',?)", conversation, derivedTurn, Long.toString(turn));
+        jdbc.update("INSERT INTO mentor_generation_contexts(conversation_id,turn_id,attempt,generation_epoch) VALUES (?,?,1,0)", conversation, turn);
+        jdbc.update("INSERT INTO mentor_generation_sources(conversation_id,turn_id,attempt,source_type,source_id) VALUES (?,?,1,'TURN',?)", conversation, turn, Long.toString(derivedTurn));
+        long downstreamNote = jdbc.queryForObject("INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body) VALUES (?,?,'NOTE','downstream') RETURNING id", Long.class, conversation, derivedTurn);
+        var scope = new ForgetRequestService.Scope(List.of(), List.of(turn), List.of(), List.of());
+        var proposal = service.propose(owner, "forget", scope);
+        assertThat(proposal.dependencies()).extracting(ForgetRequestService.Dependency::type, ForgetRequestService.Dependency::id)
+                .contains(org.assertj.core.groups.Tuple.tuple("note", dependentNote), org.assertj.core.groups.Tuple.tuple("turn", derivedTurn), org.assertj.core.groups.Tuple.tuple("note", downstreamNote));
+        assertThat(proposal.incompleteProvenance()).isTrue();
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), scope)).isInstanceOf(ResponseStatusException.class);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_memory_notes WHERE id=?", Integer.class, dependentNote)).isEqualTo(1);
+    }
+
+    @Test @Transactional
+    void previewDisclosesOtherFilesSharingOcrWithoutChangingEither() {
+        long owner = account("forget-ocr");
+        long conversation = conversation(owner);
+        String sha = "a".repeat(64);
+        long selected = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'one.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), sha);
+        long shared = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'two.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), sha);
+        long other = account("forget-ocr-other"), otherConversation = conversation(other);
+        long otherFile = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'other.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, otherConversation, java.util.UUID.randomUUID(), sha);
+        var upload = java.util.UUID.randomUUID();
+        var otherUpload = java.util.UUID.randomUUID();
+        jdbc.update("INSERT INTO resume_uploads(account_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'other.pdf','application/pdf',?,'',decode('01','hex'))", other, otherUpload, sha);
+        jdbc.update("INSERT INTO resume_uploads(account_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'unlinked.pdf','application/pdf',?,'',decode('01','hex'))", owner, upload, sha);
+        long derived = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'derived','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
+        jdbc.update("INSERT INTO mentor_generation_contexts(conversation_id,turn_id,attempt,generation_epoch) VALUES (?,?,1,0)", conversation, derived);
+        jdbc.update("INSERT INTO mentor_generation_sources(conversation_id,turn_id,attempt,source_type,source_id) VALUES (?,?,1,'FILE',?)", conversation, derived, Long.toString(shared));
+        long note = jdbc.queryForObject("INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body) VALUES (?,?,'NOTE','derived') RETURNING id", Long.class, conversation, derived);
+        var proposal = service.propose(owner, "forget", new ForgetRequestService.Scope(List.of(), List.of(), List.of(selected), List.of()));
+        assertThat(proposal.sharedSources()).contains(new ForgetRequestService.SharedSource("file", Long.toString(shared)), new ForgetRequestService.SharedSource("resume_upload", upload.toString())).doesNotContain(new ForgetRequestService.SharedSource("file", Long.toString(otherFile)), new ForgetRequestService.SharedSource("resume_upload", otherUpload.toString()));
+        assertThat(proposal.sharedDependencies()).contains(new ForgetRequestService.Dependency("turn", derived), new ForgetRequestService.Dependency("note", note));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_files WHERE id IN (?,?)", Integer.class, selected, shared)).isEqualTo(2);
+    }
+
+    @Test @Transactional
+    void previewRejectsOversizedDependencyGraphs() {
+        long owner = account("forget-graph-limit"), conversation = conversation(owner);
+        long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'source','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
+        jdbc.update("INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body) SELECT ?,?,'NOTE','n' || i FROM generate_series(1,501) i", conversation, turn);
+        assertThatThrownBy(() -> service.propose(owner, "forget", new ForgetRequestService.Scope(List.of(), List.of(turn), List.of(), List.of())))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(422));
+    }
+
+    @Test @Transactional
     void endpointsRemainUnavailableAndDoNotStoreDescriptions() {
         long owner = account("forget-disabled");
         var principal = org.mockito.Mockito.mock(com.fieldward.account.AccountPrincipal.class);

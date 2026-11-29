@@ -28,12 +28,66 @@ class ForgetRequestService {
         preview(objects, scope.turns(), "turn", "SELECT concat_ws(E'\\n',t.student_message,t.mentor_reply) FROM mentor_turns t JOIN mentor_main_conversations c ON c.id=t.conversation_id WHERE c.account_id=? AND t.id=? FOR SHARE OF t", accountId);
         preview(objects, scope.files(), "file", "SELECT f.file_name FROM mentor_files f JOIN mentor_main_conversations c ON c.id=f.conversation_id WHERE c.account_id=? AND f.id=? FOR SHARE OF f", accountId);
         preview(objects, scope.resumes(), "resume", "SELECT content::text FROM resume_versions WHERE account_id=? AND version=? FOR SHARE", accountId);
-        UUID id = UUID.randomUUID();
         Scope fixed = new Scope(List.copyOf(scope.notes()), List.copyOf(scope.turns()), List.copyOf(scope.files()), List.copyOf(scope.resumes()));
-        List<PreviewObject> fixedObjects = List.copyOf(objects);
+        var selected = new java.util.LinkedHashSet<Dependency>();
+        for (var entry : java.util.Map.of("note", scope.notes(), "turn", scope.turns(), "file", scope.files(), "resume", scope.resumes()).entrySet())
+            for (long source : entry.getValue()) selected.add(new Dependency(entry.getKey(), source));
+
+        var budget = new PreviewBudget();
+        var hashes = new java.util.LinkedHashSet<String>();
+        for (long file : scope.files()) hashes.addAll(jdbc.queryForList("SELECT f.sha256 FROM mentor_files f JOIN mentor_main_conversations c ON c.id=f.conversation_id WHERE c.account_id=? AND f.id=?", String.class, accountId, file));
+        for (long version : scope.resumes()) hashes.addAll(jdbc.queryForList("SELECT u.sha256 FROM resume_versions v JOIN resume_uploads u ON u.account_id=v.account_id AND u.request_id=v.upload_request_id WHERE v.account_id=? AND v.version=?", String.class, accountId, version));
+        var shared = new java.util.LinkedHashSet<SharedSource>();
+        var sharedRoots = new java.util.LinkedHashSet<Dependency>();
+        for (String hash : hashes) {
+            var files = jdbc.query("SELECT f.id FROM mentor_files f JOIN mentor_main_conversations c ON c.id=f.conversation_id WHERE c.account_id=? AND f.sha256=? ORDER BY f.id LIMIT 501", (rs, row) -> new Dependency("file", rs.getLong(1)), accountId, hash);
+            var versions = jdbc.query("SELECT v.version FROM resume_versions v JOIN resume_uploads u ON u.account_id=v.account_id AND u.request_id=v.upload_request_id WHERE v.account_id=? AND u.sha256=? ORDER BY v.version LIMIT 501", (rs, row) -> new Dependency("resume", rs.getLong(1)), accountId, hash);
+            var uploads = jdbc.queryForList("SELECT request_id::text FROM resume_uploads WHERE account_id=? AND sha256=? ORDER BY request_id LIMIT 501", String.class, accountId, hash);
+            budget.consume(files.size() + versions.size() + uploads.size());
+            for (var item : files) if (!selected.contains(item)) { sharedRoots.add(item); shared.add(new SharedSource(item.type(), Long.toString(item.id()))); }
+            for (var item : versions) if (!selected.contains(item)) { sharedRoots.add(item); shared.add(new SharedSource(item.type(), Long.toString(item.id()))); }
+            for (String upload : uploads) shared.add(new SharedSource("resume_upload", upload));
+            if (shared.size() > 500) throw tooLarge();
+        }
+        var dependencies = traverse(accountId, selected, budget);
+        var sharedDependencies = traverse(accountId, sharedRoots, budget);
+        sharedDependencies.removeAll(selected);
+        sharedDependencies.removeAll(dependencies);
+        UUID id = UUID.randomUUID();
         jdbc.update("INSERT INTO mentor_forget_requests(id,account_id,description,proposed_scope) VALUES (?,?,?,CAST(? AS jsonb))",
                 id, accountId, "", json.writeValueAsString(fixed));
-        return new ForgetProposal(id.toString(), description.strip(), fixed, fixedObjects);
+        // These records are evidence only; other derived artifacts lack complete lineage.
+        return new ForgetProposal(id.toString(), description.strip(), fixed, List.copyOf(objects), List.copyOf(dependencies), List.copyOf(shared), List.copyOf(sharedDependencies), true);
+    }
+
+    private java.util.LinkedHashSet<Dependency> traverse(long accountId, java.util.Set<Dependency> roots, PreviewBudget budget) {
+        var discovered = new java.util.LinkedHashSet<>(roots);
+        var pending = new java.util.ArrayDeque<>(roots);
+        while (!pending.isEmpty()) {
+            var source = pending.removeFirst();
+            var next = new ArrayList<Dependency>();
+            if (source.type().equals("turn")) {
+                next.addAll(jdbc.query("SELECT n.id FROM mentor_memory_notes n JOIN mentor_main_conversations c ON c.id=n.conversation_id WHERE c.account_id=? AND n.source_turn_id=? ORDER BY n.id LIMIT 501",
+                        (rs, row) -> new Dependency("note", rs.getLong(1)), accountId, source.id()));
+            }
+            next.addAll(jdbc.query("""
+                    SELECT DISTINCT s.turn_id FROM mentor_generation_sources s
+                    JOIN mentor_main_conversations c ON c.id=s.conversation_id
+                    WHERE c.account_id=? AND s.source_type=? AND s.source_id=? ORDER BY s.turn_id LIMIT 501
+                    """, (rs, row) -> new Dependency("turn", rs.getLong(1)), accountId,
+                    source.type().toUpperCase(java.util.Locale.ROOT), Long.toString(source.id())));
+            budget.consume(next.size());
+            for (var dependency : next) if (discovered.add(dependency)) pending.addLast(dependency);
+            if (discovered.size() > 500) throw tooLarge();
+        }
+        discovered.removeAll(roots);
+        return discovered;
+    }
+
+    private ResponseStatusException tooLarge() { return new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "关联资料过多，无法安全预览"); }
+    private class PreviewBudget {
+        private int rows;
+        void consume(int amount) { rows += amount; if (amount > 500 || rows > 5000) throw tooLarge(); }
     }
 
     @Transactional
@@ -68,6 +122,8 @@ class ForgetRequestService {
     private ResponseStatusException bad(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST, message); }
     record Scope(List<Long> notes, List<Long> turns, List<Long> files, List<Long> resumes) {}
     record PreviewObject(String type, long id, String description) {}
-    record ForgetProposal(String id, String description, Scope scope, List<PreviewObject> objects) {}
+    record Dependency(String type, long id) {}
+    record SharedSource(String type, String id) {}
+    record ForgetProposal(String id, String description, Scope scope, List<PreviewObject> objects, List<Dependency> dependencies, List<SharedSource> sharedSources, List<Dependency> sharedDependencies, boolean incompleteProvenance) {}
     record ForgetResult(String id, Scope scope) {}
 }
