@@ -13,7 +13,10 @@ class DiagnosisReportTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired DiagnosisReports reports;
     @Autowired CapabilityService capabilities;
+    @Autowired DiagnosisSessions diagnosisSessions;
+    @Autowired com.fieldward.realtime.RealtimeSessionService realtimeSessions;
     @Autowired CareerPlans plans;
+    @Autowired org.springframework.transaction.support.TransactionTemplate transaction;
     @Autowired org.apache.ibatis.session.SqlSession sqlSession;
     @Test @Transactional
     void completedReportIsPrivateIdempotentAndOnlyMarksSupportedCapabilities() {
@@ -44,6 +47,82 @@ class DiagnosisReportTest extends PostgresIntegrationTest {
         assertThat(plans.current(owner).report().matchPercent()).isNull();
         assertThat(reports.hasCompleted(owner)).isTrue();
         assertThat(reports.hasCompleted(other)).isFalse();
+    }
+    @Test
+    void startingDiagnosisBindsCurrentDirectionAtomicallyAndRejectsMismatches() {
+        long owner = account("diagnosis-start-" + UUID.randomUUID());
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", owner);
+        long assessment = db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,1,'java-backend',?,'WAITING_TEXT',1) RETURNING id", Long.class, owner, "a".repeat(64));
+        db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, assessment);
+        String invalidRequest = UUID.randomUUID().toString();
+        assertThatThrownBy(() -> diagnosisSessions.start(owner, "data-engineering", "PHONE", invalidRequest)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(db.queryForObject("SELECT count(*) FROM realtime_sessions WHERE start_request=?", Integer.class, invalidRequest)).isZero();
+        String request = UUID.randomUUID().toString();
+        var session = diagnosisSessions.start(owner, "java-backend", "PHONE", request);
+        assertThat(diagnosisSessions.start(owner, "java-backend", "PHONE", request)).isEqualTo(session);
+        assertThat(db.queryForObject("SELECT direction_id FROM diagnosis_session_context WHERE session_id=?", String.class, session.id())).isEqualTo("java-backend");
+        assertThatThrownBy(() -> diagnosisSessions.start(owner, "data-engineering", "PHONE", request)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+    @Test
+    void bindingWaitsForConcurrentDirectionSwitchAndRejectsStaleDirection() throws Exception {
+        long owner = account("diagnosis-race-" + UUID.randomUUID());
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", owner);
+        long original = db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,1,'java-backend',?,'WAITING_TEXT',1) RETURNING id", Long.class, owner, "a".repeat(64));
+        long next = db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,1,'data-engineering',?,'WAITING_TEXT',1) RETURNING id", Long.class, owner, "b".repeat(64));
+        db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, original);
+        UUID session = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var switched = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var switching = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                db.queryForObject("SELECT id FROM accounts WHERE id=? FOR UPDATE", Long.class, owner);
+                db.update("UPDATE career_targets SET assessment_id=? WHERE account_id=?", next, owner);
+                switched.countDown();
+                try { if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timed out"); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
+            }));
+            assertThat(switched.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var binding = executor.submit(() -> diagnosisSessions.start(owner, "java-backend", "PHONE", session.toString()));
+            assertThatThrownBy(() -> binding.get(300, java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+            release.countDown();
+            switching.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThatThrownBy(() -> binding.get(5, java.util.concurrent.TimeUnit.SECONDS))
+                .isInstanceOf(java.util.concurrent.ExecutionException.class).hasCauseInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+            assertThat(db.queryForObject("SELECT count(*) FROM diagnosis_session_context WHERE session_id=?", Integer.class, session)).isZero();
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+    @Test
+    void diagnosisAndOtherPurposeWithSameRequestDoNotDeadlock() throws Exception {
+        long owner = account("diagnosis-lock-order-" + UUID.randomUUID());
+        String request = UUID.randomUUID().toString();
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var locked = new java.util.concurrent.CountDownLatch(1);
+        var proceed = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var ordinary = executor.submit(() -> transaction.execute(status -> {
+                db.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, "realtime-start:" + request);
+                locked.countDown();
+                try { if (!proceed.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timed out"); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
+                return realtimeSessions.start(owner, "INTERVIEW", "PHONE", request);
+            }));
+            assertThat(locked.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var diagnosis = executor.submit(() -> diagnosisSessions.start(owner, "java-backend", "PHONE", request));
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline && db.queryForObject("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%pg_advisory_xact_lock%'", Integer.class) == 0) Thread.sleep(20);
+            assertThat(db.queryForObject("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%pg_advisory_xact_lock%'", Integer.class)).isPositive();
+            proceed.countDown();
+            assertThat(ordinary.get(5, java.util.concurrent.TimeUnit.SECONDS).purpose()).isEqualTo("INTERVIEW");
+            assertThatThrownBy(() -> diagnosis.get(5, java.util.concurrent.TimeUnit.SECONDS)).isInstanceOf(java.util.concurrent.ExecutionException.class).hasCauseInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        } finally {
+            proceed.countDown();
+            executor.shutdownNow();
+        }
     }
     private long account(String name) { return db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,?, 'fixture','STUDENT') RETURNING id", Long.class, name+"@test.invalid", name); }
 }

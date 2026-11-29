@@ -16,20 +16,30 @@ class RealtimeController {
     private final RealtimeSessionService sessions;
     private final RealtimeAuthorization authorization;
     private final boolean enabled;
-    RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization) {
-        this.sessions = sessions; this.authorization = authorization; this.enabled = false;
+    private final com.fieldward.mentor.DiagnosisSessions diagnosis;
+    @org.springframework.beans.factory.annotation.Autowired
+    RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.DiagnosisSessions diagnosis) {
+        this(sessions, authorization, diagnosis, false);
+    }
+    RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization) { this(sessions, authorization, null, false); }
+    RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.DiagnosisSessions diagnosis, boolean enabled) {
+        this.sessions = sessions; this.authorization = authorization; this.diagnosis = diagnosis; this.enabled = enabled;
     }
     private void requireEnabled() {
         if (!enabled) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "实时对话尚未开放");
         authorization.requireConfigured();
     }
-    record Start(@NotBlank String purpose, @NotBlank String mode, @NotBlank @Size(max=150) String requestId) {}
+    record Start(@NotBlank String purpose, @NotBlank String mode, @NotBlank @Size(max=150) String requestId, @Size(max=150) String directionId) {}
     record Checkpoint(@PositiveOrZero int revision, @NotNull @Size(max=600) String summary) {}
     record Finish(@NotBlank @Size(max=150) String requestId) {}
     record Grant(String token) {}
     @PostMapping
     RealtimeSessionService.SessionView start(@AuthenticationPrincipal AccountPrincipal account, @Valid @RequestBody Start input) {
         requireEnabled();
+        if ("DIAGNOSIS".equals(input.purpose())) {
+            if (input.directionId() == null || input.directionId().isBlank()) throw new IllegalArgumentException("missing direction");
+            return diagnosis.start(account.accountId(), input.directionId(), input.mode(), input.requestId());
+        }
         return sessions.start(account.accountId(), input.purpose(), input.mode(), input.requestId());
     }
     @GetMapping("/{id}")

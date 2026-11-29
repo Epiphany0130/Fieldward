@@ -27,6 +27,24 @@ class RealtimeInternalControllerTest {
         enabled.interviewReport(secret, auth.issue(42,id), event);
         verify(reports).complete(42,id,"event",report);
     }
+    @Test void diagnosisReportHandoffRequiresEnabledServiceAndBoundGrant() {
+        var sessions = mock(RealtimeSessionService.class);
+        var interviews = mock(com.fieldward.mentor.InterviewReports.class);
+        var reports = mock(com.fieldward.mentor.DiagnosisReports.class);
+        String secret = "01234567890123456789012345678901";
+        var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UUID id = UUID.randomUUID();
+        var input = new com.fieldward.mentor.DiagnosisReports.Input("java-backend", "summary", java.util.List.of(), null);
+        var event = new RealtimeInternalController.DiagnosisCompletion(42, id, "event", input);
+        var disabled = new RealtimeInternalController(sessions, auth, interviews, reports, false);
+        assertThatThrownBy(() -> disabled.diagnosisReport(secret, auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
+        var enabled = new RealtimeInternalController(sessions, auth, interviews, reports, true);
+        assertThatThrownBy(() -> enabled.diagnosisReport(secret, auth.issue(43,id), event)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> enabled.diagnosisReport("wrong", auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(reports);
+        enabled.diagnosisReport(secret, auth.issue(42,id), event);
+        verify(reports).complete(42,id,"event",input);
+    }
     @Test void completedInterviewCanRenewGrantForReportRetries() {
         var sessions = mock(RealtimeSessionService.class);
         var reports = mock(com.fieldward.mentor.InterviewReports.class);
@@ -43,7 +61,7 @@ class RealtimeInternalControllerTest {
         when(sessions.get(43,id)).thenThrow(new ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
         assertThatThrownBy(() -> controller.completionGrant(secret,new RealtimeInternalController.CompletionGrantRequest(43,id))).isInstanceOf(ResponseStatusException.class);
         when(sessions.get(42,id)).thenReturn(new RealtimeSessionService.SessionView(id, "DIAGNOSIS", "PHONE", "COMPLETED", 1, ""));
-        assertThatThrownBy(() -> controller.completionGrant(secret,event)).isInstanceOf(ResponseStatusException.class);
+        assertThat(auth.verify(controller.completionGrant(secret,event).token(),42,id)).isTrue();
         when(sessions.get(42,id)).thenReturn(new RealtimeSessionService.SessionView(id, "INTERVIEW", "PHONE", "ACTIVE", 1, ""));
         assertThatThrownBy(() -> controller.completionGrant(secret,event)).isInstanceOf(ResponseStatusException.class);
     }

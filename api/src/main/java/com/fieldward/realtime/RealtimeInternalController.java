@@ -18,11 +18,13 @@ class RealtimeInternalController {
     private final RealtimeAuthorization authorization;
     private final boolean enabled;
     private final com.fieldward.mentor.InterviewReports interviewReports;
+    private final com.fieldward.mentor.DiagnosisReports diagnosisReports;
     @org.springframework.beans.factory.annotation.Autowired
-    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports) { this(sessions, authorization, interviewReports, false); }
-    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, boolean enabled) { this.sessions = sessions; this.authorization = authorization; this.interviewReports = interviewReports; this.enabled = enabled; }
-    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization) { this(sessions, authorization, null, false); }
-    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, boolean enabled) { this(sessions, authorization, null, enabled); }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports) { this(sessions, authorization, interviewReports, diagnosisReports, false); }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, boolean enabled) { this.sessions = sessions; this.authorization = authorization; this.interviewReports = interviewReports; this.diagnosisReports = diagnosisReports; this.enabled = enabled; }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, boolean enabled) { this(sessions, authorization, interviewReports, null, enabled); }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization) { this(sessions, authorization, null, null, false); }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, boolean enabled) { this(sessions, authorization, null, null, enabled); }
     record Event(@Positive long accountId, @NotNull UUID sessionId, @NotBlank @Size(max=150) String eventId, @PositiveOrZero int segment) {}
     private void authenticate(String credential, String grant, long accountId, UUID sessionId) {
         if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
@@ -35,7 +37,7 @@ class RealtimeInternalController {
         if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         if (!authorization.serviceCredential(credential)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var session = sessions.get(request.accountId(), request.sessionId());
-        if (!"INTERVIEW".equals(session.purpose()) || !"COMPLETED".equals(session.status()))
+        if (!java.util.Set.of("INTERVIEW", "DIAGNOSIS").contains(session.purpose()) || !"COMPLETED".equals(session.status()))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "面试尚未结束");
         return new CompletionGrant(authorization.issue(request.accountId(), request.sessionId()));
     }
@@ -44,6 +46,12 @@ class RealtimeInternalController {
     com.fieldward.mentor.InterviewReports.Report interviewReport(@RequestHeader(value="X-Realtime-Service", required=false) String credential, @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody InterviewCompletion event) {
         authenticate(credential, grant, event.accountId(), event.sessionId());
         return interviewReports.complete(event.accountId(), event.sessionId(), event.eventId(), event.report());
+    }
+    record DiagnosisCompletion(@Positive long accountId, @NotNull UUID sessionId, @NotBlank @Size(max=150) String eventId, @NotNull com.fieldward.mentor.DiagnosisReports.Input report) {}
+    @PostMapping("/diagnosis-report")
+    com.fieldward.mentor.DiagnosisReports.Report diagnosisReport(@RequestHeader(value="X-Realtime-Service", required=false) String credential, @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody DiagnosisCompletion event) {
+        authenticate(credential, grant, event.accountId(), event.sessionId());
+        return diagnosisReports.complete(event.accountId(), event.sessionId(), event.eventId(), event.report());
     }
     @GetMapping("/{id}/context")
     RealtimeSessionService.SessionView context(@RequestHeader(value="X-Realtime-Service", required=false) String credential,

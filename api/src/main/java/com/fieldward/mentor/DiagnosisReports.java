@@ -12,14 +12,14 @@ import tools.jackson.databind.json.JsonMapper;
 
 /** Stores only the final report and answer highlights, never a transcript. */
 @Service
-class DiagnosisReports {
+public class DiagnosisReports {
     private final JdbcTemplate db;
     private final CapabilityService capabilities;
     private final JsonMapper json;
     DiagnosisReports(JdbcTemplate db, CapabilityService capabilities, JsonMapper json) { this.db=db; this.capabilities=capabilities; this.json=json; }
-    record Finding(String capabilityId, String outcome, String highlight) {}
-    record Input(String directionId, String summary, List<Finding> findings, String presentationAdvice) {}
-    record Report(UUID sessionId, String directionId, String summary, List<Finding> findings, List<String> pending, List<String> routeTasks, String presentation) {}
+    public record Finding(String capabilityId, String outcome, String highlight) {}
+    public record Input(String directionId, String summary, List<Finding> findings, String presentationAdvice) {}
+    public record Report(UUID sessionId, String directionId, String summary, List<Finding> findings, List<String> pending, List<String> routeTasks, String presentation) {}
     private ResponseStatusException missing() { return new ResponseStatusException(HttpStatus.NOT_FOUND, "诊断报告不存在"); }
     private ResponseStatusException conflict() { return new ResponseStatusException(HttpStatus.CONFLICT, "诊断报告已存在或会话未完成"); }
     @Transactional

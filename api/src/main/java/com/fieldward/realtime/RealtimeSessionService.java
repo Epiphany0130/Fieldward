@@ -24,11 +24,17 @@ public class RealtimeSessionService {
     }
     @Transactional(readOnly = true)
     public SessionView get(long accountId, UUID id) { return read(accountId, id, false); }
+    /** Acquire before account locks when composing session creation with other operations. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockStartRequest(String requestId) {
+        valid(requestId);
+        db.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, "realtime-start:" + requestId);
+    }
     @Transactional
     public SessionView start(long accountId, String purpose, String mode, String requestId) {
         valid(requestId);
         if (!Set.of("DIAGNOSIS", "INTERVIEW", "SKILLS").contains(purpose) || !Set.of("PHONE", "VIDEO").contains(mode)) throw new IllegalArgumentException("invalid session");
-        db.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, "realtime-start:" + requestId);
+        lockStartRequest(requestId);
         var existing = db.queryForList("SELECT id, account_id, purpose, mode FROM realtime_sessions WHERE start_request = ?", requestId);
         if (!existing.isEmpty()) {
             var row = existing.get(0);

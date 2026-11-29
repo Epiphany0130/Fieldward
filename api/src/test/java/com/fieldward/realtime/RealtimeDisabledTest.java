@@ -32,6 +32,20 @@ class RealtimeDisabledTest {
         mvc.perform(post("/api/internal/realtime/completion-grant").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"accountId\":1,\"sessionId\":\"00000000-0000-0000-0000-000000000001\"}"))
                 .andExpect(status().isServiceUnavailable());
+        mvc.perform(post("/api/internal/realtime/diagnosis-report").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"accountId\":1,\"sessionId\":\"00000000-0000-0000-0000-000000000001\",\"eventId\":\"event\",\"report\":{\"directionId\":\"java-backend\",\"summary\":\"summary\",\"findings\":[]}}"))
+                .andExpect(status().isServiceUnavailable());
+        verifyNoInteractions(sessions);
+    }
+    @Test void diagnosisStartUsesAtomicDirectionBindingWhenEnabled() {
+        var sessions = mock(RealtimeSessionService.class);
+        var authorization = mock(RealtimeAuthorization.class);
+        var diagnosis = mock(com.fieldward.mentor.DiagnosisSessions.class);
+        var account = mock(com.fieldward.account.AccountPrincipal.class);
+        when(account.accountId()).thenReturn(42L);
+        var controller = new RealtimeController(sessions, authorization, diagnosis, true);
+        controller.start(account, new RealtimeController.Start("DIAGNOSIS", "PHONE", "request", "java-backend"));
+        verify(diagnosis).start(42, "java-backend", "PHONE", "request");
         verifyNoInteractions(sessions);
     }
     @Test void cleanupIsNotScheduled() throws Exception {
