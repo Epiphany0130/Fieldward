@@ -44,7 +44,7 @@ class JobMatchServiceTest {
     }
     @Test void unmappedRequirementsStayPending() {
         var result = service.calculate(true, List.of(new JobMatchService.Requirement(null, "项目经验", "有项目经验")), List.of());
-        assertThat(result.percent()).isZero();
+        assertThat(result.percent()).isNull();
         assertThat(result.pending()).hasSize(1);
         assertThat(result.missing()).isEmpty();
     }
@@ -56,4 +56,23 @@ class JobMatchServiceTest {
         var extractor = new JobRequirementExtractor(model, json);
         assertThat(extractor.extract("熟悉 SQL", java.util.Map.of("sql", "SQL"))).hasSize(1);
     }
+    @Test void extractionExcludesNonScoringCriteriaAndRejectsDuplicateQuotes() {
+        var extractor = new JobRequirementExtractor(null, null);
+        var input = List.of(new JobMatchService.Requirement("sql", "SQL", "熟悉 SQL"),
+                new JobMatchService.Requirement(null, "地点", "工作地点上海"),
+                new JobMatchService.Requirement(null, "毕业", "2027 届毕业"),
+                new JobMatchService.Requirement(null, "到岗", "下月到岗"),
+                new JobMatchService.Requirement(null, "实习时长", "实习时长三个月"));
+        assertThat(extractor.validate("熟悉 SQL；工作地点上海；2027 届毕业；下月到岗；实习时长三个月", input, java.util.Set.of("sql")))
+                .extracting(JobMatchService.Requirement::title).containsExactly("SQL");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> extractor.validate("熟悉 SQL", List.of(input.getFirst(), input.getFirst()), java.util.Set.of("sql")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void legacyPassedEvidenceIsNotVerified() {
+        var result=service.calculate(true,requirements,List.of(new JobMatchService.Evidence(1,"sql","LEGACY_VERIFICATION","old","PASSED")));
+        assertThat(result.matched()).isEmpty();
+        assertThat(result.pending()).extracting(JobMatchService.Requirement::capabilityId).contains("sql");
+    }
+
 }

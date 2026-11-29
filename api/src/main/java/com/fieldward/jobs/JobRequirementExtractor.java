@@ -29,13 +29,19 @@ class JobRequirementExtractor {
             return validate(text, List.of(requirements), catalog.keySet());
         } catch (RuntimeException error) { throw new IOException("Invalid requirement extraction", error); }
     }
-    List<JobMatchService.Requirement> validate(String text, List<JobMatchService.Requirement> extracted, Set<String> capabilityIds) {
+    static List<JobMatchService.Requirement> validate(String text, List<JobMatchService.Requirement> extracted, Set<String> capabilityIds) {
+        var seen = new java.util.HashSet<String>();
         return extracted.stream().map(requirement -> {
             if (requirement == null || requirement.title() == null || requirement.title().isBlank()
                     || requirement.sourceText() == null || requirement.sourceText().isBlank()
-                    || !text.contains(requirement.sourceText())) throw new IllegalArgumentException("Ungrounded requirement");
+                    || requirement.title().length() > 200 || requirement.sourceText().length() > 1000
+                    || !text.contains(requirement.sourceText()) || !seen.add(requirement.sourceText())) throw new IllegalArgumentException("Ungrounded requirement");
             String id = requirement.capabilityId() != null && capabilityIds.contains(requirement.capabilityId()) ? requirement.capabilityId() : null;
             return new JobMatchService.Requirement(id, requirement.title(), requirement.sourceText());
-        }).toList();
+        }).filter(requirement -> !excluded(requirement.sourceText()) && !excluded(requirement.title())).toList();
     }
+    static boolean excluded(String value) {
+        return java.util.regex.Pattern.compile("地点|城市|工作地|毕业|届别|到岗|入职时间|实习时长|实习期|每周.*天|每星期.*天|周.*天|出勤|location|graduat|start date|internship duration", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(value).find();
+    }
+
 }
