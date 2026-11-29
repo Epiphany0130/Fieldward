@@ -14,7 +14,7 @@ const analyses = ref<Record<number, Analysis>>({})
 const analyzing = ref<number | null>(null)
 let scanning = false
 const attempted = new Map<string, number>()
-const failedAnalyses = ref<Record<number, boolean>>({})
+const failedAnalyses = ref<Record<number, string>>({})
 const applications = ref<Application[]>([])
 const versions = ref<ResumeVersion[]>([])
 const selectedVersion = ref<number | undefined>()
@@ -36,14 +36,18 @@ async function scan() {
     for (const entry of entries.value) {
       if (entry.match.status === 'DIAGNOSIS_REQUIRED') continue
       const key = snapshotKey(entry)
-      if ((attempted.get(key) ?? 0) > Date.now() - 24 * 60 * 60 * 1000) continue
+      if ((attempted.get(key) ?? 0) > Date.now() - 30 * 1000) continue
       attempted.set(key, Date.now())
       analyzing.value = entry.job.id
+      delete failedAnalyses.value[entry.job.id]
       try {
         const result = await api<Analysis>(`/jobs/personal-analysis/${entry.match.jobVersion}`, 'POST')
         const current = entries.value.find(item => item.job.id === entry.job.id)
         if (current && snapshotKey(current) === key) { analyses.value[entry.job.id] = result; delete failedAnalyses.value[entry.job.id] }
-      } catch (e) { failedAnalyses.value[entry.job.id] = true; message.value = errorMessage(e); break }
+      } catch (e) {
+        const current = entries.value.find(item => item.job.id === entry.job.id)
+        if (current && snapshotKey(current) === key) failedAnalyses.value[entry.job.id] = errorMessage(e)
+      }
     }
   } finally { analyzing.value = null; scanning = false }
 }
@@ -69,7 +73,7 @@ async function load() {
     const [fresh, latestVersions] = await Promise.all([api<Entry[]>('/jobs/matches'), api<ResumeVersion[]>('/resume/versions')])
     const oldKeys = new Map(entries.value.map(entry => [entry.job.id, snapshotKey(entry)]))
     versions.value = latestVersions
-    for (const item of fresh) if (oldKeys.get(item.job.id) !== snapshotKey(item)) delete analyses.value[item.job.id]
+    for (const item of fresh) if (oldKeys.get(item.job.id) !== snapshotKey(item)) { delete analyses.value[item.job.id]; delete failedAnalyses.value[item.job.id] }
     entries.value = fresh
     void scan()
   } catch (e) { message.value = errorMessage(e) } finally { loading.value = false }
@@ -108,10 +112,11 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
       </details>
       <template v-if="analysisOptions && analysisOptions.dailyLimit > 0 && match.status !== 'DIAGNOSIS_REQUIRED'">
         <p v-if="analyzing === job.id">正在分析综合匹配…</p>
+        <p v-if="failedAnalyses[job.id]" role="alert">{{ failedAnalyses[job.id] }}</p>
         <button v-if="failedAnalyses[job.id]" type="button" :disabled="analyzing !== null" @click="retryAnalysis({ job, match })">重试分析</button>
         <div v-if="analyses[job.id]">
           <p v-if="analyses[job.id].percent !== null">AI 识别要求的证据覆盖率估算：{{ analyses[job.id].percent }}%。按 AI 提取的要求中有通过证据支持的比例计算；自述和待验证项不算通过。提取或映射可能遗漏或误判，请对照原文判断。</p><p v-else>要求覆盖或证据不足，无法计算覆盖率；请查看待验证项。</p>
-          <p v-for="finding in analyses[job.id].findings" :key="finding.requirement">{{ finding.requirement }} · {{ ({ SUPPORTED: 'AI 关联通过证据，关联待核验', SELF_REPORTED: '简历自述，待验证', PENDING: '待验证', MISSING: '暂无依据' } as Record<string,string>)[finding.status] }}<span v-if="finding.evidenceIds.length"> · 证据 <a v-for="id in finding.evidenceIds" :key="id" :href="`/api/jobs/personal-analysis/evidence/${id}`" target="_blank" rel="noopener noreferrer">{{ id }} </a></span><span v-if="finding.resumeQuote"> · 简历原文：{{ finding.resumeQuote }}</span></p>
+          <p v-for="finding in analyses[job.id].findings" :key="finding.requirement">{{ finding.requirement }} · {{ ({ SUPPORTED: 'AI 关联通过证据，关联待核验', SELF_REPORTED: '简历自述，待验证', PENDING: '待验证', MISSING: '暂无依据' } as Record<string,string>)[finding.status] }}<span v-if="finding.evidenceIds.length"> · {{ finding.status === 'SUPPORTED' ? '通过证据' : '尚需练习的核验证据' }} <a v-for="id in finding.evidenceIds" :key="id" :href="`/api/jobs/personal-analysis/evidence/${id}`" target="_blank" rel="noopener noreferrer">{{ id }} </a></span><span v-if="finding.resumeQuote"> · 简历原文：{{ finding.resumeQuote }}</span></p>
         </div>
       </template>
       <p style="white-space: pre-wrap">{{ job.requirements }}</p>

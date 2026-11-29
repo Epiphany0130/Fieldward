@@ -68,6 +68,7 @@ class LegacyCareerMapper {
                 WHERE direction_id=? AND version=1 AND (legacy_skill_id=? OR title=?)
                 """, String.class, direction, key, key);
         if (matches.size() == 1) {
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(3198064,hashint8(?))",Object.class,account);
             jdbc.update("""
                     INSERT INTO capability_evidence(account_id, capability_id, source_type, source_id, outcome)
                     VALUES (?,?,?,?,'PENDING') ON CONFLICT DO NOTHING

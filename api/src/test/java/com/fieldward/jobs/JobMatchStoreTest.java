@@ -70,4 +70,20 @@ class JobMatchStoreTest extends PostgresIntegrationTest {
         assertThat(store.claim()).isNull();
         assertThat(db.queryForObject("SELECT status FROM job_requirement_snapshots WHERE job_version_id=?",String.class,version)).isEqualTo("FAILED");
     }
+    @Test @Transactional void expiredLeaseCannotPublishEvenBeforeAnotherWorkerClaims() {
+        db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('match-lease','test',true)");
+        long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('match-lease','x') RETURNING id", Long.class);
+        long version = db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'title','SQL','https://example.com') RETURNING id", Long.class, job);
+        store.enqueue(version);
+        var claim = store.claim();
+        assertThat(claim).isNotNull();
+        db.update("UPDATE job_requirement_snapshots SET lease_until=now()-interval '1 second' WHERE job_version_id=?", version);
+        store.complete(claim, java.util.List.of(new JobMatchService.Requirement("sql", "SQL", "SQL")));
+        assertThat(db.queryForObject("SELECT status FROM job_requirement_snapshots WHERE job_version_id=?", String.class, version)).isEqualTo("PROCESSING");
+        var replacement = store.claim();
+        assertThat(replacement).isNotNull();
+        store.fail(claim);
+        assertThat(db.queryForObject("SELECT lease_token FROM job_requirement_snapshots WHERE job_version_id=?", UUID.class, version)).isEqualTo(replacement.token());
+    }
+
 }

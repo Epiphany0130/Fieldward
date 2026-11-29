@@ -28,6 +28,7 @@ public class CapabilityService {
                 || ("SELF_REPORT".equals(input.sourceType()) && !"PENDING".equals(input.outcome()))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无效的能力证据来源或结论");
         }
+        mapper.lockAnalysisInputs(accountId);
         mapper.insert(accountId, capabilityId, input);
         var evidence = mapper.find(accountId, capabilityId, input);
         if (!evidence.outcome().equals(input.outcome())) {

@@ -31,6 +31,9 @@ interface CapabilityMapper {
             """)
     List<CapabilityService.Evidence> history(long accountId, String capabilityId);
 
+    @Select("SELECT pg_advisory_xact_lock(3198064,hashint8(#{accountId}))")
+    String lockAnalysisInputs(long accountId);
+
     @Insert("""
             INSERT INTO capability_evidence (account_id, capability_id, source_type, source_id, outcome)
             VALUES (#{accountId}, #{capabilityId}, #{input.sourceType}, #{input.sourceId}, #{input.outcome})

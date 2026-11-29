@@ -14,7 +14,7 @@ class JobMatchWorker {
     private final boolean enabled;
     @Scheduled(fixedDelayString="${fieldward.jobs.match-interval-ms:5000}", initialDelayString="${fieldward.jobs.match-initial-delay-ms:60000}")
     void process() {
-        if (!enabled) return;
+        if (!enabled || !extractor.available()) return;
         var claim=store.claim();
         if (claim == null) return;
         try {

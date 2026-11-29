@@ -15,6 +15,7 @@ class JobRequirementExtractor {
     private final MentorModel model;
     private final JsonMapper json;
     JobRequirementExtractor(MentorModel model, JsonMapper json) { this.model = model; this.json = json; }
+    boolean available() { return model.available(); }
     List<JobMatchService.Requirement> extract(String text, Map<String,String> catalog) throws IOException, InterruptedException {
         var result = model.completeJson("""
             从岗位文本中提取所有技术能力和项目经历要求，不提取地点、毕业届别、到岗时间或实习时长。

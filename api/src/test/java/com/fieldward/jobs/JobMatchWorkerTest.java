@@ -11,4 +11,11 @@ class JobMatchWorkerTest {
         new JobMatchWorker(store, extractor, List.of(), false).process();
         verifyNoInteractions(store, extractor);
     }
+    @Test void unconfiguredModelDoesNotConsumeRetries() {
+        var store = mock(JobMatchStore.class);
+        var extractor = mock(JobRequirementExtractor.class);
+        new JobMatchWorker(store, extractor, List.of(), true).process();
+        verify(extractor).available();
+        verifyNoInteractions(store);
+    }
 }

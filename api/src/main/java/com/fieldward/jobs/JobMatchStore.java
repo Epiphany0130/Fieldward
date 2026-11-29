@@ -35,7 +35,7 @@ class JobMatchStore {
         catch (RuntimeException invalid) { return new View("UNVERIFIED",version,evidenceVersion,snapshot.updatedAt(),service.calculate(true,List.of(),List.of()),evidenceDigest); }
         var calculated=service.calculate(true,requirements,evidence);
         var tentative=new JobMatchService.Match(null,calculated.matched(),calculated.pending(),calculated.missing());
-        return new View("ESTIMATE",version,evidenceVersion,OffsetDateTime.now(),tentative,evidenceDigest);
+        return new View("ESTIMATE",version,evidenceVersion,snapshot.updatedAt(),tentative,evidenceDigest);
     }
     void enqueue(long version) {
         db.update("INSERT INTO job_requirement_snapshots(job_version_id,status) VALUES (?,'PENDING') ON CONFLICT DO NOTHING",version);
@@ -59,10 +59,10 @@ class JobMatchStore {
         return rows.isEmpty() ? null : new Claim(rows.getFirst(),token);
     }
     void fail(Claim claim) {
-        db.update("UPDATE job_requirement_snapshots SET status='FAILED',lease_until=now()+interval '1 minute',lease_token=NULL,updated_at=now() WHERE job_version_id=? AND lease_token=?",claim.version(),claim.token());
+        db.update("UPDATE job_requirement_snapshots SET status='FAILED',lease_until=now()+interval '1 minute',lease_token=NULL,updated_at=now() WHERE job_version_id=? AND lease_token=? AND lease_until>now()",claim.version(),claim.token());
     }
     void complete(Claim claim, List<JobMatchService.Requirement> requirements) {
-        db.update("UPDATE job_requirement_snapshots SET status='READY',requirements=CAST(? AS jsonb),lease_until=NULL,lease_token=NULL,updated_at=now() WHERE job_version_id=? AND lease_token=? AND EXISTS (SELECT 1 FROM job_versions v JOIN jobs j ON j.id=v.job_id JOIN job_sources s ON s.id=j.source_id WHERE v.id=job_version_id AND j.status='ACTIVE' AND s.authorized AND v.id=(SELECT max(v2.id) FROM job_versions v2 WHERE v2.job_id=j.id))",json.writeValueAsString(requirements),claim.version(),claim.token());
+        db.update("UPDATE job_requirement_snapshots SET status='READY',requirements=CAST(? AS jsonb),lease_until=NULL,lease_token=NULL,updated_at=now() WHERE job_version_id=? AND lease_token=? AND lease_until>now() AND EXISTS (SELECT 1 FROM job_versions v JOIN jobs j ON j.id=v.job_id JOIN job_sources s ON s.id=j.source_id WHERE v.id=job_version_id AND j.status='ACTIVE' AND s.authorized AND v.id=(SELECT max(v2.id) FROM job_versions v2 WHERE v2.job_id=j.id))",json.writeValueAsString(requirements),claim.version(),claim.token());
     }
     String text(long version) { return db.queryForObject("SELECT requirements FROM job_versions WHERE id=?", String.class,version); }
     java.util.Map<String,String> catalog() {
