@@ -12,10 +12,12 @@ import org.springframework.jdbc.core.ConnectionCallback;
 @Component
 class MentorGenerationBarrier {
     private final JdbcTemplate jdbc;
+    private final ForgetSourceBarrier sources;
     private final TransactionTemplate transaction;
 
     MentorGenerationBarrier(JdbcTemplate jdbc, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
+        this.sources = new ForgetSourceBarrier(jdbc);
         this.transaction = new TransactionTemplate(manager);
     }
 
@@ -29,6 +31,9 @@ class MentorGenerationBarrier {
         Integer isolation = jdbc.execute((ConnectionCallback<Integer>) connection -> connection.getTransactionIsolation());
         if (isolation == null || isolation != java.sql.Connection.TRANSACTION_READ_COMMITTED)
             throw new IllegalStateException("Snapshot barrier requires READ COMMITTED isolation");
+        var owners = jdbc.queryForList("SELECT account_id FROM mentor_main_conversations WHERE id=?", Long.class, conversation);
+        if (owners.size() != 1) throw new IllegalArgumentException("Conversation not found");
+        sources.lock(owners.getFirst());
         var rows = jdbc.queryForList("SELECT id FROM mentor_main_conversations WHERE id=? FOR UPDATE", Long.class, conversation);
         if (rows.size() != 1) throw new IllegalArgumentException("Conversation not found");
     }

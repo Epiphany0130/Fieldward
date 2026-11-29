@@ -16,15 +16,17 @@ public class ResumeUpdateService {
     private final ResumeUploadMapper uploads;
     private final JdbcTemplate db;
     private final JsonMapper json;
+    private final com.fieldward.mentor.ForgetSourceBarrier sourceBarrier;
 
-    ResumeUpdateService(ResumeVersionMapper versions, ResumeDraftMapper drafts, ResumeUploadMapper uploads, JdbcTemplate db, JsonMapper json) {
-        this.versions = versions; this.drafts = drafts; this.uploads = uploads; this.db = db; this.json = json;
+    ResumeUpdateService(ResumeVersionMapper versions, ResumeDraftMapper drafts, ResumeUploadMapper uploads, JdbcTemplate db, JsonMapper json, com.fieldward.mentor.ForgetSourceBarrier sourceBarrier) {
+        this.versions = versions; this.drafts = drafts; this.uploads = uploads; this.db = db; this.json = json; this.sourceBarrier = sourceBarrier;
     }
 
     public record ConversionResult(long version, boolean needsSupplement) {}
 
     @Transactional
     public ConversionResult convertUpload(long accountId, long sourceVersion, long expectedLatest, long expectedRevision) {
+        sourceBarrier.lock(accountId);
         if (versions.lockAccount(accountId) == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var latest = versions.latestDocument(accountId);
         if (latest == null || latest.version() != expectedLatest)
@@ -64,6 +66,7 @@ public class ResumeUpdateService {
 
     @Transactional
     public ResumeVersionMapper.Submission restore(long accountId, long sourceVersion, long expectedLatest, long expectedRevision) {
+        sourceBarrier.lock(accountId);
         if (versions.lockAccount(accountId) == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var latest = versions.latestDocument(accountId);
         if (latest == null || latest.version() != expectedLatest)
@@ -94,6 +97,7 @@ public class ResumeUpdateService {
 
     @Transactional
     public ResumeVersionMapper.Submission applyEvidence(long accountId, long baseVersion, long evidenceId, String requestId) {
+        sourceBarrier.lock(accountId);
         if (versions.lockAccount(accountId) == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var prior = db.query("SELECT version, evidence_id FROM resume_evidence_updates WHERE account_id=? AND request_id=CAST(? AS uuid)",
                 (rs, n) -> new long[]{rs.getLong(1), rs.getLong(2)}, accountId, requestId);

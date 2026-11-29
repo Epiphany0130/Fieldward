@@ -37,15 +37,17 @@ class ResumeDraftController {
     private final ResumeSubmissions submissions;
     private final JsonMapper json;
     private final ResumeUpdateService updates;
+    private final com.fieldward.mentor.ForgetSourceBarrier sourceBarrier;
 
     ResumeDraftController(ResumeDraftMapper drafts, ResumeVersionMapper versions, ResumeUploadMapper uploads,
-                          ResumeSubmissions submissions, JsonMapper json, ResumeUpdateService updates) {
+                          ResumeSubmissions submissions, JsonMapper json, ResumeUpdateService updates, com.fieldward.mentor.ForgetSourceBarrier sourceBarrier) {
         this.drafts = drafts;
         this.versions = versions;
         this.uploads = uploads;
         this.submissions = submissions;
         this.json = json;
         this.updates = updates;
+        this.sourceBarrier = sourceBarrier;
     }
 
     @GetMapping("/draft")
@@ -61,6 +63,7 @@ class ResumeDraftController {
     @org.springframework.transaction.annotation.Transactional
     DraftView save(@AuthenticationPrincipal AccountPrincipal student, @RequestBody @Valid DraftSave input) {
         long accountId = requireAccount(student, input.accountId());
+        sourceBarrier.lock(accountId);
         if (versions.lockAccount(accountId) == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         String content = json.writeValueAsString(input.content());
         var saved = input.revision() == 0

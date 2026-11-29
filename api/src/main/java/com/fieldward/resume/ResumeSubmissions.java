@@ -1,6 +1,7 @@
 package com.fieldward.resume;
 
 import com.fieldward.mentor.MentorConversationMapper;
+import com.fieldward.mentor.ForgetSourceBarrier;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -14,18 +15,21 @@ class ResumeSubmissions {
     private final ResumeUploadMapper uploads;
     private final MentorConversationMapper conversations;
     private final JsonMapper json;
+    private final ForgetSourceBarrier sourceBarrier;
 
     ResumeSubmissions(ResumeDraftMapper drafts, ResumeVersionMapper versions, ResumeUploadMapper uploads,
-                      MentorConversationMapper conversations, JsonMapper json) {
+                      MentorConversationMapper conversations, JsonMapper json, ForgetSourceBarrier sourceBarrier) {
         this.drafts = drafts;
         this.versions = versions;
         this.uploads = uploads;
         this.conversations = conversations;
         this.json = json;
+        this.sourceBarrier = sourceBarrier;
     }
 
     @Transactional
     public ResumeVersionMapper.Submission submitDraft(long accountId, long revision) {
+        sourceBarrier.lock(accountId);
         lockAccount(accountId);
         var draft = drafts.lock(accountId);
         var existing = versions.findByDraftRevision(accountId, revision);
@@ -44,6 +48,7 @@ class ResumeSubmissions {
 
     @Transactional
     public ResumeVersionMapper.Submission submitUpload(long accountId, String requestId, ResumeUpload file) {
+        sourceBarrier.lock(accountId);
         lockAccount(accountId);
         var existing = versions.findByUploadRequest(accountId, requestId);
         if (existing != null) {
