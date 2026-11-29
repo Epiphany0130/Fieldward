@@ -133,6 +133,63 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void firstResumePreviewDisclosesDatabaseCascadeWithoutDeletingOtherData() {
+        long owner = account("forget-first-resume"), conversation = conversation(owner);
+        long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'retained','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
+        long retainedNote = note(conversation, "retained note");
+        long file = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'retained.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), "a".repeat(64));
+        long sideChat = jdbc.queryForObject("INSERT INTO mentor_side_chats(conversation_id,title) VALUES (?,'retained') RETURNING id", Long.class, conversation);
+        long assessment = jdbc.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,1,'design',?,'FAILED',1) RETURNING id", Long.class, owner, "b".repeat(64));
+        jdbc.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, assessment);
+        jdbc.update("INSERT INTO career_skill_sessions(assessment_id,account_id,conversation_id,side_chat_id,state) VALUES (?,?,?,?,'{}')", assessment, owner, conversation, sideChat);
+        jdbc.update("INSERT INTO learning_topic_chats(conversation_id,capability_id,side_chat_id) VALUES (?,'sql',?)", conversation, sideChat);
+        var proposalId = java.util.UUID.randomUUID();
+        jdbc.update("INSERT INTO direction_change_proposals(id,account_id,old_assessment_id,direction_id) VALUES (?,?,?,'java-backend')", proposalId, owner, assessment);
+        long evidence = jdbc.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','fixture','PENDING') RETURNING id", Long.class, owner);
+        var evidenceRequest = java.util.UUID.randomUUID();
+        jdbc.update("INSERT INTO resume_evidence_updates(account_id,request_id,evidence_id,version) VALUES (?,?,?,1)", owner, evidenceRequest, evidence);
+        var interviewChat = jdbc.queryForObject("INSERT INTO mentor_side_chats(conversation_id,title) VALUES (?,'interview') RETURNING id", Long.class, conversation);
+        var session = java.util.UUID.randomUUID();
+        jdbc.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'INTERVIEW','PHONE','ACTIVE')", session, owner, session.toString());
+        jdbc.update("INSERT INTO interview_reports(session_id,account_id,request_id,report) VALUES (?,?,?,'{}')", session, owner, session.toString());
+        jdbc.update("INSERT INTO interview_topic_chats(session_id,topic_index,side_chat_id) VALUES (?,0,?)", session, interviewChat);
+        jdbc.update("INSERT INTO mentor_document_ocr(account_id,sha256,status,attempt,available_at) VALUES (?,?,'PROCESSING',1,now())", owner, "a".repeat(64));
+        var proposal = service.propose(owner, "forget", new ForgetRequestService.Scope(List.of(), List.of(), List.of(), List.of(1L)));
+        assertThat(proposal.dependencies()).contains(
+                new ForgetRequestService.Dependency("conversation", conversation),
+                new ForgetRequestService.Dependency("turn", turn),
+                new ForgetRequestService.Dependency("note", retainedNote),
+                new ForgetRequestService.Dependency("file", file),
+                new ForgetRequestService.Dependency("side_chat", sideChat),
+                new ForgetRequestService.Dependency("career_assessment", assessment),
+                new ForgetRequestService.Dependency("career_target", owner));
+        assertThat(proposal.references()).contains(
+                new ForgetRequestService.Reference("career_skill_session", "[" + assessment + "]", "cascade"),
+                new ForgetRequestService.Reference("direction_change_proposal", "[\"" + proposalId + "\"]", "cascade"),
+                new ForgetRequestService.Reference("resume_evidence_update", "[" + owner + ", \"" + evidenceRequest + "\"]", "restrict"),
+                new ForgetRequestService.Reference("learning_topic_chat", "[" + conversation + ", \"sql\"]", "cascade"),
+                new ForgetRequestService.Reference("interview_topic_chat", "[\"" + session + "\", 0]", "cascade"));
+        assertThat(proposal.sharedSources()).doesNotContain(new ForgetRequestService.SharedSource("file", Long.toString(file)));
+        jdbc.update("UPDATE mentor_document_ocr SET status='READY',body='changed' WHERE account_id=? AND sha256=?", owner, "a".repeat(64));
+        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), proposal.scope(), true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_main_conversations WHERE id=?", Integer.class, conversation)).isEqualTo(1);
+    }
+
+    @Test
+    void firstResumePreviewDoesNotIncludeOtherAccountsConversationAsSkillCascade() {
+        long owner = account("forget-cross-skill-owner"), other = account("forget-cross-skill-other");
+        conversation(owner);
+        long otherConversation = conversation(other);
+        jdbc.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,2,2,'{}')", owner);
+        long assessment = jdbc.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,2,'design',?,'FAILED',1) RETURNING id", Long.class, owner, "b".repeat(64));
+        long sideChat = jdbc.queryForObject("INSERT INTO mentor_side_chats(conversation_id,title) VALUES (?,'cross-account fixture') RETURNING id", Long.class, otherConversation);
+        jdbc.update("INSERT INTO career_skill_sessions(assessment_id,account_id,conversation_id,side_chat_id,state) VALUES (?,?,?,?,'{}')", assessment, owner, otherConversation, sideChat);
+        var proposal = service.propose(owner, "forget", new ForgetRequestService.Scope(List.of(), List.of(), List.of(), List.of(1L)));
+        assertThat(proposal.references()).doesNotContain(new ForgetRequestService.Reference("career_skill_session", "[" + assessment + "]", "cascade"));
+    }
+
+    @Test
     void previewRejectsOversizedDependencyGraphs() {
         long owner = account("forget-graph-limit"), conversation = conversation(owner);
         long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'source','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
