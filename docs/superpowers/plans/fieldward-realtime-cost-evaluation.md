@@ -16,13 +16,15 @@
 
 | 候选 | 官方接口和限制 | 按量价格 | 待验证 |
 | --- | --- | --- | --- |
-| 小米 MiMo | 仓库目前配置的是 MiMo Chat Completions 文字接口，默认 `mimo-v2.6-pro`；[官方平台](https://platform.xiaomimimo.com/)介绍 V2.6 的文字、多模态和语音及订阅产品。该页面不足以证明此账号可用的实时双向音视频接口、浏览器方式或会话关闭后的留存。 | 未找到与当前账号及上述完整实时链路相匹配、可核实的按量价格；订阅费用不能直接当作每次试用边际成本。 | 具体模型接口、中文交互、计费及留存、账号权限与实际用量。 |
+| 小米 MiMo | 仓库目前配置的是 MiMo Chat Completions 文字接口，默认 `mimo-v2.6-pro`；[官方平台](https://platform.xiaomimimo.com/)介绍 V2.6 的文字、多模态和语音及订阅产品。该页面不足以证明此账号可用的实时双向音视频接口、浏览器方式或会话关闭后的留存。 | 已公布的模型单价见[费率证据](mimo-usage-and-billing-evidence.md)；完整实时音视频链路的适用计费和此账号的实际费用仍未知，订阅费用不能直接当作每次试用边际成本。 | 具体模型接口、中文交互、计费及留存、账号权限与实际用量。 |
 | Google Gemini Live（Google Cloud） | [Live API](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/live-api)提供实时音视频接口；[Gemini 临时令牌文档](https://aistudio.google.com/docs/live-api/ephemeral-tokens)介绍客户端短期凭据，但属于 Gemini Developer API，不能假设与 Google Cloud 产品相同。浏览器、中文体验和地域/账号可用性均未实测。 | [Google Cloud 价格](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing)中 Gemini 3.8 Live 非全球区域每百万 token：输入文本 $0.75、图片/视频 $1、音频 $3；输出文本 $4.50、音频 $12。地区、计费版本及额外功能须以实际账号为准。 | [零留存文档](https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/zero-data-retention)说明启用会话恢复会缓存文本、视频、音频输入和输出最长 24 小时；要达成零留存须采取额外措施，包括不启用该功能。不能仅凭此断言其他缓存、日志或账号配置符合结束即清理。 |
 | OpenAI Realtime | [WebRTC 指南](https://developers.openai.com/api/docs/guides/voice-webrtc?voice-api=realtime)描述浏览器实时连接与服务端凭据方案；[模型页](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini)列出图片输入、音频输入输出，但不支持原生视频；可考虑将摄像头画面抽帧作为图片输入，抽帧频率、延迟、质量和费用须实测。中文语音质量、目标地区与实际账号可用性尚未验证。 | [官方价格](https://platform.openai.com/pricing/)公开标准费率中 `gpt-realtime-2.1-mini` 每百万 token：音频输入 $10、输出 $20；文本输入 $0.60、输出 $2.40；图片输入 $0.80。缓存、地区处理及其他服务另按适用条款计费。 | [数据控制](https://developers.openai.com/api/docs/guides/your-data)须按具体端点及账号配置核对，特别是滥用监控留存与合格的零数据留存条件；未验证账户是否符合结束即清理要求。 |
 
 ## 实测记录与成本计算
 
 2026-11-30 使用原始工作区已配置的密钥，经官方按量端点各发送一次合成测试，未发送个人数据；单次耗时仅供参考。`mimo-v2.5-tts` 对短句返回成功，耗时 3.10 秒，输出 WAV 为单声道、16 位 PCM、24 kHz，时长 1.92 秒；响应报告输入 128 token（缓存 121）、输出 14 token。`mimo-v2.6-pro` 接受 1 秒、16 kHz 单声道合成正弦波 WAV 并返回成功，耗时 5.13 秒，报告输入 23 token（音频 7）、输出 128 token（全部为推理 token）；可见回答为空，因此未证明声音理解或中文语音识别效果。此次测试证明这两个请求可获得成功响应，不证明连续双向会话、实际账单或其他账号权限。音频输入格式见[官方文档](https://mimo.mi.com/docs/en-US/quick-start/usage-guide/multimodal-understanding/audio-understanding)。
+
+同日另进行一次中文语音理解探针：使用 macOS Tingting 合成“我会使用 Python 分析数据，但是还没有学过 Docker。”，转换为 4.53 秒、16 kHz 单声道 WAV，要求逐字转写并仅根据音频列出已会和未学内容。`mimo-v2.6-pro` 关闭思考后返回 HTTP 200，耗时 4.91 秒；转写与合成文本一致（空格和标点格式除外），正确指出会用 Python 分析数据、未学过 Docker，未观察到额外虚构事实。响应报告输入 69 token（其中音频 29、缓存 0）、输出 72 token、总计 141 token；无重试。这是单条干净合成语音的单次非流式结果，不代表真实人声、口音、噪声、多轮或实时表现，实际账单仍未核实。
 
 | 阶段 | 输入/输出 token、媒体时长 | 并发、失败及重试 | 实际费用 |
 | --- | --- | --- | --- |
