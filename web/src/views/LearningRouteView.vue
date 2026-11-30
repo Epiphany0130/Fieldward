@@ -9,7 +9,7 @@ import type { SideChat } from '../mentor'
 
 interface Evidence { id: number; outcome: string; sourceType: string }
 interface Challenge { parentChallengeId: number | null; verificationQuestion: string | null; reassessmentRelation: string | null; requirementText: string | null; assessmentId: number | null; diagnosisSessionId: string | null; reportExcerpt: string | null; verificationOutcome: string | null; verificationFeedback: string | null; id: number; originalEvidenceId: number | null; capabilityId: string; explanation: string; status: string; verificationEvidenceId: number | null; jobVersionId: number | null; requirementTitle: string | null }
-interface Capability { capabilityId: string; title: string; objective: string; evidence: Evidence[] }
+interface Capability { capabilityId: string; title: string; objective: string; evidence: Evidence[]; currentOutcome: string }
 interface RouteSnapshot { capabilities: Capability[] }
 const route = useRoute()
 const router = useRouter()
@@ -25,8 +25,8 @@ const challenges = computed({ get: () => loaded.challenges, set: value => { load
 const explanations = ref<Record<number, string>>({})
 const challengeRequests = new Map<number, string>()
 let ownerEpoch = 0
-const loadOwner = createOwnerLoader(loaded, async () => Promise.all([api<RouteSnapshot>(`/career/directions/${encodeURIComponent(String(route.params.directionId))}/route`), api<Challenge[]>('/mentor/challenges')]))
-watch(() => account.value?.id, owner => { ownerEpoch++; busy.value = false; verifying.value = ''; question.value = undefined; result.value = undefined; answer.value = ''; explanations.value = {}; challengeRequests.clear(); void loadOwner(owner) }, { immediate: true, flush: 'sync' })
+const loadOwner = createOwnerLoader(loaded, async (_owner: string, direction: string) => Promise.all([api<RouteSnapshot>(`/career/directions/${encodeURIComponent(direction)}/route`), api<Challenge[]>('/mentor/challenges')]))
+watch(() => [account.value?.id, String(route.params.directionId)] as const, ([owner, direction]) => { ownerEpoch++; busy.value = false; verifying.value = ''; question.value = undefined; result.value = undefined; answer.value = ''; explanations.value = {}; challengeRequests.clear(); void loadOwner(owner, direction) }, { immediate: true, flush: 'sync' })
 function requestKey(owner: string, capability: string) { return `learning-verification:${owner}:${capability}` }
 async function startVerification(capability: string, challengeId?: number) {
   if (!account.value || busy.value) return
@@ -133,7 +133,9 @@ async function open(capabilityId: string) {
       <li v-for="item in snapshot.capabilities" :key="item.capabilityId" class="surface topic">
         <h2>{{ item.title }}</h2>
         <p>{{ item.objective }}</p>
-        <p v-if="item.evidence.some(e => e.outcome === 'PASSED')">已有通过记录，可以复习巩固。</p>
+        <p v-if="item.currentOutcome === 'PASSED'">最近核验已通过，可以复习巩固。</p>
+        <p v-else-if="item.currentOutcome === 'NEEDS_PRACTICE'">最近核验建议继续练习。</p>
+        <p v-else>尚待核验，可按需学习。</p>
         <details v-if="item.evidence.some(e => ['DIAGNOSIS','LEARNING','INTERVIEW','LEGACY_VERIFICATION','LEGACY_ASSESSMENT','SELF_REPORT'].includes(e.sourceType))">
           <summary>质疑已有判断</summary>
           <div v-for="evidence in item.evidence.filter(e => ['DIAGNOSIS','LEARNING','INTERVIEW','LEGACY_VERIFICATION','LEGACY_ASSESSMENT','SELF_REPORT'].includes(e.sourceType))" :key="evidence.id">

@@ -46,6 +46,29 @@ class CapabilityServiceTest extends PostgresIntegrationTest {
 
     @Test
     @Transactional
+    void routePrioritizesLatestVerifiedNeedsAndKeepsHistoryAndAllItems() {
+        long owner = account("route-priority");
+        var original = service.currentRoute(owner, "java-backend").capabilities();
+        String passed = original.get(0).capabilityId(), pending = original.get(1).capabilityId(), needs = original.get(2).capabilityId();
+        service.recordEvidence(owner, passed, new CapabilityService.EvidenceInput("DIAGNOSIS", "p", "PASSED"));
+        service.recordEvidence(owner, needs, new CapabilityService.EvidenceInput("LEARNING", "n1", "PASSED"));
+        service.recordEvidence(owner, needs, new CapabilityService.EvidenceInput("DIAGNOSIS", "n2", "NEEDS_PRACTICE"));
+        service.recordEvidence(owner, needs, new CapabilityService.EvidenceInput("SELF_REPORT", "n3", "PENDING"));
+        var route = service.currentRoute(owner, "java-backend").capabilities();
+        assertThat(route).extracting(CapabilityService.RouteCapability::capabilityId)
+                .containsExactlyInAnyOrderElementsOf(original.stream().map(CapabilityService.RouteCapability::capabilityId).toList());
+        assertThat(route.getFirst().capabilityId()).isEqualTo(needs);
+        assertThat(route.getLast().capabilityId()).isEqualTo(passed);
+        assertThat(route).filteredOn(item -> item.capabilityId().equals(needs)).singleElement()
+                .satisfies(item -> { assertThat(item.evidence()).hasSize(3); assertThat(item.currentOutcome()).isEqualTo("NEEDS_PRACTICE"); });
+        assertThat(route).filteredOn(item -> item.capabilityId().equals(pending)).singleElement()
+                .satisfies(item -> assertThat(item.currentOutcome()).isEqualTo("PENDING"));
+        assertThat(route).filteredOn(item -> item.capabilityId().equals(passed)).singleElement()
+                .satisfies(item -> assertThat(item.currentOutcome()).isEqualTo("PASSED"));
+    }
+
+    @Test
+    @Transactional
     void evidenceSourceCannotBeRewrittenOrSelfVerified() {
         long owner = account("retry");
         var input = new CapabilityService.EvidenceInput("LEARNING", "exercise-1", "PASSED");

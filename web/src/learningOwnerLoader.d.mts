@@ -1,1 +1,1 @@
-export function createOwnerLoader<S, C>(state: { owner: string | undefined; snapshot: S | undefined; challenges: C[]; error: unknown }, fetchData: (owner: string) => Promise<[S, C[]]>): (owner: string | undefined) => Promise<void>
+export function createOwnerLoader<S, C>(state: { owner: string | undefined; snapshot: S | undefined; challenges: C[]; error: unknown }, fetchData: (owner: string, direction: string) => Promise<[S, C[]]>): (owner: string | undefined, direction: string) => Promise<void>

@@ -17,3 +17,16 @@ test('account switch immediately clears old data and discards delayed responses'
   assert.deepEqual(state.snapshot, { secret: 'b' })
   assert.deepEqual(state.challenges, ['b'])
 })
+
+test('direction switch uses the new route and discards the old route response', async () => {
+  let resolveOld
+  const old = new Promise(resolve => { resolveOld = resolve })
+  const state = { owner: 'a', snapshot: undefined, challenges: [], error: '' }
+  const loader = createOwnerLoader(state, (owner, direction) => direction === 'java' ? old : Promise.resolve([{ direction }, []]))
+  const first = loader('a', 'java')
+  const second = loader('a', 'ai')
+  await second
+  resolveOld([{ direction: 'java' }, []])
+  await first
+  assert.deepEqual(state.snapshot, { direction: 'ai' })
+})

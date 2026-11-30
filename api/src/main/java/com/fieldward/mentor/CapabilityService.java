@@ -44,9 +44,21 @@ public class CapabilityService {
         var evidence = mapper.routeEvidence(accountId, directionId, version).stream()
                 .collect(Collectors.groupingBy(Evidence::capabilityId));
         var capabilities = mapper.items(directionId, version).stream()
-                .map(item -> new RouteCapability(item.capabilityId(), item.title(), item.objective(),
-                        evidence.getOrDefault(item.capabilityId(), List.of()))).toList();
+                .map(item -> {
+                    var history = evidence.getOrDefault(item.capabilityId(), List.of());
+                    return new RouteCapability(item.capabilityId(), item.title(), item.objective(), history, currentOutcome(history));
+                })
+                .sorted(java.util.Comparator.comparingInt(item -> switch (item.currentOutcome()) {
+                    case "NEEDS_PRACTICE" -> 0;
+                    case "PASSED" -> 2;
+                    default -> 1;
+                })).toList();
         return new RouteSnapshot(directionId, version, capabilities);
+    }
+
+    private String currentOutcome(List<Evidence> history) {
+        return history.stream().filter(item -> Set.of("DIAGNOSIS", "LEARNING", "INTERVIEW").contains(item.sourceType()))
+                .max(java.util.Comparator.comparingLong(Evidence::id)).map(Evidence::outcome).orElse("PENDING");
     }
 
     public List<Evidence> history(long accountId, String capabilityId) {
@@ -56,6 +68,6 @@ public class CapabilityService {
     public record EvidenceInput(String sourceType, String sourceId, String outcome) {}
     public record Evidence(long id, String capabilityId, String sourceType, String sourceId, String outcome,
                            OffsetDateTime createdAt) {}
-    public record RouteCapability(String capabilityId, String title, String objective, List<Evidence> evidence) {}
+    public record RouteCapability(String capabilityId, String title, String objective, List<Evidence> evidence, String currentOutcome) {}
     public record RouteSnapshot(String directionId, int version, List<RouteCapability> capabilities) {}
 }
