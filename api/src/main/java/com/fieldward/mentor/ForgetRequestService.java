@@ -14,9 +14,10 @@ import tools.jackson.databind.json.JsonMapper;
 class ForgetRequestService {
     private final JdbcTemplate jdbc;
     private final JsonMapper json;
+    private final com.fieldward.credits.CreditService credits;
     // Ephemeral per-process key: restart or another instance invalidates old previews safely.
     private final byte[] previewKey = new java.security.SecureRandom().generateSeed(32);
-    ForgetRequestService(JdbcTemplate jdbc, JsonMapper json) { this.jdbc = jdbc; this.json = json; }
+    ForgetRequestService(JdbcTemplate jdbc, JsonMapper json, com.fieldward.credits.CreditService credits) { this.jdbc = jdbc; this.json = json; this.credits = credits; }
 
     // Internal groundwork only. The public endpoints remain unavailable until derived content
     // and in-flight generation can be invalidated reliably.
@@ -168,19 +169,24 @@ class ForgetRequestService {
         void consume(int amount) { rows += amount; if (amount > 500 || rows > 5000) throw tooLarge(); }
     }
 
-    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ, propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED, propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
     public ForgetResult confirm(long accountId, String proposalId, Scope scope, boolean consent) {
         if (!consent) throw bad("请明确确认遗忘范围");
         UUID id;
         try { id = UUID.fromString(proposalId); } catch (RuntimeException e) { throw bad("请求编号无效"); }
         validate(scope);
-        var rows = jdbc.queryForList("SELECT proposed_scope::text, preview_fingerprint FROM mentor_forget_requests WHERE id=? AND account_id=? AND created_at > now()-interval '24 hours' FOR UPDATE", id, accountId);
+        // Serialize source mutations first, then all conversation writers and output.
+        // READ COMMITTED ensures the snapshot sees commits made while waiting.
+        new ForgetSourceBarrier(jdbc).lock(accountId);
+        var conversations = jdbc.queryForList("SELECT id FROM mentor_main_conversations WHERE account_id=? ORDER BY id FOR UPDATE", Long.class, accountId);
+        var rows = jdbc.queryForList("SELECT proposed_scope::text, preview_fingerprint FROM mentor_forget_requests WHERE id=? AND account_id=? AND confirmed_at IS NULL AND created_at > now()-interval '24 hours' FOR UPDATE", id, accountId);
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到遗忘请求");
         if (rows.getFirst().get("proposed_scope") == null || !json.readTree((String) rows.getFirst().get("proposed_scope")).equals(json.readTree(json.writeValueAsString(scope))))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "确认范围与预览不一致");
         String expected = (String) rows.getFirst().get("preview_fingerprint");
         String actual;
-        try { actual = fingerprint(snapshot(accountId, scope)); }
+        PreviewSnapshot current;
+        try { current = snapshot(accountId, scope); actual = fingerprint(current); }
         catch (ResponseStatusException e) {
             if (e.getStatusCode().value() == 404 || e.getStatusCode().value() == 422)
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "预览已变更，请重新预览");
@@ -188,7 +194,23 @@ class ForgetRequestService {
         }
         if (expected == null || !expected.equals(actual))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "预览已变更，请重新预览");
-        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "遗忘功能尚未开放，请稍后再试");
+        // File and resume deletion also require shared OCR and foreign-key handling.
+        if (!scope.files().isEmpty() || !scope.resumes().isEmpty())
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "此范围尚未开放");
+        // Dependency IDs in a preview are disclosures, not consent to delete them.
+        // The user must request and confirm a new preview with every descendant selected.
+        if (!current.dependencies().isEmpty())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请将关联资料加入范围后重新预览");
+        for (long conversation : conversations) {
+            jdbc.update("UPDATE mentor_main_conversations SET generation_epoch=generation_epoch+1 WHERE id=?", conversation);
+            var interrupted = jdbc.query("UPDATE mentor_turns SET status='INTERRUPTED', lease_until=NULL, updated_at=now() WHERE conversation_id=? AND status='STREAMING' RETURNING id,attempt",
+                    (rs, row) -> "mentor:" + rs.getLong(1) + ":" + rs.getInt(2), conversation);
+            for (String request : interrupted) credits.releaseIfPresent(request);
+        }
+        for (long note : scope.notes()) jdbc.update("DELETE FROM mentor_memory_notes WHERE id=?", note);
+        for (long turn : scope.turns()) jdbc.update("DELETE FROM mentor_turns WHERE id=?", turn);
+        jdbc.update("UPDATE mentor_forget_requests SET confirmed_scope=CAST(? AS jsonb), confirmed_at=now(), preview_fingerprint=NULL WHERE id=?", json.writeValueAsString(scope), id);
+        return new ForgetResult(id.toString(), scope);
     }
 
     private void preview(List<PreviewObject> objects, List<Long> ids, String type, String sql, long owner) {
