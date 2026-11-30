@@ -62,6 +62,7 @@ class MimoAdapterTest(unittest.TestCase):
         adapter = MimoAdapter(lambda *_: {'usage': {'total_tokens': 5}, 'choices': [{'message': {'content': 'ok'}}]})
         self.assertEqual(adapter.understand(wav(), 'test'), 'ok')
         self.assertEqual(adapter.last_usage, {'total_tokens': 5})
+        self.assertEqual(adapter.understand_with_usage(wav(), 'test'), ('ok', {'total_tokens': 5}))
 
     def test_close_during_call_does_not_retain_usage(self):
         entered, release = threading.Event(), threading.Event()

@@ -40,9 +40,10 @@ class MimoAdapter:
                 raise InterruptedError('adapter closed')
             if not isinstance(response, dict):
                 raise ValueError('invalid response')
-            self.last_usage = response.get('usage')
+            usage = response.get('usage')
+            self.last_usage = usage
         try:
-            return response['choices'][0]['message']
+            return response['choices'][0]['message'], usage
         except (KeyError, IndexError, TypeError):
             raise ValueError('invalid response') from None
 
@@ -67,19 +68,25 @@ class MimoAdapter:
         return value
 
     def understand(self, audio, prompt):
+        return self.understand_with_usage(audio, prompt)[0]
+
+    def understand_with_usage(self, audio, prompt):
         self._validate_wav(audio, 16000)
         self._text(prompt)
-        message = self._call({'model': 'mimo-v2.6-pro', 'messages': [{'role': 'user', 'content': [
+        message, usage = self._call({'model': 'mimo-v2.6-pro', 'messages': [{'role': 'user', 'content': [
             {'type': 'input_audio', 'input_audio': {'data': 'data:audio/wav;base64,' + base64.b64encode(audio).decode('ascii')}},
             {'type': 'text', 'text': prompt}]}], 'max_completion_tokens': 1024})
         content = message.get('content')
         if not isinstance(content, str):
             raise ValueError('invalid response')
-        return content
+        return content, usage
 
     def speak(self, text):
+        return self.speak_with_usage(text)[0]
+
+    def speak_with_usage(self, text):
         self._text(text)
-        message = self._call({'model': 'mimo-v2.5-tts', 'messages': [{'role': 'assistant', 'content': text}], 'audio': {'format': 'wav', 'voice': 'mimo_default'}, 'stream': False})
+        message, usage = self._call({'model': 'mimo-v2.5-tts', 'messages': [{'role': 'assistant', 'content': text}], 'audio': {'format': 'wav', 'voice': 'mimo_default'}, 'stream': False})
         try:
             encoded = message['audio']['data']
             if not isinstance(encoded, str) or len(encoded) > 4 * ((self.MAX_WAV_BYTES + 2) // 3):
@@ -88,4 +95,4 @@ class MimoAdapter:
         except (KeyError, TypeError, binascii.Error):
             raise ValueError('invalid audio') from None
         self._validate_wav(audio, None)
-        return audio
+        return audio, usage
