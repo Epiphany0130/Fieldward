@@ -46,6 +46,11 @@ fieldward:
     endpoint: ${FIELDWARD_MENTOR_ENDPOINT:https://api.xiaomimimo.com/v1/chat/completions}
     api-key: ${MIMO_API_KEY:}
     model: ${FIELDWARD_MENTOR_MODEL:mimo-v2.6-pro}
+    # Undiscounted mainland CNY per million tokens; not the actual provider bill.
+    estimate:
+      cached-rate: ${FIELDWARD_MIMO_CACHED_RATE:0.025}
+      uncached-rate: ${FIELDWARD_MIMO_UNCACHED_RATE:3}
+      output-rate: ${FIELDWARD_MIMO_OUTPUT_RATE:6}
     ocr:
       enabled: ${FIELDWARD_OCR_ENABLED:false}
       command: ${FIELDWARD_OCR_COMMAND:tesseract}

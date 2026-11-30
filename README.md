@@ -59,4 +59,6 @@
 
 要启用扫描 PDF 的本地识别，先安装带 `chi_sim` 和 `eng` 语言包的 Tesseract，例如 macOS 上的 `brew install tesseract-lang`，再将 `FIELDWARD_OCR_ENABLED=true` 写入 `.env` 并重启 API。识别任务以账号和文件摘要去重，处理没有文本层的 PDF 的前 10 页。原件始终可以下载核对。[Tesseract 安装说明](https://tesseract-ocr.github.io/tessdoc/Installation.html)
 
-AI 供应商用量记录在 `ai_provider_calls`：每次 MiMo 调用创建独立记录，收到完整的供应商 token 计数后标记 KNOWN；缺失、连接中断或进程退出时保留 UNKNOWN。记录与业务事务分开，不包含提示词或响应内容，也不关联用户或积分预留，不能用于逐用户对账或结算。流式接口未保证返回用量；UNKNOWN 不代表零用量。现有按操作固定积分规则未更改，尚无 token 费率或自动对账。
+AI 供应商用量记录在 `ai_provider_calls`：每次调用创建独立记录，收到完整且一致的 token 计数后标记 KNOWN；缺失、连接中断或进程退出时保留 UNKNOWN。记录与业务事务分开，不含提示词或响应内容；有上下文的调用会记录账号、操作和积分预留关联，旧记录可能没有这些关联。流式接口未保证返回用量，UNKNOWN 不代表零用量。
+
+官方 MiMo V2.6 Pro 按量调用若返回有效缓存命中数，记录按可配置人民币标准价计算的未折扣估算及费率快照；缓存数缺失时金额未知。该估算不是实际账单，不能作为逐用户结算依据；供应商的折扣、赠金和按日账单仍需另行核对。现有按操作固定积分规则未更改。[费率来源与对账限制](docs/superpowers/plans/mimo-usage-and-billing-evidence.md)
