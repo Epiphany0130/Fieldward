@@ -58,3 +58,5 @@
 对话保存在 PostgreSQL。模型请求使用当前线程近期消息及检索出的相关旧对话、简历和文件。检索采用中文双字词和英文词索引。正式简历发给模型前去掉排版和照片，并遮盖常见联系方式。Mentor 会标注扫描件识别文本和缺失资料。
 
 要启用扫描 PDF 的本地识别，先安装带 `chi_sim` 和 `eng` 语言包的 Tesseract，例如 macOS 上的 `brew install tesseract-lang`，再将 `FIELDWARD_OCR_ENABLED=true` 写入 `.env` 并重启 API。识别任务以账号和文件摘要去重，处理没有文本层的 PDF 的前 10 页。原件始终可以下载核对。[Tesseract 安装说明](https://tesseract-ocr.github.io/tessdoc/Installation.html)
+
+AI 供应商用量记录在 `ai_provider_calls`：每次 MiMo 调用创建独立记录，收到完整的供应商 token 计数后标记 KNOWN；缺失、连接中断或进程退出时保留 UNKNOWN。记录与业务事务分开，不包含提示词或响应内容，也不关联用户或积分预留，不能用于逐用户对账或结算。流式接口未保证返回用量；UNKNOWN 不代表零用量。现有按操作固定积分规则未更改，尚无 token 费率或自动对账。

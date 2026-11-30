@@ -23,6 +23,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 @Component
 public class MentorModel {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(MentorModel.class);
     static final String INSTRUCTIONS = """
             你是循职 Fieldward 的 Mentor，帮助学生准备实习与校招。
             你不能直接更新投递记录；在普通对话中不得声称已经更新投递进度。请引导用户到岗位页面操作或明确说明岗位及进度。
@@ -44,11 +45,20 @@ public class MentorModel {
     private final URI endpoint;
     private final String apiKey;
     private final String model;
+    private final ProviderUsage usage;
 
     MentorModel(JsonMapper json, @Value("${fieldward.mentor.endpoint}") String endpoint,
                 @Value("${fieldward.mentor.api-key}") String apiKey,
                 @Value("${fieldward.mentor.model}") String model) {
+        this(json, endpoint, apiKey, model, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    MentorModel(JsonMapper json, @Value("${fieldward.mentor.endpoint}") String endpoint,
+                @Value("${fieldward.mentor.api-key}") String apiKey,
+                @Value("${fieldward.mentor.model}") String model, ProviderUsage usage) {
         this.json = json;
+        this.usage = usage;
         this.endpoint = endpoint.isBlank() ? null : URI.create(endpoint.strip());
         this.apiKey = apiKey.strip();
         this.model = model.strip();
@@ -79,6 +89,7 @@ public class MentorModel {
         var payload = Map.of("model", model, "stream", true, "max_completion_tokens", 1200,
                 "thinking", Map.of("type", "disabled"), "messages", messages);
         var request = request(payload, Duration.ofSeconds(55), "text/event-stream");
+        var call = usage == null ? null : usage.start(model, true);
         var pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
         cancellation.register(pending);
         HttpResponse<java.io.InputStream> response;
@@ -100,6 +111,7 @@ public class MentorModel {
                 if (data.equals("[DONE]")) return;
                 if (data.isEmpty()) continue;
                 var chunk = json.readTree(data);
+                if (usage != null && chunk.hasNonNull("usage")) observeUsage(call, chunk);
                 if (chunk.hasNonNull("error")) throw new IOException("Mentor provider rejected generation");
                 var choice = chunk.path("choices").path(0);
                 var delta = choice.path("delta").path("content");
@@ -118,6 +130,7 @@ public class MentorModel {
         var payload = Map.of("model", model, "stream", false, "max_completion_tokens", maxTokens,
                 "temperature", 0.2, "thinking", Map.of("type", "disabled"),
                 "response_format", Map.of("type", "json_object"), "messages", messages);
+        var call = usage == null ? null : usage.start(model, false);
         var pending = http.sendAsync(request(payload, timeout, "application/json"), HttpResponse.BodyHandlers.ofString());
         HttpResponse<String> response;
         try {
@@ -130,7 +143,9 @@ public class MentorModel {
             if (!pending.isDone()) pending.cancel(true);
         }
         if (response.statusCode() != 200) throw new IOException("Mentor model provider HTTP " + response.statusCode());
-        var choice = json.readTree(response.body()).path("choices").path(0);
+        var body = json.readTree(response.body());
+        if (usage != null && body.hasNonNull("usage")) observeUsage(call, body);
+        var choice = body.path("choices").path(0);
         var content = choice.path("message").path("content");
         String finish = choice.path("finish_reason").asString("");
         if (!content.isString() || content.asString().isBlank()) {
@@ -142,6 +157,15 @@ public class MentorModel {
             return result;
         } catch (tools.jackson.core.JacksonException exception) {
             throw new IOException("Mentor model response is invalid JSON (finish " + finish + ")", exception);
+        }
+    }
+
+    private void observeUsage(java.util.UUID call, tools.jackson.databind.JsonNode response) {
+        try { usage.observe(call, response); }
+        catch (RuntimeException error) {
+            // The provider has already responded. Do not turn an accounting outage into
+            // a generation retry; the original UNKNOWN row enables later investigation.
+            log.error("Could not confirm provider usage recording for call {} ({})", call, error.getClass().getSimpleName());
         }
     }
 
