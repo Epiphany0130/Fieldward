@@ -51,7 +51,10 @@ class PlannerTest(unittest.TestCase):
 
     def test_empty_evidence_cannot_produce_assessment(self):
         self.provider.plan('backend', '合成简历', ['java', 'db'])
-        with self.assertRaises(ValueError): self.provider.finish(['java', 'db'])
+        report = self.provider.finish(['java', 'db'])
+        self.assertEqual([f['outcome'] for f in report['findings']], ['PENDING', 'PENDING'])
+        self.assertEqual(len(self.http.requests), 1)
+        self.assertEqual(self.provider.finish(['java', 'db']), report)
 
     def test_memory_limit(self):
         self.provider.plan('backend', '合成简历', ['java', 'db'])

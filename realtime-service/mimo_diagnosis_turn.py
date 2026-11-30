@@ -19,7 +19,8 @@ class MimoDiagnosisTurn(MimoTurnCoordinator):
             raise ValueError('invalid question')
         instruction = ('Listen to the answer to the following diagnosis question. Return only a JSON object '
                        'with exactly two keys: question (one concise follow-up question, at most 300 characters) '
-                       'and evidence (one to four short factual keypoints, each at most 500 characters). '
+                       'and evidence (zero to four short factual keypoints, each at most 500 characters). '
+                       'Use an empty evidence array when the answer provides no usable evidence; never invent it. '
                        'Do not include a transcript. Question: ' + prompt)
         return super().run(pcm, instruction)
 
@@ -38,7 +39,7 @@ class MimoDiagnosisTurn(MimoTurnCoordinator):
             raise ValueError('invalid structured response')
         question, evidence = data['question'], data['evidence']
         if (not isinstance(question, str) or not question.strip() or len(question) > 300
-                or not isinstance(evidence, list) or not 1 <= len(evidence) <= 4
+                or not isinstance(evidence, list) or len(evidence) > 4
                 or any(not isinstance(point, str) or not point.strip() or len(point) > 500 for point in evidence)):
             raise ValueError('invalid structured response')
         return question, evidence

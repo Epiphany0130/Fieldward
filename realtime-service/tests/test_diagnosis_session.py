@@ -245,6 +245,22 @@ class DiagnosisSessionTest(unittest.TestCase):
         self.assertEqual(len(received), 1)
         self.service.close()
 
+    def test_empty_observation_refreshes_deadline_without_provider_write(self):
+        now = [int(time.time())]
+        self.service.clock = lambda: now[0]
+        received = []
+        self.service.bridge.provider.observe = received.append
+        self.service.begin(3, self.session, self.token, 'PHONE')
+        previous_deadline = self.service.deadline
+        now[0] += 10
+        self.service.observe([])
+        self.assertEqual(received, [])
+        self.assertEqual(self.service.deadline, previous_deadline + 10)
+        now[0] = self.service.deadline
+        with self.assertRaises(ValueError):
+            self.service.observe([])
+        self.assertEqual(received, [])
+
     def test_media_close_does_not_hold_session_lock(self):
         import threading
         entered, release, checked = threading.Event(), threading.Event(), threading.Event()

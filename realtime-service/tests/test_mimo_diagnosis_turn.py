@@ -8,6 +8,17 @@ from test_mimo_turn import output_wav
 
 
 class DiagnosisTurnTest(unittest.TestCase):
+    def test_uninformative_answer_can_have_no_evidence(self):
+        calls = []
+        def post(body, *_):
+            calls.append(body)
+            if len(calls) == 1:
+                return {'choices': [{'message': {'content': json.dumps({'question': 'Could you elaborate?', 'evidence': []})}}]}
+            return {'choices': [{'message': {'audio': {'data': base64.b64encode(output_wav()).decode()}}}]}
+        result = MimoDiagnosisTurn(post, test_only=True).run(b'\0\0', 'Question?')
+        self.assertEqual(result.evidence, [])
+        self.assertIn('empty', str(calls[0]['messages'][0]['content']).lower())
+
     def test_structured_evidence_is_not_spoken(self):
         calls = []
         def post(body, *_):

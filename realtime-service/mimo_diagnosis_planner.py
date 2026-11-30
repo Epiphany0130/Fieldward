@@ -108,6 +108,13 @@ class MimoDiagnosisPlanner:
                 return copy.deepcopy(self.report)
             if self.state != 'active' or modules != self.modules:
                 raise ValueError('invalid state or modules')
+            if not self.points:
+                self.report = {'summary': '本次内容待进一步核验。',
+                               'findings': [{'capabilityId': module, 'outcome': 'PENDING',
+                                             'highlight': '证据不足，待核验'} for module in modules],
+                               'presentationAdvice': None}
+                self.state = 'finished'
+                return copy.deepcopy(self.report)
             self.state = 'finishing'
             points = list(self.points)
         result = self._request(

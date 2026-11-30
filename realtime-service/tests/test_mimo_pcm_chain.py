@@ -40,6 +40,57 @@ class ChainTest(unittest.IsolatedAsyncioTestCase):
     connect = WebSocketTransportTest.connect
     send = WebSocketTransportTest.send
     receive = WebSocketTransportTest.receive
+    async def test_empty_evidence_two_turns_pass_question_and_complete_pending(self):
+        class EmptyHandler(Handler):
+            requests = []
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                self.requests.append(body)
+                if body['model'] == 'mimo-v2.5-tts':
+                    message = {'audio': {'data': base64.b64encode(output_wav()).decode()}}
+                elif isinstance(body['messages'][0]['content'], list):
+                    message = {'content': json.dumps({'question': 'Next?', 'evidence': []})}
+                else:
+                    message = {'content': json.dumps({'modules': ['java:core'], 'question': 'Question?'})}
+                payload = json.dumps({'choices': [{'message': message}]}).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+        http = ThreadingHTTPServer(('127.0.0.1', 0), EmptyHandler)
+        thread = threading.Thread(target=http.serve_forever, daemon=True); thread.start()
+        with tempfile.TemporaryDirectory() as directory:
+            api = RecoveryApi()
+            post = MimoHttpTransport('synthetic-key', f'http://127.0.0.1:{http.server_port}/', allow_insecure_localhost=True)
+            service = LocalPcmDiagnosisService(SECRET, api, lambda: MimoDiagnosisTurn(post, test_only=True),
+                lambda: MimoDiagnosisPlanner(post, test_only=True), os.path.join(directory, 'outbox'),
+                clock=lambda: 100, test_only=True)
+            self.writers = []
+            try:
+                server = await service.start(); self.port = server.sockets[0].getsockname()[1]
+                reader, writer, _ = await self.connect()
+                self.assertEqual((await self.receive(reader))['type'], 'opened')
+                for _ in range(2):
+                    await self.send(writer, {'type': 'pcm_start', 'encoding': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1})
+                    await self.send(writer, {'type': 'pcm_chunk', 'sequence': 0, 'data': 'AQI='})
+                    await self.send(writer, {'type': 'pcm_end'})
+                    self.assertEqual((await self.receive(reader))['type'], 'audio_chunk')
+                    self.assertEqual((await self.receive(reader))['type'], 'turn_complete')
+                turns = [request for request in EmptyHandler.requests if isinstance(request['messages'][0]['content'], list)]
+                self.assertEqual(len(turns), 2)
+                self.assertIn('Question?', str(turns[0]['messages'][0]['content']))
+                self.assertIn('Next?', str(turns[1]['messages'][0]['content']))
+                await self.send(writer, {'type': 'complete', 'finish_request': 'finish', 'report_event': 'report'})
+                self.assertEqual((await self.receive(reader))['type'], 'completed')
+                report = next(call[2] for call in api.calls if isinstance(call, tuple) and call[0] == 'report')
+                self.assertEqual(report['findings'], [{'capabilityId': 'java:core', 'outcome': 'PENDING', 'highlight': '证据不足，待核验'}])
+                self.assertEqual(len(EmptyHandler.requests), 5)  # plan + two understanding/TTS pairs
+            finally:
+                await service.close()
+                for writer in self.writers:
+                    writer.close(); await writer.wait_closed()
+                await asyncio.to_thread(http.shutdown); http.server_close(); thread.join()
+
     async def test_synthetic_chain_cleans_temporary_state(self):
         Handler.requests = []
         http = ThreadingHTTPServer(('127.0.0.1', 0), Handler)

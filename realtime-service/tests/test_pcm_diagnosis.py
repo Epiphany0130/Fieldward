@@ -45,6 +45,30 @@ class PcmDiagnosisTest(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
 
+    async def test_turn_without_evidence_still_returns_audio(self):
+        from unittest.mock import patch
+        observed = []
+        original_observe = DiagnosisSession.observe
+        def observe(session, points):
+            observed.append(points)
+            return original_observe(session, points)
+        class EmptyTurn(FakeTurn):
+            def run(self, pcm, prompt):
+                result = super().run(pcm, prompt)
+                result.evidence = []
+                return result
+        self.transport.factory = EmptyTurn
+        reader, writer, _ = await self.connect()
+        await self.receive(reader)
+        await self.send(writer, {'type': 'pcm_start', 'encoding': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1})
+        await self.send(writer, {'type': 'pcm_chunk', 'sequence': 0, 'data': 'AQI='})
+        with patch.object(DiagnosisSession, 'observe', observe):
+            await self.send(writer, {'type': 'pcm_end'})
+            self.assertEqual((await self.receive(reader))['type'], 'audio_chunk')
+            self.assertEqual((await self.receive(reader))['type'], 'turn_complete')
+        self.assertEqual(observed, [[]])
+        self.assertFalse(hasattr(self.planner, 'evidence'))
+
     async def test_disconnect_cancels_server_epoch_before_late_audio(self):
         import asyncio
         import threading

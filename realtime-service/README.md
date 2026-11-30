@@ -48,7 +48,10 @@ The [evaluation](../docs/superpowers/plans/fieldward-realtime-cost-evaluation.md
 
 `MimoDiagnosisTurn(post, test_only=True)` wraps the existing segment coordinator
 with a strict JSON response contract: a short follow-up question is synthesized,
-while one to four bounded keypoints are passed to the local diagnosis session.
+while zero to four bounded keypoints are passed to the local diagnosis session.
+An answer with no usable evidence can return an empty evidence array and still
+receive a follow-up. If no evidence is collected for the whole session, the
+planner creates pending findings locally without requesting a model assessment.
 It is not wired into a production endpoint. The caller must supply its own
 account-scoped diagnosis planner and the existing recovery-enabled local service;
 this adapter alone does not generate plans or reports. Tests use synthetic audio and a loopback fake HTTP provider, including a

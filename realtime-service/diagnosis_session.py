@@ -265,10 +265,11 @@ class DiagnosisSession:
         if self.state != 'active':
             raise ValueError('session is not active')
         self._check_deadline()
-        if (not isinstance(points, list) or not 1 <= len(points) <= 4
+        if (not isinstance(points, list) or len(points) > 4
                 or any(not isinstance(point, str) or not point.strip() or len(point) > 500 for point in points)):
             raise ValueError('invalid evidence')
-        self._external(self.bridge.provider.observe, list(points))
+        if points:
+            self._external(self.bridge.provider.observe, list(points))
         self._arm(min(self.grant_deadline, self.clock() + 30))
 
     @_locked
