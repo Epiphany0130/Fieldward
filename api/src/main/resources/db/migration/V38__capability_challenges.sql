@@ -1,0 +1,22 @@
+CREATE TABLE capability_challenges (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    account_id BIGINT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    original_evidence_id BIGINT REFERENCES capability_evidence(id),
+    capability_id TEXT REFERENCES career_capabilities(id),
+    original_requirement_capability_id TEXT REFERENCES career_capabilities(id),
+    diagnosis_session_id UUID REFERENCES diagnosis_reports(session_id) ON DELETE CASCADE,
+    assessment_id BIGINT,
+    report_excerpt TEXT,
+    FOREIGN KEY(account_id, assessment_id) REFERENCES career_assessments(account_id, id) ON DELETE CASCADE,
+    job_version_id BIGINT REFERENCES job_versions(id),
+    requirement_title TEXT,
+    requirement_text TEXT,
+    explanation TEXT NOT NULL,
+    CHECK ((original_evidence_id IS NOT NULL AND job_version_id IS NULL AND assessment_id IS NULL AND diagnosis_session_id IS NULL AND capability_id IS NOT NULL) OR (original_evidence_id IS NULL AND job_version_id IS NOT NULL AND assessment_id IS NULL AND diagnosis_session_id IS NULL AND requirement_title IS NOT NULL AND requirement_text IS NOT NULL) OR (original_evidence_id IS NULL AND job_version_id IS NULL AND assessment_id IS NOT NULL AND diagnosis_session_id IS NULL AND report_excerpt IS NOT NULL) OR (original_evidence_id IS NULL AND job_version_id IS NULL AND assessment_id IS NULL AND diagnosis_session_id IS NOT NULL AND report_excerpt IS NOT NULL)),
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','RESOLVED','CAPABILITY_VERIFIED')),
+    verification_id BIGINT UNIQUE REFERENCES learning_verifications(id),
+    verification_evidence_id BIGINT REFERENCES capability_evidence(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE(account_id,request_id)
+);

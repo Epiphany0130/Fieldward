@@ -45,6 +45,26 @@ class LearningServiceTest extends PostgresIntegrationTest {
 
 
     @Test @Transactional
+    void challengeQuestionUsesExplanationAndOnlyResolvesItsOwnChallenge() throws Exception {
+        long owner = account("challenge-verify"); conversation(owner); service.openTopic(owner, "sql");
+        db.update("UPDATE credit_accounts SET balance=1000 WHERE account_id=?", owner);
+        long evidence = db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','DIAGNOSIS','old','NEEDS_PRACTICE') RETURNING id",Long.class,owner);
+        long first = db.queryForObject("INSERT INTO capability_challenges(account_id,request_id,original_evidence_id,capability_id,explanation) VALUES (?,'first',?,'sql','索引判断有误') RETURNING id",Long.class,owner,evidence);
+        long second = db.queryForObject("INSERT INTO capability_challenges(account_id,request_id,original_evidence_id,capability_id,explanation) VALUES (?,'second',?,'sql','连接判断有误') RETURNING id",Long.class,owner,evidence);
+        org.mockito.Mockito.when(model.available()).thenReturn(true);
+        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+            .thenAnswer(invocation -> { assertThat(invocation.getArgument(1).toString()).contains("索引判断有误"); return json.readTree("{\"question\":\"如何选择索引？\"}"); })
+            .thenReturn(json.readTree("{\"outcome\":\"PASSED\",\"feedback\":\"通过\"}"));
+        var question = service.startVerification(owner,"sql","dedicated",first);
+        assertThat(service.startVerification(owner,"sql","dedicated",first).id()).isEqualTo(question.id());
+        assertThat(service.startVerification(owner,"sql","another-entry",first).id()).isEqualTo(question.id());
+        assertThatThrownBy(() -> service.startVerification(owner,"sql","dedicated",second)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        service.submitVerification(owner,question.id(),"回答");
+        assertThat(db.queryForObject("SELECT status FROM capability_challenges WHERE id=?",String.class,first)).isEqualTo("RESOLVED");
+        assertThat(db.queryForObject("SELECT status FROM capability_challenges WHERE id=?",String.class,second)).isEqualTo("PENDING");
+    }
+
+    @Test @Transactional
     void passingVerificationEnqueuesExactlyOnce() throws Exception {
         long owner = account("verify-passed-outbox"); conversation(owner);
         db.update("UPDATE credit_accounts SET balance=1000 WHERE account_id=?", owner);

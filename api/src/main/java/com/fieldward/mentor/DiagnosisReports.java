@@ -55,6 +55,8 @@ public class DiagnosisReports {
     @Transactional(readOnly=true)
     public boolean hasCompleted(long account) { return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE account_id=?)", Boolean.class, account)); }
     @Transactional(readOnly=true)
+    public List<Report> list(long account) { return db.query("SELECT report::text FROM diagnosis_reports WHERE account_id=? ORDER BY created_at DESC,session_id",(r,n)->json.readValue(r.getString(1),Report.class),account); }
+    @Transactional(readOnly=true)
     public Report get(long account, UUID session) {
         return db.query("SELECT report::text FROM diagnosis_reports WHERE account_id=? AND session_id=?", (r,n)->json.readValue(r.getString(1), Report.class), account, session).stream().findFirst().orElseThrow(this::missing);
     }

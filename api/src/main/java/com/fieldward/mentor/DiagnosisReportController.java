@@ -14,6 +14,7 @@ class DiagnosisReportController {
     private final DiagnosisReports reports;
     DiagnosisReportController(DiagnosisReports reports) { this.reports = reports; }
 
+    @GetMapping java.util.List<DiagnosisReports.Report> list(@AuthenticationPrincipal AccountPrincipal account) { return reports.list(account.accountId()); }
     @GetMapping("/{session}")
     DiagnosisReports.Report get(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID session) {
         return reports.get(account.accountId(), session);

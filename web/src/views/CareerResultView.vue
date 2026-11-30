@@ -4,7 +4,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError, api, errorMessage } from '../api'
 import type { CareerAssessment, CareerSkill, SkillSession } from '../career'
 import SkillRoadmap from '../components/SkillRoadmap.vue'
-import { forgetSession } from '../session'
+import { account, forgetSession } from '../session'
 
 const labels: Record<CareerSkill['level'], string> = {
   PROJECT: '简历有实践证据',
@@ -23,6 +23,25 @@ const interview = computed(() => !report.value?.route && report.value?.stage ===
 const loading = ref(false)
 const message = ref('')
 let request = 0
+
+const challengeExcerpt = ref('')
+const challengeReason = ref('')
+const challengeMessage = ref('')
+const challengeBusy = ref(false)
+let challengeRequest = ''
+async function submitReportChallenge() {
+  if (!account.value || !assessment.value || challengeBusy.value) return
+  const owner=account.value.id, assessmentId=assessment.value.id, generation=request
+  challengeRequest ||= crypto.randomUUID(); challengeBusy.value=true; challengeMessage.value=''
+  try {
+    await api('/mentor/challenges/reports','POST',{accountId:owner,requestId:challengeRequest,assessmentId:Number(assessmentId),excerpt:challengeExcerpt.value,explanation:challengeReason.value})
+    if (account.value?.id !== owner || generation !== request) return
+    challengeMessage.value='已记录质疑。请到“我的质疑与核验”选择具体能力并进一步核验；原报告保留。'
+    challengeRequest=''
+  } catch(e) { if(account.value?.id === owner && generation === request) challengeMessage.value=errorMessage(e) }
+  finally { if(generation === request) challengeBusy.value=false }
+}
+watch(() => account.value?.id, () => { request++; assessment.value=undefined; session.value=undefined; challengeExcerpt.value=''; challengeReason.value=''; challengeMessage.value=''; challengeRequest=''; challengeBusy.value=false; if(account.value) void load() }, { flush: 'sync' })
 
 async function load() {
   const id = route.params.id
@@ -107,6 +126,16 @@ onBeforeUnmount(() => { request++ })
         </div>
       </section>
 
+      <details class="surface result-panel">
+        <summary>质疑报告中的判断</summary>
+        <p>复制报告中需要核对的一段原文，并说明你的疑问。原报告不会直接改写。</p>
+        <form @submit.prevent="submitReportChallenge">
+          <label>报告原文<textarea v-model="challengeExcerpt" required maxlength="1000" /></label>
+          <label>你的说明<textarea v-model="challengeReason" required maxlength="4000" /></label>
+          <button class="button" type="submit" :disabled="challengeBusy">提交质疑</button>
+        </form>
+        <p v-if="challengeMessage" role="status">{{ challengeMessage }} <RouterLink :to="{ name: 'jobs' }">我的质疑与核验</RouterLink></p>
+      </details>
       <SkillRoadmap v-if="report.route" :key="assessment.id" :assessment-id="assessment.id"
                     :route="report.route" :suggestions="report.topicSuggestions" :session="session" />
 

@@ -19,6 +19,8 @@ class MentorTurns {
     private static final int PAGE_SIZE = 30;
     private static final int CONTEXT_BUDGET = 56_000;
     private final MentorTurnMapper mapper;
+    private final CapabilityChallenges challenges;
+    private static final java.util.regex.Pattern CHALLENGE = java.util.regex.Pattern.compile("^质疑记录\\s+(\\d{1,19})[：:]\\s*(.+)$", java.util.regex.Pattern.DOTALL);
     private final CreditService credits;
     private final ExpiredCreditCleanup expiredCredits;
     private final MentorMemory memory;
@@ -30,7 +32,8 @@ class MentorTurns {
     private final InterviewReports interviews;
     private final com.fieldward.jobs.ApplicationService applications;
 
-    MentorTurns(MentorTurnMapper mapper, MentorMemory memory, MentorProvenance provenance, CareerPlans careers, SkillSessions skills, CreditService credits, ExpiredCreditCleanup expiredCredits, LearningMapper learning, InterviewReports interviews, com.fieldward.jobs.ApplicationService applications, MentorGenerationBarrier barrier) {
+    MentorTurns(MentorTurnMapper mapper, MentorMemory memory, MentorProvenance provenance, CareerPlans careers, SkillSessions skills, CreditService credits, ExpiredCreditCleanup expiredCredits, LearningMapper learning, InterviewReports interviews, com.fieldward.jobs.ApplicationService applications, MentorGenerationBarrier barrier, CapabilityChallenges challenges) {
+        this.challenges = challenges;
         this.barrier = barrier;
         this.applications = applications;
         this.learning = learning;
@@ -79,7 +82,7 @@ class MentorTurns {
             }
             if (previous.status() == MentorTurnMapper.Status.COMPLETED) return previous;
         }
-        boolean applicationMessage = applications.isApplicationMessage(message);
+        boolean applicationMessage = applications.isApplicationMessage(message) || CHALLENGE.matcher(message).matches();
         if (!available && !applicationMessage) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "当前环境尚未配置 Mentor 模型");
         if (mapper.active(conversation, side) != null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Mentor 正在回复，请稍后再试");
@@ -113,7 +116,17 @@ class MentorTurns {
         barrier.lockWriter(turn.conversationId());
         Long account = mapper.accountForConversation(turn.conversationId());
         if (account == null) return null;
-        String reply = applications.updateFromMessage(account, turn.studentMessage(), "mentor-turn:" + turn.id());
+        var challenge = CHALLENGE.matcher(turn.studentMessage());
+        String reply;
+        if (challenge.matches()) {
+            try {
+                long evidence=Long.parseLong(challenge.group(1));
+                challenges.create(account,"mentor-turn:" + turn.id(),evidence,challenge.group(2).strip());
+                reply="已记录你的质疑。请前往学习路线，在对应记录下选择核实；核验前原判断保持不变。";
+            } catch (NumberFormatException | ResponseStatusException invalid) {
+                reply="找不到可质疑的记录，请在学习路线查看记录编号后，以“质疑记录 编号：原因”重新发送。";
+            }
+        } else reply = applications.updateFromMessage(account, turn.studentMessage(), "mentor-turn:" + turn.id());
         if (reply == null) return null;
         var completed = mapper.complete(turn.id(), turn.attempt(), reply, memory.writeSources(List.of()));
         if (completed == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "对话已过期");
@@ -173,6 +186,7 @@ class MentorTurns {
         if (guidance.isBlank()) {
             guidance = careers.guidance(turn.conversationId(), references) + "\n" + skills.overview(turn.conversationId(), references);
         }
+        guidance += "\n如果学生质疑诊断或技能判断，认真询问具体是哪一项和原因，告知可在学习路线对应能力的「质疑已有判断」提交，也可在聊天中明确输入“质疑记录 编号：原因”；通过独立核验更新证据。不要声称你已修改状态或确认结果。";
         var topic = learning.context(turn.conversationId(), turn.sideChatId());
         if (topic != null) {
             guidance += "\n当前旁聊是学生主动选择的学习主题：" + topic.title()

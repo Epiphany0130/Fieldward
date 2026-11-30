@@ -26,7 +26,7 @@ class LearningController {
     LearningService.Question startVerification(@AuthenticationPrincipal AccountPrincipal student, @PathVariable String capabilityId,
                                                @Valid @RequestBody VerificationInput input) {
         checkAccount(student, input.accountId());
-        return learning.startVerification(student.accountId(), capabilityId, input.requestId());
+        return learning.startVerification(student.accountId(), capabilityId, input.requestId(), input.challengeId());
     }
 
     @PostMapping("/verifications/{id}/answer")
@@ -40,7 +40,7 @@ class LearningController {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前登录账号已变更，请重新登录后继续");
     }
     record VerificationInput(@NotBlank @Pattern(regexp = "[0-9]{1,19}") String accountId,
-                             @NotBlank @jakarta.validation.constraints.Size(max = 128) String requestId) {}
+                             @NotBlank @jakarta.validation.constraints.Size(max = 128) String requestId, Long challengeId) {}
     record AnswerInput(@NotBlank @Pattern(regexp = "[0-9]{1,19}") String accountId,
                        @NotBlank @jakarta.validation.constraints.Size(max = 10000) String answer) {}
     record Input(@NotBlank @Pattern(regexp = "[0-9]{1,19}") String accountId) {}

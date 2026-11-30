@@ -17,8 +17,10 @@ class PersonalJobAnalysisController {
     @GetMapping("/evidence/{id}") PersonalJobAnalysisService.Evidence evidence(@AuthenticationPrincipal AccountPrincipal principal, @PathVariable long id) {
         return service.evidence(principal.accountId(),id);
     }
-    @PostMapping("/{version}") PersonalJobAnalysis.Result analyze(@AuthenticationPrincipal AccountPrincipal principal, @PathVariable long version) {
+    @PostMapping("/{version}") PersonalJobAnalysis.Result analyze(@AuthenticationPrincipal AccountPrincipal principal, @PathVariable long version, @jakarta.validation.Valid @RequestBody Input input) {
+        if (!Long.toString(principal.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "当前登录账号已变更");
         return service.analyze(principal.accountId(),version);
     }
+    record Input(@jakarta.validation.constraints.NotBlank String accountId) {}
     record Options(long pointsPerAnalysis,int dailyLimit) {}
 }

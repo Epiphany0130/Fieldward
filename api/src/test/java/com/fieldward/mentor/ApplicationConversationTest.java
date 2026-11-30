@@ -27,6 +27,15 @@ class ApplicationConversationTest extends PostgresIntegrationTest {
     @Autowired CareerWrites careerWrites;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
     @Autowired org.apache.ibatis.session.SqlSession session;
+    @Test @Transactional void explicitChallengeInChatRecordsOnlyOwnedJudgment() {
+        long a=account("challenge-chat-"+UUID.randomUUID()); long conversation=conversation(a);
+        long evidence=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','DIAGNOSIS','chat','NEEDS_PRACTICE') RETURNING id",Long.class,a);
+        var turn=turnMapper.start(conversation,null,UUID.randomUUID().toString(),"质疑记录 "+evidence+"：我做过索引优化",75);
+        var completed=turns.completeApplicationMessage(turn);
+        assertThat(completed.mentorReply()).contains("已记录", "核验");
+        assertThat(db.queryForObject("SELECT count(*) FROM capability_challenges WHERE account_id=? AND original_evidence_id=?",Integer.class,a,evidence)).isEqualTo(1);
+        assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=?",Integer.class,a)).isEqualTo(1);
+    }
     @Test void applicationCompletionCanFinishWhileDiagnosisWaitsForConversation() throws Exception {
         long a = account("application-diagnosis-" + UUID.randomUUID());
         long conversation = conversation(a);

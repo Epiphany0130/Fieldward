@@ -44,7 +44,7 @@ async function logout() {
     </header>
     <p v-if="signOutError" class="notice notice-error app-notice" role="alert">{{ signOutError }}</p>
     <RouterView v-slot="{ Component, route }">
-      <component :is="Component" v-if="Component" :key="route.name" />
+      <component :is="Component" v-if="Component" :key="String(route.name) + ':' + (account?.id ?? 'signed-out')" />
       <main v-else id="main" tabindex="-1" class="page"><p role="status">正在加载…</p></main>
     </RouterView>
   </div>
