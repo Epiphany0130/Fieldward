@@ -17,6 +17,7 @@ class CapabilityServiceTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired Flyway flyway;
     @Autowired SqlSession session;
+    @Autowired org.springframework.transaction.support.TransactionTemplate transaction;
 
     @Test
     @Transactional
@@ -65,6 +66,38 @@ class CapabilityServiceTest extends PostgresIntegrationTest {
                 .satisfies(item -> assertThat(item.currentOutcome()).isEqualTo("PENDING"));
         assertThat(route).filteredOn(item -> item.capabilityId().equals(passed)).singleElement()
                 .satisfies(item -> assertThat(item.currentOutcome()).isEqualTo("PASSED"));
+    }
+
+    @Test
+    @Transactional
+    void trustedPassingEvidenceIsEnqueuedOnceForResumeUpdates() {
+        long owner = account("resume-verified-queue");
+        for (String source : new String[]{"LEARNING", "DIAGNOSIS", "INTERVIEW"}) {
+            var input = new CapabilityService.EvidenceInput(source, "verified-" + source, "PASSED");
+            var evidence = service.recordEvidence(owner, "sql", input);
+            service.recordEvidence(owner, "sql", input);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_evidence_outbox WHERE account_id=? AND evidence_id=?", Integer.class, owner, evidence.id())).isEqualTo(1);
+        }
+        var fail = service.recordEvidence(owner, "sql", new CapabilityService.EvidenceInput("INTERVIEW", "fail", "NEEDS_PRACTICE"));
+        var pending = service.recordEvidence(owner, "sql", new CapabilityService.EvidenceInput("SELF_REPORT", "self", "PENDING"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_evidence_outbox WHERE evidence_id IN (?,?)", Integer.class, fail.id(), pending.id())).isZero();
+    }
+
+    @Test
+    void retryDoesNotWaitOnExistingOutboxRowHeldByWorker() throws Exception {
+        long owner = account("resume-enqueue-lock");
+        var input = new CapabilityService.EvidenceInput("LEARNING", "locked", "PASSED");
+        var evidence = service.recordEvidence(owner, "sql", input);
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            transaction.executeWithoutResult(status -> {
+                jdbc.queryForList("SELECT evidence_id FROM resume_evidence_outbox WHERE account_id=? AND evidence_id=? FOR UPDATE", owner, evidence.id());
+                try {
+                    var result = pool.submit(() -> service.recordEvidence(owner, "sql", input));
+                    assertThat(result.get(3, java.util.concurrent.TimeUnit.SECONDS).id()).isEqualTo(evidence.id());
+                } catch (Exception e) { throw new RuntimeException(e); }
+            });
+        } finally { pool.shutdownNow(); jdbc.update("DELETE FROM accounts WHERE id=?", owner); }
     }
 
     @Test

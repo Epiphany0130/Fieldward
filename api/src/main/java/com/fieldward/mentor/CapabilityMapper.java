@@ -41,6 +41,14 @@ interface CapabilityMapper {
             """)
     void insert(long accountId, String capabilityId, CapabilityService.EvidenceInput input);
 
+    @Insert("""
+            INSERT INTO resume_evidence_outbox(account_id,evidence_id)
+            SELECT #{accountId},#{evidenceId}
+            WHERE NOT EXISTS (SELECT 1 FROM resume_evidence_outbox WHERE account_id=#{accountId} AND evidence_id=#{evidenceId})
+            ON CONFLICT DO NOTHING
+            """)
+    void enqueueResumeUpdate(long accountId, long evidenceId);
+
     @Select("SELECT " + EVIDENCE + """
              FROM capability_evidence e WHERE e.account_id = #{accountId} AND e.capability_id = #{capabilityId}
                  AND e.source_type = #{input.sourceType} AND e.source_id = #{input.sourceId}

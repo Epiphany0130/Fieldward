@@ -34,6 +34,8 @@ public class CapabilityService {
         if (!evidence.outcome().equals(input.outcome())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "该来源已有不同的能力记录");
         }
+        if ("PASSED".equals(input.outcome()) && Set.of("LEARNING", "DIAGNOSIS", "INTERVIEW").contains(input.sourceType()))
+            mapper.enqueueResumeUpdate(accountId, evidence.id());
         return evidence;
     }
 

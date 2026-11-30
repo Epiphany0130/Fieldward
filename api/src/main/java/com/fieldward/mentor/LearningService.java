@@ -179,7 +179,6 @@ class LearningService {
                 var evidence = capabilities.recordEvidence(account, row.capabilityId(), new CapabilityService.EvidenceInput("LEARNING", Long.toString(id), outcome));
                 db.update("UPDATE learning_verifications SET answer=?,outcome=?,feedback=?,evidence_id=? WHERE id=? AND account_id=?", answer, outcome, feedback, evidence.id(), id, account);
                 db.update("UPDATE capability_challenges SET status=CASE WHEN (assessment_id IS NOT NULL OR job_version_id IS NOT NULL OR diagnosis_session_id IS NOT NULL) THEN 'CAPABILITY_VERIFIED' ELSE 'RESOLVED' END,verification_evidence_id=? WHERE account_id=? AND verification_id=? AND status='PENDING'",evidence.id(),account,id);
-                if ("PASSED".equals(outcome)) db.update("INSERT INTO resume_evidence_outbox(account_id,evidence_id) VALUES (?,?) ON CONFLICT DO NOTHING", account, evidence.id());
                 return new Result(evidence.id(), outcome, feedback);
             });
         } finally { release(account, claim); }
