@@ -14,14 +14,16 @@ final class PersonalJobAnalysis {
             this(requirement,status,evidenceIds,resumeQuote,null,null,null);
         }
     }
-    record Result(Integer percent, List<Finding> findings) {}
+    record Result(Integer percent, List<Finding> findings, String scoringText, String reason) {
+        Result(Integer percent, List<Finding> findings) { this(percent,findings,null,null); }
+    }
     static Result forStorage(Result result) { return forStorage(result, ""); }
     static Result forStorage(Result result, String resume) {
         return new Result(result.percent(), result.findings().stream().map(f -> {
             int start=f.resumeQuote().isEmpty() ? -1 : resume.indexOf(f.resumeQuote());
             return new Finding(f.requirement(),f.status(),f.evidenceIds(),"",start<0 ? null : start,
                     start<0 ? null : start+f.resumeQuote().length(), start<0 ? null : digest(f.resumeQuote()));
-        }).toList());
+        }).toList(),result.scoringText(),result.reason());
     }
     static Result hydrate(Result stored, String resume) {
         return new Result(stored.percent(), stored.findings().stream().map(f -> {
@@ -32,11 +34,47 @@ final class PersonalJobAnalysis {
                 if (digest(candidate).equals(f.quoteDigest())) quote=candidate;
             }
             return new Finding(f.requirement(),f.status(),f.evidenceIds(),quote);
-        }).toList());
+        }).toList(),stored.scoringText(),stored.reason());
     }
     private static String digest(String value) {
         try { return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8))); }
         catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+    static String scoringText(JsonNode node, String job) { return scoringText(node,job,java.util.Map.of()); }
+    static String scoringText(JsonNode node, String job, java.util.Map<String,String> catalog) {
+        var clauses=node.path("clauses");
+        if (!clauses.isArray() || clauses.isEmpty() || clauses.size()>100) return null;
+        var originals=java.util.Arrays.stream(job.split("[\\n；;。，,、]+"))
+                .map(String::strip).filter(c -> !c.isEmpty()).toList();
+        if (originals.size()!=clauses.size()) return null;
+        var selected=new ArrayList<String>();
+        for (int i=0;i<originals.size();i++) {
+            var item=clauses.get(i); String text=item.path("text").asString(""); String kind=item.path("kind").asString("");
+            if (!text.equals(originals.get(i))) return null;
+            boolean selectedKind=Set.of("TECHNICAL","PROJECT").contains(kind);
+            if (!selectedKind && !Set.of("CONDITION","OTHER").contains(kind)) return null;
+            boolean excluded=JobRequirementExtractor.excluded(text);
+            if (selectedKind && excluded) return null;
+            if (kind.equals("CONDITION") && !excluded) return null;
+            if (!selectedKind && text.matches("(?i).*(?:且|并|同时|以及|但|不过|and|but)\\s*(?:熟悉|掌握|精通|了解|具备|具有|要求|需要|有|使用|开发|know|experience|skills?).*")) return null;
+            if (kind.equals("OTHER") && text.matches("(?i).*(?:熟悉|掌握|精通|具备|具有|技能|能力要求|项目经验|experience with|proficien|skills required).*")) return null;
+            if (kind.equals("OTHER") && catalog.keySet().stream().anyMatch(id -> related(text,id,catalog))) return null;
+            if (kind.equals("CONDITION") && catalog.keySet().stream().anyMatch(id -> related(text,id,catalog))) return null;
+            if (selectedKind) selected.add(text);
+        }
+        return String.join("；",selected);
+    }
+    static Result revalidate(Result stored, String job, String resume, java.util.Map<Long,String> evidence,
+            java.util.Map<String,String> catalog, java.util.Map<Long,String> needsPractice, tools.jackson.databind.json.JsonMapper json) {
+        try {
+            var findings=stored.findings().stream().map(f -> new Finding(f.requirement(),f.status(),
+                    f.status().equals("SUPPORTED") ? f.evidenceIds() : List.of(),f.resumeQuote())).toList();
+            var input=json.readTree(json.writeValueAsString(new Result(stored.percent() == null ? 0 : stored.percent(),findings)));
+            String scoring=stored.scoringText()==null ? job : stored.scoringText();
+            if (stored.percent()==null && stored.findings().isEmpty()) return stored;
+            var result=validate(input,scoring,resume,evidence,catalog,needsPractice);
+            return new Result(stored.percent()==null ? null : result.percent(),result.findings(),stored.scoringText(),stored.reason());
+        } catch (RuntimeException invalid) { return new Result(null,List.of()); }
     }
     static Result validate(JsonNode node, String job, String resume, java.util.Map<Long,String> evidence, java.util.Map<String,String> catalog) {
         return validate(node, job, resume, evidence, catalog, java.util.Map.of());
@@ -49,6 +87,7 @@ final class PersonalJobAnalysis {
             String quote=item.path("requirement").asString(""); String status=item.path("status").asString("");
             String resumeQuote=item.path("resumeQuote").asString(""); var idsNode=item.path("evidenceIds");
             if (quote.isBlank() || quote.length()>1000 || !job.contains(quote) || JobRequirementExtractor.excluded(quote) || !seen.add(quote)
+                    || negatedContext(job, quote)
                     || !Set.of("SUPPORTED","SELF_REPORTED","PENDING","MISSING").contains(status) || !idsNode.isArray() || idsNode.size()>50
                     || resumeQuote.length()>1000 || (!resumeQuote.isBlank() && !resume.contains(resumeQuote))) throw new IllegalArgumentException("ungrounded analysis");
             var ids=new ArrayList<Long>();
@@ -89,6 +128,10 @@ final class PersonalJobAnalysis {
         Integer percent = clauses.isEmpty() || (supported == 0 && !allAssessed) ? null : (int)Math.round(100.0 * supported / clauses.size());
         return new Result(percent,List.copyOf(result));
     }
+    private static boolean negatedContext(String job, String quote) {
+        return java.util.Arrays.stream(job.split("[\\n；;。，,、]+"))
+                .anyMatch(clause -> clause.contains(quote) && clause.matches("(?i).*(?:无需|不需要|不要求|不必|非必需|非必须|可选|optional|not required|no need).*"));
+    }
     // Unresolved conjunctions may contain multiple requirements; never infer full coverage from one citation.
     private static boolean unresolvedParallel(String clause) {
         return clause.matches(".*(?:和|与|或|以及).*");
@@ -98,9 +141,10 @@ final class PersonalJobAnalysis {
         if (title == null) return false;
         String tail=capability.substring(capability.lastIndexOf(':')+1);
         String tokens=title+"、"+tail;
+        boolean compound = title.matches(".*[、，,\\s].*|.*(?:与|或).*");
         for (String raw:tokens.split("[、，,\\s]+|与|或")) {
             String token=raw.strip();
-            if (token.length()<2) continue;
+            if (token.length()<2 || (compound && !token.matches("[A-Za-z0-9]+"))) continue;
             String pattern=java.util.regex.Pattern.quote(token);
             if (token.matches("[A-Za-z0-9]+")) pattern="(?<![A-Za-z0-9])"+pattern+"(?![A-Za-z0-9])";
             if (java.util.regex.Pattern.compile(pattern,java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE).matcher(quote).find()) return true;

@@ -42,7 +42,7 @@ class JobRequirementExtractor {
         }).filter(requirement -> !excluded(requirement.sourceText()) && !excluded(requirement.title())).toList();
     }
     static boolean excluded(String value) {
-        return java.util.regex.Pattern.compile("地点|城市|工作地|毕业|届别|到岗|入职时间|实习时长|实习期|每周.*天|每星期.*天|周.*天|出勤|location|graduat|start date|internship duration", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(value).find();
+        return java.util.regex.Pattern.compile("地点|城市|工作地|远程办公|20\\d{2}\\s*届|非必需|非必须|可选|optional|(?:在|去|赴).{1,12}(?:办公|工作|实习)|薪资|薪酬|工资|待遇|报酬|元\\s*[/每]\\s*(?:天|日|月|小时)|毕业|届别|到岗|入职时间|实习时长|实习期|每周.*天|每星期.*天|周.*天|出勤|无需|不需要|不要求|不必|非必需|非必须|可选|optional|not required|no need|location|salary|compensation|graduat|start date|internship duration", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(value).find();
     }
 
 }

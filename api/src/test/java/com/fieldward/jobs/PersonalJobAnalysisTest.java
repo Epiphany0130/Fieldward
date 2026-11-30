@@ -26,6 +26,68 @@ class PersonalJobAnalysisTest {
             assertThatThrownBy(() -> PersonalJobAnalysis.validate(response, "熟悉 SQL；工作地点上海", "", java.util.Map.of(12L,"sql"), java.util.Map.of("sql","SQL"))).isInstanceOf(IllegalArgumentException.class);
         }
     }
+    @Test void locationAndCompensationAreNotScoringRequirements() {
+        var response=json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":[12],\"resumeQuote\":\"\"}]}");
+        var result=PersonalJobAnalysis.validate(response,"熟悉 SQL；需在上海办公；薪资 200 元/天","",java.util.Map.of(12L,"sql"),java.util.Map.of("sql","SQL"));
+        assertThat(result.percent()).isEqualTo(100);
+        assertThat(result.findings()).extracting(PersonalJobAnalysis.Finding::requirement).containsExactly("熟悉 SQL");
+    }
+    @Test void negatedRequirementCannotBecomeSupported() {
+        var response=json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"无需掌握SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":[12],\"resumeQuote\":\"\"}]}");
+        assertThatThrownBy(() -> PersonalJobAnalysis.validate(response,"无需掌握SQL","",java.util.Map.of(12L,"sql"),java.util.Map.of("sql","SQL"))).isInstanceOf(IllegalArgumentException.class);
+    }
+    @Test void partialCitationCannotHideNegatedContext() {
+        var response=json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"掌握SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":[12],\"resumeQuote\":\"\"}]}");
+        assertThatThrownBy(() -> PersonalJobAnalysis.validate(response,"无需掌握SQL","",java.util.Map.of(12L,"sql"),java.util.Map.of("sql","SQL"))).isInstanceOf(IllegalArgumentException.class);
+    }
+    @Test void broadWordInCompoundCapabilityDoesNotProveRelatedness() {
+        var response=json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"软件测试\",\"status\":\"SUPPORTED\",\"evidenceIds\":[12],\"resumeQuote\":\"\"}]}");
+        var result=PersonalJobAnalysis.validate(response,"软件测试","",java.util.Map.of(12L,"git-delivery"),java.util.Map.of("git-delivery","Git、测试、交付"));
+        assertThat(result.percent()).isNull();
+        assertThat(result.findings().getFirst().status()).isEqualTo("PENDING");
+    }
+    @Test void oldCachedFindingsAreRevalidatedBeforeReuse() {
+        var old=new PersonalJobAnalysis.Result(100,List.of(new PersonalJobAnalysis.Finding("无需掌握SQL","SUPPORTED",List.of(12L),"")));
+        var result=PersonalJobAnalysis.revalidate(old,"无需掌握SQL","",java.util.Map.of(12L,"sql"),java.util.Map.of("sql","SQL"),java.util.Map.of(),json);
+        assertThat(result.percent()).isNull();
+        assertThat(result.findings()).isEmpty();
+    }
+    @Test void otherNonRequirementsDoNotAffectScore() {
+        var response=json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":[12],\"resumeQuote\":\"\"}]}");
+        var result=PersonalJobAnalysis.validate(response,"熟悉 SQL；2026届；远程办公；Java 非必需","",java.util.Map.of(12L,"sql"),java.util.Map.of("sql","SQL"));
+        assertThat(result.percent()).isEqualTo(100);
+    }
+    @Test void structuredClassificationMustCoverEveryClauseAndRejectUnknown() {
+        var complete=json.readTree("{\"clauses\":[{\"text\":\"熟悉 SQL\",\"kind\":\"TECHNICAL\"},{\"text\":\"远程办公\",\"kind\":\"CONDITION\"}]}");
+        assertThat(PersonalJobAnalysis.scoringText(complete,"熟悉 SQL；远程办公")).isEqualTo("熟悉 SQL");
+        var omitted=json.readTree("{\"clauses\":[{\"text\":\"熟悉 SQL\",\"kind\":\"TECHNICAL\"}]}");
+        assertThat(PersonalJobAnalysis.scoringText(omitted,"熟悉 SQL；远程办公")).isNull();
+        var unknown=json.readTree("{\"clauses\":[{\"text\":\"熟悉 SQL\",\"kind\":\"UNKNOWN\"}]}");
+        assertThat(PersonalJobAnalysis.scoringText(unknown,"熟悉 SQL")).isNull();
+    }
+    @Test void ordinaryDescriptionsCanBeOtherButMixedConditionCannotHideSkills() {
+        var description=json.readTree("{\"clauses\":[{\"text\":\"职位职责\",\"kind\":\"OTHER\"},{\"text\":\"熟悉 Python\",\"kind\":\"TECHNICAL\"},{\"text\":\"团队介绍\",\"kind\":\"OTHER\"}]}");
+        assertThat(PersonalJobAnalysis.scoringText(description,"职位职责；熟悉 Python；团队介绍")).isEqualTo("熟悉 Python");
+        var mixed=json.readTree("{\"clauses\":[{\"text\":\"熟悉Python\",\"kind\":\"TECHNICAL\"},{\"text\":\"工作地点上海且熟悉SQL\",\"kind\":\"CONDITION\"}]}");
+        assertThat(PersonalJobAnalysis.scoringText(mixed,"熟悉Python；工作地点上海且熟悉SQL")).isNull();
+    }
+    @Test void negationDoesNotHideSeparatePositiveRequirement() {
+        var response=json.readTree("{\"clauses\":[{\"text\":\"熟悉SQL\",\"kind\":\"TECHNICAL\"},{\"text\":\"无需经验但要求 Python\",\"kind\":\"CONDITION\"}]}");
+        assertThat(PersonalJobAnalysis.scoringText(response,"熟悉SQL；无需经验但要求 Python",java.util.Map.of("sql","SQL","python","Python"))).isNull();
+    }
+    @Test void classificationCannotHideRecognizedCapabilityAsOther() {
+        var response=json.readTree("{\"clauses\":[{\"text\":\"SQL\",\"kind\":\"OTHER\"}]}");
+        assertThat(PersonalJobAnalysis.scoringText(response,"SQL",java.util.Map.of("sql","SQL"))).isNull();
+    }
+    @Test void cachedResultUsesOnlyVerifiedScoringClauses() {
+        var old=new PersonalJobAnalysis.Result(100,List.of(new PersonalJobAnalysis.Finding("SQL","SUPPORTED",List.of(12L),"")),"SQL",null);
+        var result=PersonalJobAnalysis.revalidate(old,"职位职责；SQL；团队介绍","",java.util.Map.of(12L,"sql"),java.util.Map.of("sql","SQL"),java.util.Map.of(),json);
+        assertThat(result.percent()).isEqualTo(100);
+    }
+    @Test void unscoredCachedResultCannotBecomeScoreOnRead() {
+        var old=new PersonalJobAnalysis.Result(null,List.of(new PersonalJobAnalysis.Finding("SQL","SUPPORTED",List.of(12L),"")));
+        assertThat(PersonalJobAnalysis.revalidate(old,"SQL","",java.util.Map.of(12L,"sql"),java.util.Map.of("sql","SQL"),java.util.Map.of(),json).percent()).isNull();
+    }
     @Test void selfReportAloneCannotProduceScore() {
         var response=json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"项目经验\",\"status\":\"SELF_REPORTED\",\"evidenceIds\":[],\"resumeQuote\":\"开发项目\"}]}");
         assertThat(PersonalJobAnalysis.validate(response,"项目经验","开发项目",java.util.Map.of(), java.util.Map.of()).percent()).isNull();

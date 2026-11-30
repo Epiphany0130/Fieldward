@@ -20,12 +20,13 @@ class JobMatchService {
         for (var requirement : requirements) {
             if (requirement.capabilityId() == null) { pending.add(requirement); continue; }
             var item = latest.get(requirement.capabilityId());
-            if (item == null || "NEEDS_PRACTICE".equals(item.outcome())) missing.add(requirement);
-            else if ("PASSED".equals(item.outcome()) && java.util.Set.of("DIAGNOSIS", "LEARNING", "INTERVIEW").contains(item.sourceType()))
+            if (item == null || !java.util.Set.of("DIAGNOSIS", "LEARNING", "INTERVIEW").contains(item.sourceType())) pending.add(requirement);
+            else if ("NEEDS_PRACTICE".equals(item.outcome())) missing.add(requirement);
+            else if ("PASSED".equals(item.outcome()))
                 matched.add(new Matched(requirement, item.id(), item.sourceType(), item.sourceId()));
             else pending.add(requirement);
         }
-        return new Match(requirements.stream().noneMatch(r -> r.capabilityId() != null) ? null : (int) Math.round(100.0 * matched.size() / requirements.size()),
+        return new Match(matched.isEmpty() && !pending.isEmpty() ? null : (int) Math.round(100.0 * matched.size() / requirements.size()),
                 List.copyOf(matched), List.copyOf(pending), List.copyOf(missing));
     }
     record Requirement(String capabilityId, String title, String sourceText) {}

@@ -30,8 +30,20 @@ class JobMatchServiceTest {
         var evidence = List.of(new JobMatchService.Evidence(1, "sql", "LEARNING", "1", "PASSED"),
                 new JobMatchService.Evidence(2, "sql", "INTERVIEW", "2", "NEEDS_PRACTICE"));
         var result = service.calculate(true, requirements, evidence);
-        assertThat(result.percent()).isZero();
-        assertThat(result.missing()).hasSize(2);
+        assertThat(result.percent()).isNull();
+        assertThat(result.missing()).extracting(JobMatchService.Requirement::capabilityId).containsExactly("sql");
+        assertThat(result.pending()).extracting(JobMatchService.Requirement::capabilityId).containsExactly("java");
+    }
+    @Test void absentOrUntrustedEvidenceIsUnknownAndCannotInventAZeroScore() {
+        var unknown = service.calculate(true, requirements, List.of());
+        assertThat(unknown.percent()).isNull();
+        assertThat(unknown.pending()).containsExactlyElementsOf(requirements);
+        assertThat(unknown.missing()).isEmpty();
+        var untrusted = service.calculate(true, requirements, List.of(
+                new JobMatchService.Evidence(1, "sql", "SELF_REPORT", "resume", "NEEDS_PRACTICE")));
+        assertThat(untrusted.percent()).isNull();
+        assertThat(untrusted.pending()).containsExactlyElementsOf(requirements);
+        assertThat(untrusted.missing()).isEmpty();
     }
     @Test void extractionRejectsUngroundedAndUnknownCapabilities() {
         var extractor = new JobRequirementExtractor(null, null);

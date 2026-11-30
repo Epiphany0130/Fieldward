@@ -33,8 +33,9 @@ class PersonalJobAnalysisWorkerTest {
         try { worker.process(); org.mockito.Mockito.verifyNoInteractions(db,service); } finally { worker.destroy(); }
     }
     @Test void optionsFollowEnabledConfiguration() {
-        var service=org.mockito.Mockito.mock(PersonalJobAnalysisService.class);
+        PersonalJobAnalysisService service=null;
         assertThat(new PersonalJobAnalysisController(service,1,10,true).options().dailyLimit()).isEqualTo(10);
+        assertThat(new PersonalJobAnalysisController(service,1,10,true).options().globalDailyLimit()).isEqualTo(100);
         assertThat(new PersonalJobAnalysisController(service,1,10,false).options().dailyLimit()).isZero();
     }
 

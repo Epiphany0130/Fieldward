@@ -154,8 +154,8 @@ async function challengeRequirement(version: number, requirement: Requirement) {
 }
 interface Application { jobId: number; favorite: boolean; status: string | null }
 interface ResumeVersion { version: number; submittedAt: string }
-interface Analysis { percent: number | null; findings: { requirement: string; status: string; evidenceIds: number[]; resumeQuote: string }[] }
-interface Options { pointsPerAnalysis: number; dailyLimit: number }
+interface Analysis { percent: number | null; reason: string | null; findings: { requirement: string; status: string; evidenceIds: number[]; resumeQuote: string }[] }
+interface Options { pointsPerAnalysis: number; dailyLimit: number; globalDailyLimit: number }
 const analysisOptions = ref<Options | null>(null)
 const analyses = ref<Record<number, Analysis>>({})
 const analyzing = ref<number | null>(null)
@@ -246,7 +246,7 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
   <main id="main" tabindex="-1" class="page-shell">
     <RouterLink to="/workspace">返回工作台</RouterLink>
     <h1>岗位</h1>
-    <p v-if="analysisOptions && analysisOptions.dailyLimit > 0">岗位综合分析自动使用最近提交的简历和当前能力证据；每个新岗位与材料快照最多预留 {{ analysisOptions.pointsPerAnalysis }} 积分；无可核验评分时释放预留，相同快照不重复扣费，每 24 小时最多 {{ analysisOptions.dailyLimit }} 次。</p>
+    <p v-if="analysisOptions && analysisOptions.dailyLimit > 0">岗位综合分析自动使用最近提交的简历和当前能力证据；每个新岗位与材料快照最多预留 {{ analysisOptions.pointsPerAnalysis }} 积分；无可核验评分时释放预留，相同快照不重复扣费，每 24 小时个人最多 {{ analysisOptions.dailyLimit }} 次，全站最多 {{ analysisOptions.globalDailyLimit }} 次（失败尝试也计入次数）；达到上限后将在额度恢复后继续。</p>
     <label>选择简历版本 <select v-model="selectedVersion"><option :value="undefined">请选择</option><option v-for="v in versions" :key="v.version" :value="v.version">版本 {{ v.version }}</option></select></label>
     <RouterLink v-if="selectedVersion" :to="{ name: 'resume-final', query: { version: selectedVersion } }">查看或导出所选简历</RouterLink>
     <p v-if="message" role="alert">{{ message }}</p>
@@ -288,7 +288,7 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
         <p v-if="failedAnalyses[job.id]" role="alert">{{ failedAnalyses[job.id] }}</p>
         <button v-if="failedAnalyses[job.id]" type="button" :disabled="analyzing !== null" @click="retryAnalysis({ job, match })">重试分析</button>
         <div v-if="analyses[job.id]">
-          <p v-if="analyses[job.id].percent !== null">AI 识别要求的证据覆盖率估算：{{ analyses[job.id].percent }}%。按 AI 提取的要求中有通过证据支持的比例计算；自述和待验证项不算通过。提取或映射可能遗漏或误判，请对照原文判断。</p><p v-else>要求覆盖或证据不足，无法计算覆盖率；请查看待验证项。</p>
+          <p v-if="analyses[job.id].percent !== null">AI 识别要求的证据覆盖率估算：{{ analyses[job.id].percent }}%。按 AI 提取的要求中有通过证据支持的比例计算；自述和待验证项不算通过。提取或映射可能遗漏或误判，请对照原文判断。</p><p v-else>{{ analyses[job.id].reason || '要求覆盖或证据不足，无法计算覆盖率；请查看待验证项。' }}</p>
           <p v-for="finding in analyses[job.id].findings" :key="finding.requirement">{{ finding.requirement }} · {{ ({ SUPPORTED: 'AI 关联通过证据，关联待核验', SELF_REPORTED: '简历自述，待验证', PENDING: '待验证', MISSING: '暂无依据' } as Record<string,string>)[finding.status] }}<span v-if="finding.evidenceIds.length"> · {{ finding.status === 'SUPPORTED' ? '通过证据' : '尚需练习的核验证据' }} <a v-for="id in finding.evidenceIds" :key="id" :href="`/api/jobs/personal-analysis/evidence/${id}`" target="_blank" rel="noopener noreferrer">{{ id }} </a></span><span v-if="finding.resumeQuote"> · 简历原文：{{ finding.resumeQuote }}</span></p>
         </div>
       </template>
