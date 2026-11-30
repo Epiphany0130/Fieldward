@@ -74,7 +74,7 @@ class CareerPlans {
         var assessment = claim.assessment();
         try {
             if (!claim.input().text().isBlank() && !model.available()) throw new IOException("Mentor model unavailable");
-            writes.finish(claim, fit.analyze(direction.direction(), claim.input(), direction.route()));
+            writes.finish(claim, fit.analyze(direction.direction(), claim.input(), direction.route(), new MentorModel.UsageContext(assessment.accountId(), "career_assessment", null, "career:" + assessment.id() + ":" + assessment.attempt())));
             legacy.tryImport(assessment.accountId(), assessment.id());
         } catch (InterruptedException exception) {
             writes.fail(assessment);

@@ -79,7 +79,7 @@ class PersonalJobAnalysisService {
                 返回 JSON {percent:0至100整数,findings:[{requirement:岗位原文逐字引用,status:SUPPORTED|SELF_REPORTED|PENDING|MISSING,evidenceIds:数字数组,resumeQuote:简历逐字引用或空字符串}]}。
                 将原文按独立技能和经历结构化拆分，每个 finding 只对应一项要求；“数据库和计算机网络”等并列项分别引用各自的原文片段，不合并判断。按换行、逗号、分号、句号及“和”、“与”等并列词拆分，不省略任何片段。考虑能力和项目经历，缺少证据标记 PENDING，简历陈述仅为 SELF_REPORTED；SUPPORTED 必须引用通过的非自评证据 ID。
                 地点、毕业届别、到岗时间、实习时长及每周出勤不得纳入评估。不要虚构要求、证据或经历。
-                """,Map.of("job",input.job(),"resume",input.resume(),"evidence",latest),2000,Duration.ofSeconds(45));
+                """,Map.of("job",input.job(),"resume",input.resume(),"evidence",latest),2000,Duration.ofSeconds(45), new MentorModel.UsageContext(account, "personal_job_analysis", null, "job-analysis:" + claim.token()));
             var needsPractice=latest.stream().filter(e -> "NEEDS_PRACTICE".equals(e.outcome()) && Set.of("DIAGNOSIS","LEARNING","INTERVIEW").contains(e.sourceType())).collect(Collectors.toMap(Evidence::id,Evidence::capabilityId));
             var result=PersonalJobAnalysis.validate(response,input.job(),input.resume(),valid,catalog,needsPractice);
             return tx.execute(status -> finish(claim,result));

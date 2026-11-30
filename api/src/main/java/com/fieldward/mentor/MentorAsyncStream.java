@@ -47,7 +47,7 @@ class MentorAsyncStream {
         response.setBufferSize(1);
         AsyncContext async = request.startAsync();
         async.setTimeout(timeoutMs);
-        var connection = new Connection(async, response.getOutputStream(), turn, epoch);
+        var connection = new Connection(async, response.getOutputStream(), turn, epoch, claim.accountId());
         async.addListener(connection);
         connection.output.setWriteListener(connection);
         connection.start();
@@ -58,6 +58,7 @@ class MentorAsyncStream {
         final ServletOutputStream output;
         final StoredTurn turn;
         final long epoch;
+        final long accountId;
         final MentorModel.StreamCancellation cancellation = new MentorModel.StreamCancellation();
         final java.util.concurrent.atomic.AtomicReference<CommitState> commitState = new java.util.concurrent.atomic.AtomicReference<>(CommitState.OPEN);
         Frame pending;
@@ -67,8 +68,8 @@ class MentorAsyncStream {
         Future<?> worker;
         ScheduledFuture<?> heartbeat;
 
-        Connection(AsyncContext async, ServletOutputStream output, StoredTurn turn, long epoch) {
-            this.async = async; this.output = output; this.turn = turn; this.epoch = epoch;
+        Connection(AsyncContext async, ServletOutputStream output, StoredTurn turn, long epoch, long accountId) {
+            this.async = async; this.output = output; this.turn = turn; this.epoch = epoch; this.accountId = accountId;
         }
         synchronized void start() {
             if (closed) return;
@@ -150,7 +151,7 @@ class MentorAsyncStream {
                 if (application != null) { send("done", turns.view(application), Status.COMPLETED); finish(); return; }
                 synchronized (this) { completing = false; }
                 if (turns.mayDescribeApplication(turn)) {
-                    var interpretation = legacy.interpretApplication(turn);
+                    var interpretation = legacy.interpretApplication(turn, usageContext("mentor_application_interpretation"));
                     quiesce();
                     var persisted = guarded(() -> turns.completeApplicationInterpretation(turn, interpretation.title(), interpretation.status()));
                     send("done", turns.view(persisted), Status.COMPLETED); finish(); return;
@@ -162,7 +163,7 @@ class MentorAsyncStream {
                     reply.append(text);
                     try { send("delta", new MentorStream.Delta(text), Status.STREAMING); }
                     catch (Exception error) { throw new IOException(error); }
-                }, cancellation);
+                }, cancellation, usageContext("mentor_chat"));
                 String answer = turns.verifyCitations(reply.toString(), context.sources());
                 if (answer.isEmpty()) throw new IOException("Mentor response was empty");
                 quiesce();
@@ -178,6 +179,9 @@ class MentorAsyncStream {
                 } catch (Exception ignored) { synchronized (this) { if (!closed) fail(true); } return; }
                 finish();
             }
+        }
+        MentorModel.UsageContext usageContext(String operation) {
+            return turns.usageContext(turn, operation, accountId);
         }
         <T> T guarded(Action<T> action) throws Exception {
             var result = new java.util.concurrent.atomic.AtomicReference<T>();

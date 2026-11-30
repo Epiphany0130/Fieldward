@@ -24,7 +24,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
         db.update("UPDATE credit_accounts SET balance=1000 WHERE account_id=?", owner);
         db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','DIAGNOSIS','old','PASSED')", owner);
         org.mockito.Mockito.when(model.available()).thenReturn(true);
-        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
             .thenReturn(json.readTree("{\"question\":\"如何设计索引？\"}"), json.readTree("{\"outcome\":\"NEEDS_PRACTICE\",\"feedback\":\"解释索引选择依据\"}"));
         var question = service.startVerification(owner, "sql", "request-1");
         assertThat(question.question()).contains("索引");
@@ -52,7 +52,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
         long first = db.queryForObject("INSERT INTO capability_challenges(account_id,request_id,original_evidence_id,capability_id,explanation) VALUES (?,'first',?,'sql','索引判断有误') RETURNING id",Long.class,owner,evidence);
         long second = db.queryForObject("INSERT INTO capability_challenges(account_id,request_id,original_evidence_id,capability_id,explanation) VALUES (?,'second',?,'sql','连接判断有误') RETURNING id",Long.class,owner,evidence);
         org.mockito.Mockito.when(model.available()).thenReturn(true);
-        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
             .thenAnswer(invocation -> { assertThat(invocation.getArgument(1).toString()).contains("索引判断有误", "DIAGNOSIS", "NEEDS_PRACTICE", "old"); return json.readTree("{\"question\":\"如何选择索引？\"}"); })
             .thenReturn(json.readTree("{\"outcome\":\"PASSED\",\"feedback\":\"通过\"}"));
         var question = service.startVerification(owner,"sql","dedicated",first);
@@ -73,7 +73,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
         db.update("UPDATE learning_verifications SET answer='旧回答',outcome='NEEDS_PRACTICE',feedback='原反馈：没有解释选择性',evidence_id=? WHERE id=?",evidence,prior);
         long challenge=db.queryForObject("INSERT INTO capability_challenges(account_id,request_id,original_evidence_id,capability_id,explanation) VALUES (?,'source',?,'sql','旧反馈有误') RETURNING id",Long.class,owner,evidence);
         org.mockito.Mockito.when(model.available()).thenReturn(true);
-        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyInt(),org.mockito.ArgumentMatchers.any()))
+        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyInt(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
             .thenAnswer(invocation -> { assertThat(invocation.getArgument(1).toString()).contains("旧问题：如何建索引","原反馈：没有解释选择性"); return json.readTree("{\"question\":\"如何分析索引选择性？\"}"); });
         service.startVerification(owner,"sql","fresh",challenge);
     }
@@ -84,7 +84,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
         db.update("UPDATE credit_accounts SET balance=1000 WHERE account_id=?", owner);
         service.openTopic(owner, "sql");
         org.mockito.Mockito.when(model.available()).thenReturn(true);
-        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
             .thenReturn(json.readTree("{\"question\":\"新问题\"}"), json.readTree("{\"outcome\":\"PASSED\",\"feedback\":\"通过\"}"));
         var question = service.startVerification(owner, "sql", "passed-request");
         var result = service.submitVerification(owner, question.id(), "回答");
@@ -119,7 +119,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
         service.openTopic(owner, "sql");
         db.update("INSERT INTO learning_verifications(account_id,capability_id,request_id,question) VALUES (?,'sql','earlier','旧题')", owner);
         org.mockito.Mockito.when(model.available()).thenReturn(true);
-        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
             .thenReturn(json.readTree("{\"question\":\"旧题\"}"))
             .thenThrow(new java.io.IOException("provider unavailable"))
             .thenReturn(json.readTree("{\"question\":\"新题\"}"));
@@ -139,7 +139,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
         var entered = new java.util.concurrent.CountDownLatch(1);
         var proceed = new java.util.concurrent.CountDownLatch(1);
         org.mockito.Mockito.when(model.available()).thenReturn(true);
-        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
             .thenAnswer(invocation -> { entered.countDown(); if (!proceed.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new java.io.IOException("timeout"); return json.readTree("{\"question\":\"新题\"}"); });
         var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
         try {
@@ -150,7 +150,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
             proceed.countDown();
             assertThat(first.get(5, java.util.concurrent.TimeUnit.SECONDS).question()).isEqualTo("新题");
             assertThat(service.startVerification(owner, "sql", "concurrent").question()).isEqualTo("新题");
-            org.mockito.Mockito.verify(model, org.mockito.Mockito.times(1)).completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any());
+            org.mockito.Mockito.verify(model, org.mockito.Mockito.times(1)).completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         } finally { proceed.countDown(); pool.shutdownNow(); }
     }
 
@@ -173,7 +173,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
         var entered = new java.util.concurrent.CountDownLatch(2);
         var proceed = new java.util.concurrent.CountDownLatch(1);
         org.mockito.Mockito.when(model.available()).thenReturn(true);
-        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
             .thenAnswer(invocation -> { entered.countDown(); if (!proceed.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new java.io.IOException("timeout"); return json.readTree("{\"question\":\"相同的题\"}"); });
         var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
         try {

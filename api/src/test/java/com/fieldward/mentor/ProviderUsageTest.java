@@ -13,6 +13,26 @@ class ProviderUsageTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate db;
     private final JsonMapper json = JsonMapper.builder().build();
 
+    @Test void storesExplicitAttributionAndKeepsLegacyCallsUnattributed() {
+        long account = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?, 'test', 'fixture', 'STUDENT') RETURNING id", Long.class, UUID.randomUUID() + "@test.invalid");
+        db.update("INSERT INTO credit_reservations(request_id,account_id,stage,max_points,status) VALUES ('reservation-1', ?, 'FREE', 1, 'ACTIVE')", account);
+        var context = new MentorModel.UsageContext(account, "job_analysis", "request-1", "reservation-1");
+        UUID attributed = usage.start("test", false, context);
+        var row = db.queryForMap("SELECT account_id, operation, request_id, reservation_id FROM ai_provider_calls WHERE id=?", attributed);
+        assertThat(row).containsEntry("account_id", account).containsEntry("operation", "job_analysis")
+                .containsEntry("request_id", "request-1").containsEntry("reservation_id", "reservation-1");
+        assertThatThrownBy(() -> usage.start("test", false, new MentorModel.UsageContext(account, "bad", null, "missing")))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        long other = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?, 'test', 'fixture', 'STUDENT') RETURNING id", Long.class, UUID.randomUUID() + "@test.invalid");
+        assertThatThrownBy(() -> usage.start("test", false, new MentorModel.UsageContext(other, "bad", null, "reservation-1")))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        db.update("DELETE FROM accounts WHERE id=?", account);
+        assertThat(db.queryForObject("SELECT count(*) FROM ai_provider_calls WHERE id=?", Integer.class, attributed)).isZero();
+        UUID legacy = usage.start("test", false);
+        assertThat(db.queryForMap("SELECT account_id, operation, request_id, reservation_id FROM ai_provider_calls WHERE id=?", legacy).values())
+                .containsOnlyNulls();
+    }
+
     @Test void recordsKnownUsageOnceAndKeepsUnknownWhenAbsent() {
         UUID known = usage.start("test-model", false);
         usage.observe(known, json.readTree("{\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}"));
@@ -34,9 +54,10 @@ class ProviderUsageTest extends PostgresIntegrationTest {
         server.start();
         var model = new MentorModel(json, "http://127.0.0.1:" + server.getAddress().getPort(), "fixture", "invalid-output-test", usage);
         try {
-            assertThatThrownBy(() -> model.completeJson("test", java.util.Map.of(), 10, java.time.Duration.ofSeconds(5)))
+            assertThatThrownBy(() -> model.completeJson("test", java.util.Map.of(), 10, java.time.Duration.ofSeconds(5), new MentorModel.UsageContext(null, "invalid_response", "req", null)))
                     .isInstanceOf(java.io.IOException.class);
             assertThat(db.queryForObject("SELECT total_tokens FROM ai_provider_calls WHERE model='invalid-output-test'", Long.class)).isEqualTo(9L);
+            assertThat(db.queryForObject("SELECT operation FROM ai_provider_calls WHERE model='invalid-output-test'", String.class)).isEqualTo("invalid_response");
         } finally { model.destroy(); server.stop(0); }
     }
 

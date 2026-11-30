@@ -57,7 +57,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
             MentorModel.Delta sink = invocation.getArgument(1);
             if (calls.incrementAndGet() == 1) { sink.accept("partial"); throw new java.io.IOException("provider failed"); }
             sink.accept("recovered"); return null;
-        }).when(model).stream(anyList(), any(), any());
+        }).when(model).stream(anyList(), any(), any(), any());
         try {
             var client = login(fixture.email());
             var request = request(client, fixture.account(), UUID.randomUUID());
@@ -86,7 +86,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
                 release.await(15, TimeUnit.SECONDS);
                 return null;
             } finally { exited.countDown(); }
-        }).when(model).stream(anyList(), any(), any());
+        }).when(model).stream(anyList(), any(), any(), any());
         try {
             var client = login(fixture.email());
             var response = client.send(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofInputStream());
@@ -126,7 +126,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
             if (!continueGeneration.await(10, TimeUnit.SECONDS)) throw new AssertionError("generation timed out");
             sink.accept("stale-secret");
             return null;
-        }).when(model).stream(anyList(), any(), any());
+        }).when(model).stream(anyList(), any(), any(), any());
         try {
             var client = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
             var csrf = client.send(HttpRequest.newBuilder(uri("/api/auth/csrf")).GET().build(), HttpResponse.BodyHandlers.ofString());
@@ -160,7 +160,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
         var release = new CountDownLatch(1);
         when(model.available()).thenReturn(true);
         doAnswer(invocation -> { ((MentorModel.Delta) invocation.getArgument(1)).accept("answer"); return null; })
-                .when(model).stream(anyList(), any(), any());
+                .when(model).stream(anyList(), any(), any(), any());
         doAnswer(invocation -> {
             var result = invocation.callRealMethod();
             completed.countDown();
@@ -185,7 +185,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
         doAnswer(invocation -> {
             try { started.countDown(); new CountDownLatch(1).await(); return null; }
             finally { exited.countDown(); }
-        }).when(model).stream(anyList(), any(), any());
+        }).when(model).stream(anyList(), any(), any(), any());
         org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 1000L);
         try {
             var client = login(fixture.email());
@@ -217,7 +217,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
                 sink.accept("old-attempt-secret");
             } else { sink.accept("new-attempt"); }
             return null;
-        }).when(model).stream(anyList(), any(), any());
+        }).when(model).stream(anyList(), any(), any(), any());
         try {
             var client = login(fixture.email());
             var requestId = UUID.randomUUID();
@@ -252,10 +252,10 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
         var real = new MentorModel(json, "http://127.0.0.1:" + provider.getAddress().getPort(), "fixture", "fixture");
         when(model.available()).thenReturn(true);
         doAnswer(invocation -> {
-            try { real.stream(invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2)); }
+            try { real.stream(invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2), invocation.getArgument(3)); }
             finally { upstreamExited.countDown(); }
             return null;
-        }).when(model).stream(anyList(), any(), any());
+        }).when(model).stream(anyList(), any(), any(), any());
         org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 2000L);
         try {
             var client = login(fixture.email());
@@ -302,7 +302,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
             first.countDown();
             resume.await(10, TimeUnit.SECONDS);
             return null;
-        }).when(model).stream(anyList(), any(), any());
+        }).when(model).stream(anyList(), any(), any(), any());
         org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 2000L);
         try {
             var client = login(fixture.email());
@@ -338,7 +338,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
             first.countDown();
             resume.await(10, TimeUnit.SECONDS);
             return null;
-        }).when(model).stream(anyList(), any(), any());
+        }).when(model).stream(anyList(), any(), any(), any());
         org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 2000L);
         try {
             var client = login(fixture.email());
@@ -366,7 +366,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         when(model.available()).thenReturn(true);
-        doAnswer(invocation -> { ((MentorModel.Delta) invocation.getArgument(1)).accept("answer"); return null; }).when(model).stream(anyList(), any(), any());
+        doAnswer(invocation -> { ((MentorModel.Delta) invocation.getArgument(1)).accept("answer"); return null; }).when(model).stream(anyList(), any(), any(), any());
         doAnswer(invocation -> {
             entered.countDown();
             boolean done = false;
@@ -437,7 +437,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
                 if (!resume.await(10, TimeUnit.SECONDS)) throw new AssertionError("model timed out");
                 sink.accept("must-not-arrive"); return null;
             } finally { modelExited.countDown(); }
-        }).when(model).stream(anyList(), any(), any());
+        }).when(model).stream(anyList(), any(), any(), any());
         org.springframework.test.util.ReflectionTestUtils.setField(asyncStream, "timeoutMs", 2000L);
         try {
             var client = login(fixture.email());
@@ -513,7 +513,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
             started.countDown();
             if (!failProvider.await(10, TimeUnit.SECONDS)) throw new AssertionError("model timed out");
             throw new java.io.IOException("provider failure");
-        }).when(model).stream(anyList(), any(), any());
+        }).when(model).stream(anyList(), any(), any(), any());
         try {
             var client = login(fixture.email());
             var response = client.sendAsync(request(client, fixture.account(), UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());

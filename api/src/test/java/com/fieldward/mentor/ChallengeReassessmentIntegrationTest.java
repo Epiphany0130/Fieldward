@@ -27,13 +27,13 @@ class ChallengeReassessmentIntegrationTest extends PostgresIntegrationTest {
         db.update("UPDATE learning_verifications SET question='q',answer='a',outcome='PASSED',feedback='通过',evidence_id=? WHERE id=?",e,v);
         challenges.resolve(account,challenge.id(),e);
         when(model.available()).thenReturn(true);
-        when(model.completeJson(anyString(),any(),anyInt(),any())).thenAnswer(inv -> { assertThat(inv.getArgument(1).toString()).contains("question=q", "answer=a"); return json.readTree("{\"relation\":\"CONFLICTS\",\"evidenceId\":"+e+"}"); });
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenAnswer(inv -> { assertThat(inv.getArgument(1).toString()).contains("question=q", "answer=a"); return json.readTree("{\"relation\":\"CONFLICTS\",\"evidenceId\":"+e+"}"); });
         assertThatThrownBy(() -> service.revise(other,challenge.id())).isInstanceOf(ResponseStatusException.class);
         var result=service.revise(account,challenge.id());
         assertThat(result.relation()).isEqualTo("CONFLICTS"); assertThat(result.outcome()).isEqualTo("PASSED");
         assertThat(challenges.list(account)).filteredOn(c -> c.id() == challenge.id()).singleElement().extracting(CapabilityChallenges.Challenge::reassessedAt).isNotNull();
         assertThat(service.revise(account,challenge.id())).isEqualTo(result);
-        verify(model,times(1)).completeJson(anyString(),any(),anyInt(),any());
+        verify(model,times(1)).completeJson(anyString(),any(),anyInt(),any(),any());
         assertThat(service.get(other,challenge.id())).isNull();
         assertThat(db.queryForObject("SELECT report->>'summary' FROM career_assessments WHERE id=?",String.class,report)).isEqualTo("SQL 能力不足");
         assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,account)).isEqualTo(1);
@@ -44,7 +44,7 @@ class ChallengeReassessmentIntegrationTest extends PostgresIntegrationTest {
         long e2=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING',?,'NEEDS_PRACTICE') RETURNING id",Long.class,account,Long.toString(v2));
         db.update("UPDATE learning_verifications SET question='q2',answer='a',outcome='NEEDS_PRACTICE',feedback='练习',evidence_id=? WHERE id=?",e2,v2);
         challenges.resolve(account,second.id(),e2);
-        doReturn(json.readTree("{\"relation\":\"CONFLICTS\",\"evidenceId\":"+e+"}")).when(model).completeJson(anyString(),any(),anyInt(),any());
+        doReturn(json.readTree("{\"relation\":\"CONFLICTS\",\"evidenceId\":"+e+"}")).when(model).completeJson(anyString(),any(),anyInt(),any(),any());
         assertThatThrownBy(() -> service.revise(account,second.id())).isInstanceOf(ResponseStatusException.class);
         assertThat(service.get(account,second.id())).isNull();
         assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='ACTIVE'",Integer.class,account)).isZero();
@@ -62,7 +62,7 @@ class ChallengeReassessmentIntegrationTest extends PostgresIntegrationTest {
         db.update("UPDATE learning_verifications SET question='q',answer='a',outcome='PASSED',feedback='通过',evidence_id=? WHERE id=?",e,v); challenges.resolve(account,challenge.id(),e);
         var entered=new java.util.concurrent.CountDownLatch(1); var release=new java.util.concurrent.CountDownLatch(1);
         when(model.available()).thenReturn(true);
-        when(model.completeJson(anyString(),any(),anyInt(),any())).thenAnswer(inv -> { entered.countDown(); if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timeout"); return json.readTree("{\"relation\":\"CONFLICTS\",\"evidenceId\":"+e+"}"); });
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenAnswer(inv -> { entered.countDown(); if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timeout"); return json.readTree("{\"relation\":\"CONFLICTS\",\"evidenceId\":"+e+"}"); });
         var executor=java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
             var first=executor.submit(() -> service.revise(account,challenge.id()));
@@ -71,7 +71,7 @@ class ChallengeReassessmentIntegrationTest extends PostgresIntegrationTest {
             assertThatThrownBy(() -> second.get(5,java.util.concurrent.TimeUnit.SECONDS)).hasCauseInstanceOf(ResponseStatusException.class);
             release.countDown(); assertThat(first.get(5,java.util.concurrent.TimeUnit.SECONDS).relation()).isEqualTo("CONFLICTS");
             assertThat(service.revise(account,challenge.id()).evidenceId()).isEqualTo(e);
-            verify(model,times(1)).completeJson(anyString(),any(),anyInt(),any());
+            verify(model,times(1)).completeJson(anyString(),any(),anyInt(),any(),any());
             assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,account)).isEqualTo(1);
         } finally { release.countDown(); executor.shutdownNow(); }
     }

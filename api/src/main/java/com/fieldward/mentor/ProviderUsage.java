@@ -15,8 +15,15 @@ class ProviderUsage {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public UUID start(String model, boolean streaming) {
+        return start(model, streaming, null);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public UUID start(String model, boolean streaming, MentorModel.UsageContext context) {
         UUID id = UUID.randomUUID();
-        db.update("INSERT INTO ai_provider_calls(id, model, streaming) VALUES (?, ?, ?)", id, model, streaming);
+        db.update("INSERT INTO ai_provider_calls(id, model, streaming, account_id, operation, request_id, reservation_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                id, model, streaming, context == null ? null : context.accountId(), context == null ? null : context.operation(),
+                context == null ? null : context.requestId(), context == null ? null : context.reservationId());
         return id;
     }
 

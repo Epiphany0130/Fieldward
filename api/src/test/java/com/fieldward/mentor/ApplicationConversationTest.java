@@ -119,7 +119,7 @@ class ApplicationConversationTest extends PostgresIntegrationTest {
         String message = "我昨天投了Java 实习生。";
         var turn = turns.claim(a, Long.valueOf(side.id()), request, message, true);
         var fake = org.mockito.Mockito.mock(MentorModel.class);
-        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.nullable(MentorModel.UsageContext.class)))
                 .thenReturn(new tools.jackson.databind.json.JsonMapper().readTree("{\"title\":\"Java 实习生\",\"status\":\"APPLIED\"}"));
         var stream = new MentorStream(turns, fake);
         try {
@@ -156,13 +156,22 @@ class ApplicationConversationTest extends PostgresIntegrationTest {
         var turn = turns.claim(a, null, UUID.randomUUID().toString(), "我投了岗位，该如何准备面试？", true);
         var fake = org.mockito.Mockito.mock(MentorModel.class);
         org.mockito.Mockito.doAnswer(invocation -> { ((MentorModel.Delta) invocation.getArgument(1)).accept("先了解岗位要求。"); return null; })
-                .when(fake).stream(org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any());
+                .when(fake).stream(org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.nullable(MentorModel.UsageContext.class));
         runGenerate(turn, fake, new java.util.concurrent.atomic.AtomicBoolean());
-        org.mockito.Mockito.verify(fake).stream(org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any());
-        org.mockito.Mockito.verify(fake, org.mockito.Mockito.never()).completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verify(fake).stream(org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.nullable(MentorModel.UsageContext.class));
+        org.mockito.Mockito.verify(fake, org.mockito.Mockito.never()).completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.nullable(MentorModel.UsageContext.class));
         assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE id=?", String.class, turn.id())).isEqualTo("COMPLETED");
         assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, a)).isEqualTo(1);
         assertThat(db.queryForObject("SELECT count(*) FROM job_applications WHERE account_id=?", Integer.class, a)).isZero();
+    }
+
+    @Test @Transactional void freeApplicationTurnHasNoReservationInUsageContext() {
+        long account = account("free-usage-context"); conversation(account);
+        var turn = turns.claim(account, null, UUID.randomUUID().toString(), "我已投递未知岗位", true);
+        var context = turns.usageContext(turn, "mentor_application_interpretation");
+        assertThat(context.accountId()).isEqualTo(account);
+        assertThat(context.requestId()).isEqualTo(turn.requestId());
+        assertThat(context.reservationId()).isNull();
     }
 
     @Test @Transactional void realGeneratePersistsSuccessfulModelAssistedUpdate() throws Exception {
@@ -173,7 +182,7 @@ class ApplicationConversationTest extends PostgresIntegrationTest {
         db.update("DELETE FROM credit_stage_reserves WHERE account_id=?", a);
         var turn = turns.claim(a, null, UUID.randomUUID().toString(), "我昨天投了岗位", true);
         var fake = org.mockito.Mockito.mock(MentorModel.class);
-        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.nullable(MentorModel.UsageContext.class)))
                 .thenReturn(new tools.jackson.databind.json.JsonMapper().readTree("{\"title\":\"岗位\",\"status\":\"APPLIED\"}"));
         runGenerate(turn, fake, new java.util.concurrent.atomic.AtomicBoolean());
         assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE id=?", String.class, turn.id())).isEqualTo("COMPLETED");
@@ -187,7 +196,7 @@ class ApplicationConversationTest extends PostgresIntegrationTest {
         db.update("DELETE FROM credit_stage_reserves WHERE account_id=?", a);
         var turn = turns.claim(a, null, UUID.randomUUID().toString(), "我昨天投了岗位", true);
         var fake = org.mockito.Mockito.mock(MentorModel.class);
-        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any())).thenThrow(new java.io.IOException("unavailable"));
+        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.nullable(MentorModel.UsageContext.class))).thenThrow(new java.io.IOException("unavailable"));
         runGenerate(turn, fake, new java.util.concurrent.atomic.AtomicBoolean());
         assertThat(db.queryForObject("SELECT status FROM mentor_turns WHERE id=?", String.class, turn.id())).isEqualTo("INTERRUPTED");
         assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE account_id=?", String.class, a)).isEqualTo("RELEASED");
@@ -201,7 +210,7 @@ class ApplicationConversationTest extends PostgresIntegrationTest {
         var turn = turns.claim(a, null, UUID.randomUUID().toString(), "我昨天投了岗位", true);
         var finished = new java.util.concurrent.atomic.AtomicBoolean();
         var fake = org.mockito.Mockito.mock(MentorModel.class);
-        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
+        org.mockito.Mockito.when(fake.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.nullable(MentorModel.UsageContext.class))).thenAnswer(invocation -> {
             finished.set(true); turns.interrupt(turn);
             return new tools.jackson.databind.json.JsonMapper().readTree("{\"title\":\"岗位\",\"status\":\"APPLIED\"}");
         });

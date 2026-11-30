@@ -131,11 +131,12 @@ class SkillSessions {
                 throw error(HttpStatus.CONFLICT, "正在处理该技术点，请稍后刷新查看进度");
             if (usesModel) credits.reserveAi(account, creditRequest, "SKILLS");
         });
+        var usageContext = new MentorModel.UsageContext(account, "skill_session", null, creditRequest);
         try {
             var next = switch (state.phase()) {
-                case PREPARING, TEST -> exam(state, answer);
-                case REPORT -> lesson(state, 0);
-                case LEARNING -> lesson(state, state.lessonIndex() + 1);
+                case PREPARING, TEST -> exam(state, answer, usageContext);
+                case REPORT -> lesson(state, 0, usageContext);
+                case LEARNING -> lesson(state, state.lessonIndex() + 1, usageContext);
                 case DONE -> throw new IllegalStateException("Skill session already finished");
             };
             var result = tx.execute(status -> {
@@ -167,7 +168,7 @@ class SkillSessions {
         }
     }
 
-    private Change exam(State state, String answer) throws IOException, InterruptedException {
+    private Change exam(State state, String answer, MentorModel.UsageContext usageContext) throws IOException, InterruptedException {
         requireModel();
         var grades = new ArrayList<>(state.grades());
         var input = new HashMap<String, Object>();
@@ -184,7 +185,7 @@ class SkillSessions {
             String topic = state.testTopics().get(nextIndex);
             input.put("nextTopic", Map.of("technology", state.label(topic), "assessmentLevel", state.selfMarks().get(topic)));
         }
-        var response = model.completeJson(EXAMINER, input, 1800, Duration.ofSeconds(40));
+        var response = model.completeJson(EXAMINER, input, 1800, Duration.ofSeconds(40), usageContext);
         String feedback = "";
         if (answering) {
             var grade = response.path("assessment");
@@ -212,23 +213,23 @@ class SkillSessions {
         return new Change(testing, feedback + "**" + state.label(state.testTopics().get(nextIndex)) + "**\n\n" + question.prompt());
     }
 
-    private Change lesson(State state, int index) throws IOException, InterruptedException {
+    private Change lesson(State state, int index, MentorModel.UsageContext usageContext) throws IOException, InterruptedException {
         boolean done = index >= state.studyTopics().size();
         String opening = "本轮学习路线已走完。可以在这里继续回顾项目和练习。";
         if (!done) {
             String topic = state.studyTopics().get(index);
             var grade = state.grades().stream().filter(item -> item.topic().equals(topic)).findFirst().orElse(null);
-            opening = lessonOpening(state.label(topic), grade);
+            opening = lessonOpening(state.label(topic), grade, usageContext);
         }
         return new Change(new State(done ? Phase.DONE : Phase.LEARNING, state.topics(), state.selfMarks(),
                 state.testTopics(), state.grades(), null, state.studyTopics(), index, state.labels()), opening);
     }
 
-    private String lessonOpening(String topic, Grade grade) throws IOException, InterruptedException {
+    private String lessonOpening(String topic, Grade grade, MentorModel.UsageContext usageContext) throws IOException, InterruptedException {
         if (model.available()) {
             var input = Map.of("technology", topic, "level", grade == null ? Mark.RED : grade.mark(),
                     "assessment", grade == null ? "学生自评不会，未参加核验" : grade.feedback());
-            return text(model.completeJson(TUTOR, input, 900, Duration.ofSeconds(12)), "opening", 900);
+            return text(model.completeJson(TUTOR, input, 900, Duration.ofSeconds(12), usageContext), "opening", 900);
         }
         String introduction = "我们先学 **" + topic + "**。";
         if (grade == null) {

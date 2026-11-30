@@ -82,7 +82,7 @@ class MentorTurns {
             }
             if (previous.status() == MentorTurnMapper.Status.COMPLETED) return previous;
         }
-        boolean applicationMessage = applications.isApplicationMessage(message) || CHALLENGE.matcher(message).matches();
+        boolean applicationMessage = freeApplicationMessage(message);
         if (!available && !applicationMessage) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "当前环境尚未配置 Mentor 模型");
         if (mapper.active(conversation, side) != null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Mentor 正在回复，请稍后再试");
@@ -104,10 +104,24 @@ class MentorTurns {
     @Transactional
     public StreamClaim claimStream(long accountId, Long side, String requestId, String rawMessage, boolean available) {
         var turn = claim(accountId, side, requestId, rawMessage, available);
-        return new StreamClaim(turn, provenance.currentEpoch(turn.conversationId()));
+        return new StreamClaim(turn, provenance.currentEpoch(turn.conversationId()), accountId);
     }
 
-    record StreamClaim(StoredTurn turn, long epoch) { }
+    record StreamClaim(StoredTurn turn, long epoch, long accountId) { }
+
+    MentorModel.UsageContext usageContext(StoredTurn turn, String operation) {
+        Long account = mapper.accountForConversation(turn.conversationId());
+        return usageContext(turn, operation, account);
+    }
+
+    MentorModel.UsageContext usageContext(StoredTurn turn, String operation, Long account) {
+        return new MentorModel.UsageContext(account, operation, turn.requestId(),
+                account == null || freeApplicationMessage(turn.studentMessage()) ? null : creditRequest(turn));
+    }
+
+    private boolean freeApplicationMessage(String message) {
+        return applications.isApplicationMessage(message) || CHALLENGE.matcher(message).matches();
+    }
 
     private String creditRequest(StoredTurn turn) { return "mentor:" + turn.id() + ":" + turn.attempt(); }
 

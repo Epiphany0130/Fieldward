@@ -98,6 +98,10 @@ class CareerFit {
     }
 
     Report analyze(CareerCatalog.Direction direction, Input input, RoadmapCatalog.Route route) throws IOException, InterruptedException {
+        return analyze(direction, input, route, null);
+    }
+
+    Report analyze(CareerCatalog.Direction direction, Input input, RoadmapCatalog.Route route, MentorModel.UsageContext context) throws IOException, InterruptedException {
         if (input.text().isBlank()) {
             return report(direction, input, Map.of(), route, Map.of());
         }
@@ -107,7 +111,7 @@ class CareerFit {
         var requirements = direction.skills().stream().map(skill -> Map.of(
                 "id", skill.id(), "title", skill.title(), "objective", skill.objective())).toList();
         var answer = model.completeJson(INSTRUCTIONS, Map.of(
-                "direction", direction.title(), "requirements", requirements, "topics", topicInputs, "resume", input.text()), 6800, Duration.ofSeconds(65));
+                "direction", direction.title(), "requirements", requirements, "topics", topicInputs, "resume", input.text()), 6800, Duration.ofSeconds(65), context);
         var assessments = answer.path("skills");
         if (!assessments.isArray()) throw new IOException("Career assessment is missing skill results");
         var byId = new HashMap<String, JsonNode>();

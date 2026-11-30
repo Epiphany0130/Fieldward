@@ -51,7 +51,7 @@ class JobMatchServiceTest {
     @Test void extractsWithExistingModelAndValidatesSource() throws Exception {
         var model = org.mockito.Mockito.mock(com.fieldward.mentor.MentorModel.class);
         var json = new tools.jackson.databind.json.JsonMapper();
-        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn(json.readTree("{\"requirements\":[{\"capabilityId\":\"sql\",\"title\":\"SQL\",\"sourceText\":\"熟悉 SQL\"}]}"));
         var extractor = new JobRequirementExtractor(model, json);
         assertThat(extractor.extract("熟悉 SQL", java.util.Map.of("sql", "SQL"))).hasSize(1);

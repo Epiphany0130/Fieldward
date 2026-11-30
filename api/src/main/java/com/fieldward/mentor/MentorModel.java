@@ -83,13 +83,17 @@ public class MentorModel {
     }
 
     void stream(List<Message> conversation, Delta sink, StreamCancellation cancellation) throws IOException, InterruptedException {
+        stream(conversation, sink, cancellation, null);
+    }
+
+    void stream(List<Message> conversation, Delta sink, StreamCancellation cancellation, UsageContext context) throws IOException, InterruptedException {
         var messages = new ArrayList<Message>();
         messages.add(new Message("system", INSTRUCTIONS));
         messages.addAll(conversation);
         var payload = Map.of("model", model, "stream", true, "max_completion_tokens", 1200,
                 "thinking", Map.of("type", "disabled"), "messages", messages);
         var request = request(payload, Duration.ofSeconds(55), "text/event-stream");
-        var call = usage == null ? null : usage.start(model, true);
+        var call = usage == null ? null : context == null ? usage.start(model, true) : usage.start(model, true, context);
         var pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
         cancellation.register(pending);
         HttpResponse<java.io.InputStream> response;
@@ -125,12 +129,17 @@ public class MentorModel {
 
     public tools.jackson.databind.JsonNode completeJson(String instructions, Object input, int maxTokens, Duration timeout)
             throws IOException, InterruptedException {
+        return completeJson(instructions, input, maxTokens, timeout, null);
+    }
+
+    public tools.jackson.databind.JsonNode completeJson(String instructions, Object input, int maxTokens, Duration timeout, UsageContext context)
+            throws IOException, InterruptedException {
         var messages = List.of(new Message("system", instructions + "\n输出紧凑的 JSON，闭合对象后立即结束。"),
                 new Message("user", json.writeValueAsString(input)));
         var payload = Map.of("model", model, "stream", false, "max_completion_tokens", maxTokens,
                 "temperature", 0.2, "thinking", Map.of("type", "disabled"),
                 "response_format", Map.of("type", "json_object"), "messages", messages);
-        var call = usage == null ? null : usage.start(model, false);
+        var call = usage == null ? null : context == null ? usage.start(model, false) : usage.start(model, false, context);
         var pending = http.sendAsync(request(payload, timeout, "application/json"), HttpResponse.BodyHandlers.ofString());
         HttpResponse<String> response;
         try {
@@ -203,6 +212,8 @@ public class MentorModel {
             if (stream != null) try { stream.close(); } catch (IOException ignored) { }
         }
     }
+
+    public record UsageContext(Long accountId, String operation, String requestId, String reservationId) {}
 
     record Message(String role, String content) {}
 

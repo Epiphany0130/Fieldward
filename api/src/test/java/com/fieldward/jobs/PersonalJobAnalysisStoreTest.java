@@ -37,14 +37,18 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         db.update("INSERT INTO resume_versions(account_id,version,content) VALUES (?,1,CAST(? AS jsonb))",account,"{\"text\":\"隐私项目描述\"}");
         var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
         var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
-        when(model.completeJson(anyString(),any(),anyInt(),any())).thenReturn(json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"},{\"requirement\":\"项目经验\",\"status\":\"SELF_REPORTED\",\"evidenceIds\":[],\"resumeQuote\":\"隐私项目描述\"}]}"));
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"},{\"requirement\":\"项目经验\",\"status\":\"SELF_REPORTED\",\"evidenceIds\":[],\"resumeQuote\":\"隐私项目描述\"}]}"));
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         var first=service.analyze(account,version); var cached=service.analyze(account,version);
         assertThat(first.percent()).isEqualTo(50);
         assertThat(cached.percent()).isEqualTo(50);
         assertThat(cached.findings().get(1).resumeQuote()).isEqualTo("隐私项目描述");
         assertThat(db.queryForObject("SELECT result::text FROM personal_job_analyses WHERE account_id=?",String.class,account)).doesNotContain("隐私项目描述");
-        verify(model,times(1)).completeJson(anyString(),any(),anyInt(),any());
+        var context = org.mockito.ArgumentCaptor.forClass(MentorModel.UsageContext.class);
+        verify(model,times(1)).completeJson(anyString(),any(),anyInt(),any(),context.capture());
+        assertThat(context.getValue().accountId()).isEqualTo(account);
+        assertThat(context.getValue().operation()).isEqualTo("personal_job_analysis");
+        assertThat(context.getValue().reservationId()).isEqualTo(db.queryForObject("SELECT request_id FROM credit_reservations WHERE account_id=? AND status='SETTLED'", String.class, account));
         assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='SETTLED'",Integer.class,account)).isEqualTo(1);
     }
 
@@ -62,7 +66,7 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         long latest=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','DIAGNOSIS','new','NEEDS_PRACTICE') RETURNING id",Long.class,account);
         var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
         var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
-        when(model.completeJson(anyString(),any(),anyInt(),any())).thenReturn(json.readTree("{\"percent\":0,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"PENDING\",\"evidenceIds\":[],\"resumeQuote\":\"\"}]}"));
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"percent\":0,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"PENDING\",\"evidenceIds\":[],\"resumeQuote\":\"\"}]}"));
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         var result=service.analyze(account,version);
         assertThat(result.percent()).isZero();
@@ -100,7 +104,7 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         }
         var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
         var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
-        when(model.completeJson(anyString(),any(),anyInt(),any())).thenReturn(json.readTree("{\"percent\":0,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"PENDING\",\"evidenceIds\":[],\"resumeQuote\":\"\"}]}"));
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"percent\":0,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"PENDING\",\"evidenceIds\":[],\"resumeQuote\":\"\"}]}"));
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         int count=db.queryForObject("SELECT count(*) FROM personal_job_analysis_attempts WHERE created_at>=now()-interval '24 hours'",Integer.class);
         org.springframework.test.util.ReflectionTestUtils.setField(service,"globalDailyLimit",count+1);
@@ -110,7 +114,7 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
             var tasks=java.util.Arrays.stream(accounts).mapToObj(account -> pool.submit(() -> { start.await(); try { service.analyze(account,version); return true; } catch (org.springframework.web.server.ResponseStatusException e) { return false; } })).toList();
             start.countDown();
             assertThat(tasks.stream().map(f -> { try { return f.get(10,java.util.concurrent.TimeUnit.SECONDS); } catch (Exception e) { throw new RuntimeException(e); } }).filter(Boolean::booleanValue).count()).isEqualTo(1);
-            verify(model,times(1)).completeJson(anyString(),any(),anyInt(),any());
+            verify(model,times(1)).completeJson(anyString(),any(),anyInt(),any(),any());
         } finally { pool.shutdownNow(); }
     }
 
@@ -149,7 +153,7 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         db.update("INSERT INTO personal_job_analyses(account_id,job_version_id,evidence_version,status,claim_id,lease_until) VALUES (?,?,'old','PROCESSING',?,now()-interval '1 second')",account,version,old);
         var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
         var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
-        when(model.completeJson(anyString(),any(),anyInt(),any())).thenReturn(json.readTree("{\"percent\":0,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"PENDING\",\"evidenceIds\":[],\"resumeQuote\":\"\"}]}"));
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"percent\":0,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"PENDING\",\"evidenceIds\":[],\"resumeQuote\":\"\"}]}"));
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         var start=new java.util.concurrent.CountDownLatch(1); var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
@@ -195,7 +199,7 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         db.update("INSERT INTO diagnosis_reports(session_id,account_id,request_id,input,report) VALUES (?,?,'x','{}','{}')",session,account);
         var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
         var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
-        when(model.completeJson(anyString(),any(),anyInt(),any())).thenReturn(json.readTree("{\"percent\":0,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"PENDING\",\"evidenceIds\":[],\"resumeQuote\":\"\"}]}"));
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"percent\":0,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"PENDING\",\"evidenceIds\":[],\"resumeQuote\":\"\"}]}"));
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         var locked=new java.util.concurrent.CountDownLatch(1); var resume=new java.util.concurrent.CountDownLatch(1);
         var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
@@ -262,7 +266,7 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
         var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
         var generating=new java.util.concurrent.CountDownLatch(1); var continueModel=new java.util.concurrent.CountDownLatch(1);
-        when(model.completeJson(anyString(),any(),anyInt(),any())).thenAnswer(inv -> { generating.countDown(); if (!continueModel.await(5,java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timeout"); return json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"}]}"); });
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenAnswer(inv -> { generating.countDown(); if (!continueModel.await(5,java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timeout"); return json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"}]}"); });
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         var inserted=new java.util.concurrent.CountDownLatch(1); var commit=new java.util.concurrent.CountDownLatch(1);
         var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
@@ -296,7 +300,7 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
         var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
         var generating=new java.util.concurrent.CountDownLatch(1); var continueModel=new java.util.concurrent.CountDownLatch(1);
-        when(model.completeJson(anyString(),any(),anyInt(),any())).thenAnswer(inv -> { generating.countDown(); if (!continueModel.await(5,java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timeout"); return json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"}]}"); });
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenAnswer(inv -> { generating.countDown(); if (!continueModel.await(5,java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timeout"); return json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"}]}"); });
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         var pool=java.util.concurrent.Executors.newSingleThreadExecutor();
         try {
@@ -328,10 +332,10 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         db.update("UPDATE accounts SET enabled=false WHERE id=?",account);
         assertThatThrownBy(() -> service.analyze(account,version)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
-        verify(model,never()).completeJson(anyString(),any(),anyInt(),any());
+        verify(model,never()).completeJson(anyString(),any(),anyInt(),any(),any());
         db.update("UPDATE accounts SET enabled=true WHERE id=?",account);
         var entered=new java.util.concurrent.CountDownLatch(1); var resume=new java.util.concurrent.CountDownLatch(1);
-        when(model.completeJson(anyString(),any(),anyInt(),any())).thenAnswer(inv -> { entered.countDown(); if (!resume.await(5,java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timeout"); return json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"}]}"); });
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenAnswer(inv -> { entered.countDown(); if (!resume.await(5,java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timeout"); return json.readTree("{\"percent\":100,\"findings\":[{\"requirement\":\"SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"}]}"); });
         var pool=java.util.concurrent.Executors.newSingleThreadExecutor();
         try {
             var result=pool.submit(() -> { try { service.analyze(account,version); return false; } catch (org.springframework.web.server.ResponseStatusException expected) { return true; } });
@@ -381,7 +385,7 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         assertThatThrownBy(() -> service.analyze(account,version)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=?",Integer.class,account)).isZero();
-        verify(model,never()).completeJson(anyString(),any(),anyInt(),any());
+        verify(model,never()).completeJson(anyString(),any(),anyInt(),any(),any());
     }
 
 }
