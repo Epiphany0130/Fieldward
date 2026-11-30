@@ -417,6 +417,40 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(503));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_forget_requests WHERE account_id=?", Integer.class, owner)).isZero();
     }
+    @Test
+    void fileConfirmationRemainsDisabledAndPreservesSharedSources() {
+        long owner = account("forget-file-confirm"), conversation = conversation(owner);
+        String hash = "b".repeat(64);
+        long first = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'one.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), hash);
+        long second = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'two.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), hash);
+        jdbc.update("INSERT INTO mentor_document_ocr(account_id,sha256,status,attempt,available_at,body) VALUES (?,?,'READY',1,now(),'private')", owner, hash);
+        var scope = new ForgetRequestService.Scope(List.of(), List.of(), List.of(first), List.of());
+        var preview = service.propose(owner, "forget", scope);
+        assertThatThrownBy(() -> service.confirm(owner, preview.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(503));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_files WHERE id=?", Integer.class, first)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_files WHERE id=?", Integer.class, second)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_document_ocr WHERE account_id=? AND sha256=?", Integer.class, owner, hash)).isEqualTo(1);
+    }
+
+    @Test
+    void resumeConfirmationRemainsDisabledAndPreservesOriginalUpload() {
+        long owner = account("forget-resume-confirm"), conversation = conversation(owner);
+        String hash = "c".repeat(64);
+        var upload = java.util.UUID.randomUUID();
+        jdbc.update("INSERT INTO resume_uploads(account_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'original.pdf','application/pdf',?,'',decode('01','hex'))", owner, upload, hash);
+        jdbc.update("INSERT INTO resume_versions(account_id,version,upload_request_id) VALUES (?,2,?)", owner, upload);
+        jdbc.update("INSERT INTO mentor_document_ocr(account_id,sha256,status,attempt,available_at,body) VALUES (?,?,'READY',1,now(),'private')", owner, hash);
+        var scope = new ForgetRequestService.Scope(List.of(), List.of(), List.of(), List.of(2L));
+        var preview = service.propose(owner, "forget", scope);
+        assertThatThrownBy(() -> service.confirm(owner, preview.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(503));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_versions WHERE account_id=? AND version=2", Integer.class, owner)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_uploads WHERE account_id=? AND request_id=?", Integer.class, owner, upload)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_document_ocr WHERE account_id=? AND sha256=?", Integer.class, owner, hash)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT resume_version_high_water FROM accounts WHERE id=?", Long.class, owner)).isEqualTo(2);
+    }
+
     private long note(long conversation, String body) { return jdbc.queryForObject("INSERT INTO mentor_memory_notes(conversation_id,category,body) VALUES (?, 'NOTE', ?) RETURNING id", Long.class, conversation, body); }
     private long account(String name) { return jdbc.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,?,'fixture','STUDENT') RETURNING id", Long.class, name+"@test.invalid", name); }
     private long conversation(long account) {
