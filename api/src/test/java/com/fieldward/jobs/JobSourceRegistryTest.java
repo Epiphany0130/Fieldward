@@ -12,6 +12,7 @@ import static org.assertj.core.api.Assertions.*;
 class JobSourceRegistryTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired JobMapper mapper;
+    @Autowired org.springframework.transaction.PlatformTransactionManager txManager;
     @Test @Transactional void registersAuthorizedSourceAndHidesOnRevocationOrRemoval() {
         class Fake implements JobSource {
             boolean allowed = true;
@@ -22,7 +23,7 @@ class JobSourceRegistryTest extends PostgresIntegrationTest {
         }
         var fake = new Fake();
         new JobSourceRegistry(mapper, List.of(fake)).reconcile();
-        new JobSyncService(mapper, List.of(fake)).sync("registry");
+        new JobSyncService(mapper, List.of(fake), txManager).sync("registry");
         assertThat(mapper.listActive()).extracting(JobMapper.JobView::sourceId).contains("registry");
         fake.allowed = false;
         new JobSourceRegistry(mapper, List.of(fake)).reconcile();

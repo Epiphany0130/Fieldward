@@ -40,6 +40,7 @@ springdoc:
 fieldward:
   jobs:
     lever-wing-enabled: ${FIELDWARD_LEVER_WING_ENABLED:false}
+    lever-china-enabled: ${FIELDWARD_LEVER_CHINA_ENABLED:true}
 
   admin:
     email: ${FIELDWARD_ADMIN_EMAIL:}

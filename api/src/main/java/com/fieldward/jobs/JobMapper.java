@@ -13,6 +13,18 @@ class JobMapper {
     void register(String id, boolean authorized) {
         db.update("INSERT INTO job_sources(id,name,authorized) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET authorized=EXCLUDED.authorized", id, id, authorized);
     }
+    void setTimeout(long milliseconds) {
+        String value = milliseconds + "ms";
+        db.queryForObject("SELECT set_config('lock_timeout', ?, true)", String.class, value);
+        db.queryForObject("SELECT set_config('statement_timeout', ?, true)", String.class, value);
+    }
+    SyncPosition position(String sourceId, boolean lock) {
+        var rows = db.query("SELECT cursor, sync_generation FROM job_sources WHERE id=? AND authorized=true" + (lock ? " FOR UPDATE" : ""),
+            (rs, n) -> new SyncPosition(rs.getString(1), rs.getLong(2)), sourceId);
+        if (rows.isEmpty()) throw new IllegalArgumentException("Unknown job source");
+        return rows.getFirst();
+    }
+    record SyncPosition(String cursor, long generation) {}
     String lockCursor(String sourceId) {
         var rows = db.query("SELECT cursor FROM job_sources WHERE id=? AND authorized=true FOR UPDATE", (rs, n) -> new Cursor(rs.getString(1)), sourceId);
         if (rows.isEmpty()) throw new IllegalArgumentException("Unknown job source");
@@ -43,7 +55,7 @@ class JobMapper {
             db.update("UPDATE jobs SET status='SOURCE_CLOSED' WHERE source_id=? AND source_job_id=? AND status='ACTIVE'", sourceId, id);
     }
     void advance(String sourceId, String cursor) {
-        db.update("UPDATE job_sources SET cursor=?, last_verified_at=now() WHERE id=?", cursor, sourceId);
+        db.update("UPDATE job_sources SET cursor=?, last_verified_at=now(), sync_generation=sync_generation+1 WHERE id=?", cursor, sourceId);
     }
     int remove(long id) { return db.update("UPDATE jobs SET status='REMOVED' WHERE id=?", id); }
     List<JobView> list() {

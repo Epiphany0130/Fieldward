@@ -21,6 +21,51 @@ class LeverJobSourceTest {
         assertThat(batch.jobs().getFirst().sourceUrl()).isEqualTo("https://jobs.lever.co/getwingapp/abc");
         assertThat(batch.jobs().getFirst().requirements()).contains("Build software.").contains("Shanghai");
     }
+    @Test void chinaCampusBoardIncludesRelevantOpeningsAndKeepsSourceDetails() {
+        var source = new LeverJobSource(new JsonMapper(), uri -> """
+            [{"id":"1","text":"New Grads 2026 - General Software Engineer","hostedUrl":"https://jobs.lever.co/weride/1","descriptionPlain":"Build systems","categories":{"location":"China","team":"Campus Recruiting","commitment":"Full-time"}},
+             {"id":"2","text":"Marketing Intern","hostedUrl":"https://jobs.lever.co/weride/2","descriptionPlain":"Marketing","categories":{"location":"Singapore"}},
+             {"id":"3","text":"Software Engineer","hostedUrl":"https://jobs.lever.co/weride/3","descriptionPlain":"Build systems","categories":{"location":"China"}}]
+            """, "weride");
+        var batch = source.fetchChanges(null);
+        assertThat(source.id()).isEqualTo("lever-weride");
+        assertThat(batch.jobs()).extracting(JobSource.SourceJob::sourceJobId).containsExactly("1");
+        assertThat(batch.jobs().getFirst().requirements()).contains("China", "Campus Recruiting", "Full-time");
+    }
+    @Test void chineseTechnicalCampusRolesAndAllSourceLocationsAreRetained() {
+        var source = new LeverJobSource(new JsonMapper(), uri -> """
+            [{"id":"1","text":"软件开发实习生","hostedUrl":"https://jobs.lever.co/weride/1","descriptionPlain":"开发","categories":{"location":"杭州","allLocations":["杭州","苏州"]}},
+             {"id":"2","text":"算法工程师（校招）","hostedUrl":"https://jobs.lever.co/weride/2","descriptionPlain":"算法","categories":{"location":"成都"}},
+             {"id":"3","text":"Software Engineer Intern","hostedUrl":"https://jobs.lever.co/weride/3","descriptionPlain":"Build","categories":{"location":"Unknown"}}]
+            """, "weride");
+        var jobs = source.fetchChanges(null).jobs();
+        assertThat(jobs).extracting(JobSource.SourceJob::sourceJobId).containsExactly("1", "2", "3");
+        assertThat(jobs.getFirst().requirements()).contains("杭州", "苏州");
+        assertThat(jobs.get(2).requirements()).contains("Unknown");
+    }
+    @Test void preservesSalaryRangeAndGenerationVeevaTechnicalConsulting() {
+        var source = new LeverJobSource(new JsonMapper(), uri -> """
+            [{"id":"a","text":"Associate Consultant - Entry-Level Technology Consulting","descriptionPlain":"Technology consulting","hostedUrl":"https://jobs.lever.co/veeva/a","categories":{"team":"Generation Veeva - APAC","location":"China - Shanghai"},"salaryRange":{"min":100,"max":200,"currency":"CNY","interval":"month"},"salaryDescriptionPlain":"Before tax"}]
+            """, "veeva");
+        assertThat(source.fetchChanges(null).jobs().getFirst().requirements()).contains("Compensation: CNY 100 - 200 month", "Before tax");
+    }
+    @Test void includesVeevaImplementationConsultantIntern() {
+        var source = new LeverJobSource(new JsonMapper(), uri -> """
+            [{"id":"bd55ddbb-577f-4961-aeeb-c3736af0b110","text":"Implementation Consultant Intern","descriptionPlain":"Implement software applications","hostedUrl":"https://jobs.lever.co/veeva/bd55ddbb-577f-4961-aeeb-c3736af0b110","categories":{"location":"China - Shanghai","team":"Generation Veeva - APAC","department":"Generation Veeva","commitment":"Internship"}}]
+            """, "veeva");
+        assertThat(source.fetchChanges(null).jobs()).hasSize(1);
+    }
+    @Test void veevaShanghaiTechnicalInternIsIncluded() {
+        var urls = new ArrayList<String>();
+        var source = new LeverJobSource(new JsonMapper(), uri -> {
+            urls.add(uri.toString());
+            return """
+              [{"id":"a","text":"Intern Technical Consultant","descriptionPlain":"Learn implementation","hostedUrl":"https://jobs.lever.co/veeva/a","categories":{"location":"China - Shanghai"}}]
+              """;
+        }, "veeva");
+        assertThat(source.fetchChanges(null).jobs()).hasSize(1);
+        assertThat(urls).containsExactly("https://api.lever.co/v0/postings/veeva?mode=json&skip=0&limit=100");
+    }
     @Test void malformedOrUntrustedResponseFailsTheWholeBatch() {
         var source = new LeverJobSource(new JsonMapper(), uri -> "[{\"id\":\"1\",\"text\":\"Intern\",\"descriptionPlain\":\"work\",\"hostedUrl\":\"https://evil.example/1\"}]");
         assertThatThrownBy(() -> source.fetchChanges(null)).isInstanceOf(IllegalStateException.class);
@@ -60,7 +105,9 @@ class LeverJobSourceTest {
     @Test void preservesAdditionalTextAndDoesNotInferClosureFromShortPage() {
         var source = new LeverJobSource(new JsonMapper(), uri -> "[{\"id\":\"1\",\"text\":\"Intern\",\"hostedUrl\":\"https://jobs.lever.co/getwingapp/1\",\"descriptionPlain\":\"Main\",\"additionalPlain\":\"Must be a student\"}]");
         assertThat(source.completeSnapshot()).isFalse();
-        assertThat(source.fetchChanges(null).jobs().getFirst().requirements()).contains("Main", "Must be a student");
+        var batch = source.fetchChanges(null);
+        assertThat(batch.completeSnapshot()).isFalse();
+        assertThat(batch.jobs().getFirst().requirements()).contains("Main", "Must be a student");
     }
     @Test void locationAloneDoesNotQualifyAsJobContent() {
         var source = new LeverJobSource(new JsonMapper(), uri -> "[{\"id\":\"1\",\"text\":\"Intern\",\"hostedUrl\":\"https://jobs.lever.co/getwingapp/1\",\"categories\":{\"location\":\"Shanghai\"}}]");

@@ -22,11 +22,16 @@ class LeverJobSource implements JobSource {
     interface Transport { String get(URI uri) throws Exception; }
     private final JsonMapper json;
     private final Transport transport;
+    private final String board;
 
     @org.springframework.beans.factory.annotation.Autowired
     LeverJobSource(JsonMapper json) { this(json, LeverJobSource::get); }
-    LeverJobSource(JsonMapper json, Transport transport) { this.json = json; this.transport = transport; }
-    public String id() { return "lever-getwingapp"; }
+    LeverJobSource(JsonMapper json, Transport transport) { this(json, transport, "getwingapp"); }
+    LeverJobSource(JsonMapper json, Transport transport, String board) {
+        if (!Set.of("getwingapp", "weride", "veeva").contains(board)) throw new IllegalArgumentException("Unknown board");
+        this.json = json; this.transport = transport; this.board = board;
+    }
+    public String id() { return "lever-" + board; }
     public boolean authorized() { return true; }
     public boolean tracksMissingForVerification() { return true; }
     public boolean completeSnapshot() { return false; }
@@ -36,21 +41,41 @@ class LeverJobSource implements JobSource {
         var jobs = new ArrayList<SourceJob>();
         try {
             for (int page = 0; page < MAX_PAGES; page++) {
-                var uri = URI.create("https://api.lever.co/v0/postings/getwingapp?mode=json&skip=" + page * PAGE_SIZE + "&limit=" + PAGE_SIZE);
+                var uri = URI.create("https://api.lever.co/v0/postings/" + board + "?mode=json&skip=" + page * PAGE_SIZE + "&limit=" + PAGE_SIZE);
                 JsonNode data = json.readTree(transport.get(uri));
                 if (data == null || !data.isArray() || data.size() > PAGE_SIZE) throw new IllegalStateException("Invalid Lever response");
                 for (var item : data) {
                     String title = required(item, "text");
-                    if (!title.toLowerCase(Locale.ROOT).matches(".*\\b(intern|internship|graduate|campus)\\b.*")) continue;
+                    var categories = item.path("categories");
+                    if (!eligible(title, categories)) continue;
                     String id = required(item, "id"), description = item.path("descriptionPlain").asText(""), url = required(item, "hostedUrl");
                     URI link = URI.create(url);
                     if (!"https".equals(link.getScheme()) || !"jobs.lever.co".equals(link.getHost()) || link.getUserInfo() != null
-                            || !link.getPath().equals("/getwingapp/" + id)) throw new IllegalStateException("Invalid Lever posting URL");
-                    var categories = item.path("categories");
+                            || !link.getPath().equals("/" + board + "/" + id)) throw new IllegalStateException("Invalid Lever posting URL");
                     String location = categories.path("location").asText("");
                     StringBuilder raw = new StringBuilder();
-                    if (!location.isBlank()) raw.append("Location: ").append(location).append("\n\n");
-                    raw.append(description);
+                    if (!location.isBlank()) raw.append("Location: ").append(location.replace("\n", " ")).append("\n");
+                    for (String field : new String[]{"team", "department", "commitment"}) {
+                        String value = categories.path(field).asText("");
+                        if (!value.isBlank()) raw.append(field).append(": ").append(value).append("\n");
+                    }
+                    for (var otherLocation : categories.path("allLocations")) {
+                        if (otherLocation.isString() && !otherLocation.asText().isBlank() && !otherLocation.asText().equals(location))
+                            raw.append("Location: ").append(otherLocation.asText()).append("\n");
+                    }
+                    for (String field : new String[]{"country", "workplaceType"}) {
+                        String value = item.path(field).asText("");
+                        if (!value.isBlank()) raw.append(field).append(": ").append(value).append("\n");
+                    }
+                    var salary = item.path("salaryRange");
+                    String min = salary.path("min").asText(""), max = salary.path("max").asText("");
+                    if (!min.isBlank() || !max.isBlank()) {
+                        String currency = salary.path("currency").asText(""), interval = salary.path("interval").asText("");
+                        raw.append("Compensation: ").append((currency + " " + min + (!min.isBlank() && !max.isBlank() ? " - " : "") + max + " " + interval).trim()).append("\n");
+                    }
+                    String salaryDescription = item.path("salaryDescriptionPlain").asText("");
+                    if (!salaryDescription.isBlank()) raw.append("Compensation: ").append(salaryDescription.replace("\n", " ")).append("\n");
+                    raw.append("\n").append(description);
                     String additional = item.path("additionalPlain").asText("");
                     if (!additional.isBlank()) raw.append("\n\n").append(additional);
                     boolean hasContent = !description.isBlank() || !additional.isBlank();
@@ -64,10 +89,18 @@ class LeverJobSource implements JobSource {
                     if (!hasContent) throw new IllegalStateException("Empty Lever description");
                     jobs.add(new SourceJob(id, title, raw.toString(), url));
                 }
-                if (data.size() < PAGE_SIZE) return new SourceBatch(null, jobs, page == 0);
+                if (data.size() < PAGE_SIZE) return new SourceBatch(null, jobs, false);
             }
             throw new IllegalStateException("Lever board exceeds page limit");
         } catch (Exception e) { throw new IllegalStateException("Lever board fetch failed", e); }
+    }
+    private boolean eligible(String title, JsonNode categories) {
+        String name = title.toLowerCase(Locale.ROOT);
+        if (board.equals("getwingapp")) return name.matches(".*\\b(intern|internship|graduate|campus)\\b.*");
+        String category = (categories.path("team").asText("") + " " + categories.path("commitment").asText("")).toLowerCase(Locale.ROOT);
+        boolean earlyCareer = (name + " " + category).matches(".*(\\b(intern|internship|graduate|graduates|grads|campus)\\b|实习|校招|应届|毕业生|generation veeva|entry.level).*");
+        boolean technical = (name + " " + category).matches(".*(software|engineer|technical|technology|implementation consultant|developer|algorithm|data|machine learning|artificial intelligence|\\bai\\b|软件|开发|算法|工程师|技术|数据|人工智能|机器学习|研发|测试|运维|前端|后端|计算机).*");
+        return earlyCareer && technical;
     }
     private static String required(JsonNode node, String key) {
         var value = node.path(key);

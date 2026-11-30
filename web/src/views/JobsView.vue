@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, errorMessage } from '../api'
 import { jobFreshnessLabel } from '../jobFreshness.mjs'
+import { sourceDetails } from '../jobSourceDetails.mjs'
 import { reassessmentLabel, jobReassessments, diagnosisReassessments, orderedReassessments, reassessmentTime } from '../challengeDisplay.mjs'
 import { createJobLoadGuard } from '../jobLoadGuard.mjs'
 import { account } from '../session'
@@ -292,6 +293,9 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
           <p v-for="finding in analyses[job.id].findings" :key="finding.requirement">{{ finding.requirement }} · {{ ({ SUPPORTED: 'AI 关联通过证据，关联待核验', SELF_REPORTED: '简历自述，待验证', PENDING: '待验证', MISSING: '暂无依据' } as Record<string,string>)[finding.status] }}<span v-if="finding.evidenceIds.length"> · {{ finding.status === 'SUPPORTED' ? '通过证据' : '尚需练习的核验证据' }} <a v-for="id in finding.evidenceIds" :key="id" :href="`/api/jobs/personal-analysis/evidence/${id}`" target="_blank" rel="noopener noreferrer">{{ id }} </a></span><span v-if="finding.resumeQuote"> · 简历原文：{{ finding.resumeQuote }}</span></p>
         </div>
       </template>
+      <p>来源地点：{{ sourceDetails(job.sourceId, job.requirements).locations }}</p>
+      <p>来源薪酬字段：{{ sourceDetails(job.sourceId, job.requirements).compensation }}</p>
+      <p>岗位可能包含中国以外的地点；请在来源页面核对地点和薪酬。</p>
       <p style="white-space: pre-wrap">{{ job.requirements }}</p>
       <fieldset :disabled="hintsLoading || !!hintError || Object.values(savingHints).some(Boolean)">
         <legend>条件提示</legend>
