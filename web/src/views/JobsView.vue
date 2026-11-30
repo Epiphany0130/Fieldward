@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, errorMessage } from '../api'
+import { jobFreshnessLabel } from '../jobFreshness.mjs'
 import { reassessmentLabel, jobReassessments, diagnosisReassessments, orderedReassessments, reassessmentTime } from '../challengeDisplay.mjs'
 import { createJobLoadGuard } from '../jobLoadGuard.mjs'
 import { account } from '../session'
 import { scanForOwner } from '../jobScan.mjs'
 import { syncHintDrafts, isHintDirty } from '../hintDrafts.mjs'
-interface Job { id: number; sourceId: string; title: string; requirements: string; sourceUrl: string; verifiedAt: string }
+interface Job { id: number; sourceId: string; title: string; requirements: string; sourceUrl: string; verifiedAt: string; needsVerification: boolean }
 interface Requirement { capabilityId: string | null; title: string; sourceText: string }
 interface Match { status: string; jobVersion: number; evidenceVersion: number; evidenceDigest: string | null; updatedAt: string | null; result: { percent: number | null; matched: { requirement: Requirement; evidenceId: number; sourceType: string; sourceId: string }[]; pending: Requirement[]; missing: Requirement[] } }
 interface Entry { job: Job; match: Match }
@@ -258,7 +259,8 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
         <p v-for="revision in orderedReassessments(jobReassessments(jobChallenges, match.jobVersion), allChallenges)" :key="revision.id">{{ revision.latest ? '最新核验' : '历史核验' }} · {{ reassessmentTime(revision.reassessedAt) }} · 原要求「{{ revision.requirementText }}」：{{ reassessmentLabel(revision.reassessmentRelation!, revision.verificationOutcome) }} 依据核验题「{{ revision.verificationQuestion }}」及反馈「{{ revision.verificationFeedback }}」。</p>
       </section>
       <h2>{{ job.title }}</h2>
-      <p>来源：{{ job.sourceId }} · 核验于 {{ new Date(job.verifiedAt).toLocaleString('zh-CN') }}</p>
+      <p>来源：{{ job.sourceId }} · {{ jobFreshnessLabel(job.verifiedAt, job.needsVerification) }}</p>
+      <p>岗位可能随时变动，请打开来源确认是否仍可投递。</p>
       <p v-if="match.status === 'DIAGNOSIS_REQUIRED'">完成首次诊断后查看能力证据覆盖率。</p>
       <p v-else-if="match.result.percent !== null">AI 估算的能力证据覆盖率：{{ match.result.percent }}% · 岗位版本 {{ match.jobVersion }}</p>
       <p v-else-if="match.status === 'ESTIMATE'">岗位要求与能力证据的关联尚待核验，无法计算覆盖率。</p>

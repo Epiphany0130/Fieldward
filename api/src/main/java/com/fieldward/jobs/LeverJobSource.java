@@ -28,6 +28,7 @@ class LeverJobSource implements JobSource {
     LeverJobSource(JsonMapper json, Transport transport) { this.json = json; this.transport = transport; }
     public String id() { return "lever-getwingapp"; }
     public boolean authorized() { return true; }
+    public boolean tracksMissingForVerification() { return true; }
     public boolean completeSnapshot() { return false; }
     public Set<String> allowedHosts() { return Set.of("jobs.lever.co"); }
 

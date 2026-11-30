@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { api, errorMessage } from '../api'
+import { jobFreshnessLabel } from '../jobFreshness.mjs'
 
-interface Job { id: number; sourceId: string; status: string; title: string; sourceUrl: string; verifiedAt: string }
+interface Job { id: number; sourceId: string; status: string; title: string; sourceUrl: string; verifiedAt: string; needsVerification: boolean }
 const jobs = ref<Job[]>([])
 const sources = ref<string[]>([])
 const loaded = ref(false)
@@ -34,7 +35,7 @@ onMounted(load)
     <ul v-else-if="loaded">
       <li v-for="job in jobs" :key="job.id">
         <a :href="job.sourceUrl" target="_blank" rel="noopener noreferrer">{{ job.title }}</a>
-        · {{ job.sourceId }} · {{ job.status === 'ACTIVE' ? '展示中' : '已下架' }} · 核验于 {{ new Date(job.verifiedAt).toLocaleString('zh-CN') }}
+        · {{ job.sourceId }} · {{ job.status === 'ACTIVE' ? '展示中' : '已下架' }} · {{ jobFreshnessLabel(job.verifiedAt, job.needsVerification) }}
         <button v-if="job.status === 'ACTIVE'" :disabled="busy" @click="remove(job)">下架</button>
       </li>
     </ul>

@@ -21,6 +21,7 @@ public class JobSyncService {
         String cursor = mapper.lockCursor(sourceId);
         JobSource.SourceBatch batch = source.fetchChanges(cursor);
         if (batch == null || batch.jobs() == null) throw new IllegalStateException("Invalid source response");
+        if (source.tracksMissingForVerification()) mapper.markUnseen(sourceId);
         for (var job : batch.jobs()) {
             if (job == null || job.sourceJobId() == null || job.sourceJobId().isBlank() || job.title() == null || job.title().isBlank() || job.requirements() == null || job.sourceUrl() == null) throw new IllegalStateException("Invalid source job");
             if (!JobSourcePolicy.permits(source, job.sourceUrl()))

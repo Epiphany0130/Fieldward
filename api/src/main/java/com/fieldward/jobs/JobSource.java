@@ -5,6 +5,7 @@ import java.util.List;
 public interface JobSource {
     String id();
     boolean authorized();
+    default boolean tracksMissingForVerification() { return false; }
     default boolean completeSnapshot() { return false; }
     java.util.Set<String> allowedHosts();
     SourceBatch fetchChanges(String cursor);

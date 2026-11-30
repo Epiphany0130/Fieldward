@@ -24,6 +24,7 @@ class JobMapper {
             ON CONFLICT (source_id, source_job_id) DO UPDATE SET source_job_id=EXCLUDED.source_job_id
             RETURNING id
             """, Long.class, sourceId, job.sourceJobId());
+        db.update("UPDATE jobs SET needs_verification=false WHERE id=?", id);
         db.update("UPDATE jobs SET status=CASE WHEN status='REMOVED' THEN status WHEN ? THEN 'ACTIVE' ELSE 'SOURCE_CLOSED' END WHERE id=?", job.active(), id);
         db.update("""
             INSERT INTO job_versions(job_id,title,requirements,source_url)
@@ -32,6 +33,9 @@ class JobMapper {
               WHERE title=? AND requirements=? AND source_url=?)
             """, id, job.title(), job.requirements(), job.sourceUrl(), id, job.title(), job.requirements(), job.sourceUrl());
         db.update("UPDATE job_versions SET verified_at=now() WHERE id=(SELECT id FROM job_versions WHERE job_id=? ORDER BY id DESC LIMIT 1)", id);
+    }
+    void markUnseen(String sourceId) {
+        db.update("UPDATE jobs SET needs_verification=true WHERE source_id=? AND status='ACTIVE'", sourceId);
     }
     void closeMissing(String sourceId, java.util.Set<String> seen) {
         var existing = db.query("SELECT source_job_id FROM jobs WHERE source_id=? AND status='ACTIVE'", (rs, n) -> rs.getString(1), sourceId);
@@ -44,26 +48,30 @@ class JobMapper {
     int remove(long id) { return db.update("UPDATE jobs SET status='REMOVED' WHERE id=?", id); }
     List<JobView> list() {
         return db.query("""
-          SELECT j.id,j.source_id,j.source_job_id,j.status,v.title,v.requirements,v.source_url,v.verified_at
+          SELECT j.id,j.source_id,j.source_job_id,j.status,v.title,v.requirements,v.source_url,v.verified_at,(j.needs_verification OR v.verified_at < now() - interval '2 hours')
           FROM jobs j JOIN LATERAL (SELECT * FROM job_versions WHERE job_id=j.id ORDER BY id DESC LIMIT 1) v ON true
           ORDER BY j.id DESC
-          """, (rs, n) -> new JobView(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getObject(8, java.time.OffsetDateTime.class)));
+          """, (rs, n) -> new JobView(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getObject(8, java.time.OffsetDateTime.class), rs.getBoolean(9)));
     }
     List<JobView> listActive() {
         return db.query("""
-          SELECT j.id,j.source_id,j.source_job_id,j.status,v.title,v.requirements,v.source_url,v.verified_at
+          SELECT j.id,j.source_id,j.source_job_id,j.status,v.title,v.requirements,v.source_url,v.verified_at,(j.needs_verification OR v.verified_at < now() - interval '2 hours')
           FROM jobs j JOIN LATERAL (SELECT * FROM job_versions WHERE job_id=j.id ORDER BY id DESC LIMIT 1) v ON true
           WHERE j.status='ACTIVE' AND EXISTS (SELECT 1 FROM job_sources s WHERE s.id=j.source_id AND s.authorized) ORDER BY j.id DESC
-          """, (rs, n) -> new JobView(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getObject(8, java.time.OffsetDateTime.class)));
+          """, (rs, n) -> new JobView(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getObject(8, java.time.OffsetDateTime.class), rs.getBoolean(9)));
     }
     List<VersionedJob> listActiveVersioned() {
         return db.query("""
-          SELECT j.id,j.source_id,j.source_job_id,j.status,v.title,v.requirements,v.source_url,v.verified_at,v.id
+          SELECT j.id,j.source_id,j.source_job_id,j.status,v.title,v.requirements,v.source_url,v.verified_at,v.id,(j.needs_verification OR v.verified_at < now() - interval '2 hours')
           FROM jobs j JOIN LATERAL (SELECT * FROM job_versions WHERE job_id=j.id ORDER BY id DESC LIMIT 1) v ON true
           WHERE j.status='ACTIVE' AND EXISTS (SELECT 1 FROM job_sources s WHERE s.id=j.source_id AND s.authorized) ORDER BY j.id DESC
-          """, (rs,n) -> new VersionedJob(new JobView(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7),rs.getObject(8,java.time.OffsetDateTime.class)),rs.getLong(9)));
+          """, (rs,n) -> new VersionedJob(new JobView(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7),rs.getObject(8,java.time.OffsetDateTime.class),rs.getBoolean(10)),rs.getLong(9)));
     }
     record VersionedJob(JobView job,long version) {}
     record Cursor(String value) {}
-    record JobView(long id, String sourceId, String sourceJobId, String status, String title, String requirements, String sourceUrl, java.time.OffsetDateTime verifiedAt) {}
+    record JobView(long id, String sourceId, String sourceJobId, String status, String title, String requirements, String sourceUrl, java.time.OffsetDateTime verifiedAt, boolean needsVerification) {
+        JobView(long id, String sourceId, String sourceJobId, String status, String title, String requirements, String sourceUrl, java.time.OffsetDateTime verifiedAt) {
+            this(id, sourceId, sourceJobId, status, title, requirements, sourceUrl, verifiedAt, true);
+        }
+    }
 }
