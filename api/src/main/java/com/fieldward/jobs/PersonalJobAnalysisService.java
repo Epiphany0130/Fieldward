@@ -31,7 +31,7 @@ class PersonalJobAnalysisService {
         this.db=db; this.json=json; this.model=model; this.credits=credits; this.tx=tx; this.sources=sources; this.dailyLimit=dailyLimit; this.enabled=enabled;
     }
     record Evidence(long id,String capabilityId,String sourceType,String sourceId,String outcome) {}
-    record Input(long account,long version,long resumeVersion,String evidenceVersion,String job,String resume,List<Evidence> evidence) {}
+    record Input(long account,long version,long resumeVersion,String evidenceVersion,String legacyEvidenceVersion,String job,String resume,List<Evidence> evidence) {}
     record Claim(long id,UUID token,Input input,PersonalJobAnalysis.Result existing,boolean freeUpgrade) {}
     private ResponseStatusException conflict(String message) { return new ResponseStatusException(HttpStatus.CONFLICT,message); }
     private Input input(long account,long version) {
@@ -47,11 +47,14 @@ class PersonalJobAnalysisService {
         var resumes=db.query("SELECT version,content::text FROM resume_versions WHERE account_id=? ORDER BY version DESC LIMIT 1",(r,n)->new Object[]{r.getLong(1),r.getString(2)},account);
         long resumeVersion=resumes.isEmpty()?0:(long)resumes.getFirst()[0]; String resume=resumes.isEmpty()?"":(String)resumes.getFirst()[1];
         var evidence=db.query("SELECT id,capability_id,source_type,source_id,outcome FROM capability_evidence WHERE account_id=? ORDER BY id",(r,n)->new Evidence(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),account);
-        String evidenceVersion;
-        try { evidenceVersion=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(evidence))); }
-        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
         if (jobs.getFirst()[0].length()>30000 || resume.length()>40000 || evidence.size()>500) throw conflict("分析材料过长");
-        return new Input(account,version,resumeVersion,evidenceVersion,jobs.getFirst()[0],resume,evidence);
+        String evidenceVersion = evidenceDigest(effectiveEvidence(evidence));
+        String legacyEvidenceVersion = evidenceDigest(evidence);
+        return new Input(account,version,resumeVersion,evidenceVersion,legacyEvidenceVersion,jobs.getFirst()[0],resume,evidence);
+    }
+    private String evidenceDigest(List<Evidence> evidence) {
+        try { return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(evidence))); }
+        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
     private boolean eligible(long account) {
         return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM accounts WHERE id=? AND enabled AND role='STUDENT')",Boolean.class,account));
@@ -67,7 +70,7 @@ class PersonalJobAnalysisService {
         tx.executeWithoutResult(status -> recoverExpired(account));
         var claim=tx.execute(status -> claim(account,version));
         if (claim.existing()!=null) {
-            var latest=claim.input().evidence().stream().collect(Collectors.toMap(Evidence::capabilityId, e -> e, (a,b) -> a.id()>b.id()?a:b)).values();
+            var latest=effectiveEvidence(claim.input().evidence());
             var valid=latest.stream().filter(e -> "PASSED".equals(e.outcome()) && Set.of("DIAGNOSIS","LEARNING","INTERVIEW").contains(e.sourceType())).collect(Collectors.toMap(Evidence::id,Evidence::capabilityId));
             var needs=latest.stream().filter(e -> "NEEDS_PRACTICE".equals(e.outcome()) && Set.of("DIAGNOSIS","LEARNING","INTERVIEW").contains(e.sourceType())).collect(Collectors.toMap(Evidence::id,Evidence::capabilityId));
             var catalog=new java.util.LinkedHashMap<String,String>();
@@ -77,7 +80,7 @@ class PersonalJobAnalysisService {
         try {
             var input=claim.input();
             if (!eligible(account)) throw conflict("账号不可用");
-            var latest=input.evidence().stream().collect(Collectors.toMap(Evidence::capabilityId, e -> e, (a,b) -> a.id()>b.id()?a:b)).values().stream().sorted(java.util.Comparator.comparingLong(Evidence::id)).toList();
+            var latest=effectiveEvidence(input.evidence());
             var valid=latest.stream().filter(e -> "PASSED".equals(e.outcome()) && Set.of("DIAGNOSIS","LEARNING","INTERVIEW").contains(e.sourceType())).collect(Collectors.toMap(Evidence::id,Evidence::capabilityId));
             var catalog=new java.util.LinkedHashMap<String,String>();
             db.query("SELECT id,title FROM career_capabilities", (org.springframework.jdbc.core.RowCallbackHandler) r -> catalog.put(r.getString(1),r.getString(2)));
@@ -99,6 +102,16 @@ class PersonalJobAnalysisService {
         catch (java.io.IOException | IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"分析结果不可用",e); }
         finally { tx.executeWithoutResult(status -> release(claim)); }
     }
+    private static List<Evidence> effectiveEvidence(List<Evidence> evidence) {
+        // A new self-report cannot invalidate an older verified result before reassessment.
+        // Keep unverified evidence for capabilities with no verified history as model context.
+        return evidence.stream().collect(Collectors.toMap(Evidence::capabilityId, e -> e, (a,b) -> {
+            boolean aVerified=Set.of("DIAGNOSIS","LEARNING","INTERVIEW").contains(a.sourceType());
+            boolean bVerified=Set.of("DIAGNOSIS","LEARNING","INTERVIEW").contains(b.sourceType());
+            if (aVerified != bVerified) return aVerified ? a : b;
+            return a.id() > b.id() ? a : b;
+        })).values().stream().sorted(java.util.Comparator.comparingLong(Evidence::id)).toList();
+    }
     private void recoverExpired(long account) {
         db.queryForObject("SELECT id FROM accounts WHERE id=? FOR NO KEY UPDATE",Long.class,account);
         db.queryForObject("SELECT balance FROM credit_accounts WHERE account_id=? FOR UPDATE",Long.class,account);
@@ -110,11 +123,41 @@ class PersonalJobAnalysisService {
         db.queryForObject("SELECT id FROM accounts WHERE id=? FOR NO KEY UPDATE",Long.class,account);
         db.queryForObject("SELECT balance FROM credit_accounts WHERE account_id=? FOR UPDATE",Long.class,account);
         Input input=input(account,version);
+        // Preserve a previously paid v5 snapshot if the old digest included shadowed
+        // self-reports. The normal v5 upgrade path then recomputes without charging.
+        if (!input.evidenceVersion().equals(input.legacyEvidenceVersion())) {
+            db.update("""
+                UPDATE personal_job_analyses old SET evidence_version=?
+                WHERE old.account_id=? AND old.job_version_id=? AND old.resume_version=?
+                  AND old.evidence_version=? AND old.status='READY' AND old.algorithm_version<6
+                  AND NOT EXISTS (SELECT 1 FROM personal_job_analyses current WHERE current.account_id=old.account_id
+                    AND current.job_version_id=old.job_version_id AND current.resume_version=old.resume_version
+                    AND current.evidence_version=?)
+                """, input.evidenceVersion(),account,version,input.resumeVersion(),input.legacyEvidenceVersion(),input.evidenceVersion());
+        }
         db.update("INSERT INTO personal_job_analyses(account_id,job_version_id,resume_version,evidence_version,status,claim_id,lease_until) VALUES (?,?,?,?,'PROCESSING',?,now()+interval '2 minutes') ON CONFLICT DO NOTHING",account,version,input.resumeVersion(),input.evidenceVersion(),UUID.randomUUID());
         var rows=db.queryForList("SELECT id,status,result::text,claim_id,lease_until,algorithm_version,free_upgrade FROM personal_job_analyses WHERE account_id=? AND job_version_id=? AND resume_version=? AND evidence_version=? FOR UPDATE",account,version,input.resumeVersion(),input.evidenceVersion());
         var row=rows.getFirst(); long id=((Number)row.get("id")).longValue();
-        if ("READY".equals(row.get("status")) && ((Number)row.get("algorithm_version")).intValue() >= 5) return new Claim(id,null,input,PersonalJobAnalysis.hydrate(json.readValue((String)row.get("result"),PersonalJobAnalysis.Result.class),input.resume()),false);
+        if ("READY".equals(row.get("status")) && ((Number)row.get("algorithm_version")).intValue() >= 6) return new Claim(id,null,input,PersonalJobAnalysis.hydrate(json.readValue((String)row.get("result"),PersonalJobAnalysis.Result.class),input.resume()),false);
         boolean upgrade = "READY".equals(row.get("status")) || Boolean.TRUE.equals(row.get("free_upgrade"));
+        if (!upgrade) {
+            // Legacy hashes cannot be reversed to identify a superseded self-report.
+            // Recompute rather than reusing an unrelated profile, with a one-time
+            // free fallback per account, job and resume; persist it for retries.
+            // Directly identifiable v5 snapshots retain their separate free upgrade.
+            int allowance=db.update("""
+                INSERT INTO personal_analysis_legacy_allowances(account_id,job_version_id,resume_version)
+                SELECT ?,?,? WHERE EXISTS (
+                    SELECT 1 FROM personal_job_analyses previous WHERE previous.account_id=?
+                      AND previous.job_version_id=? AND previous.resume_version=?
+                      AND previous.status='READY' AND previous.algorithm_version<6)
+                ON CONFLICT DO NOTHING
+                """,account,version,input.resumeVersion(),account,version,input.resumeVersion());
+            if (allowance == 1) {
+                upgrade=true;
+                db.update("UPDATE personal_job_analyses SET free_upgrade=true WHERE id=?",id);
+            }
+        }
         if ("READY".equals(row.get("status"))) {
             db.update("UPDATE personal_job_analyses SET status='PROCESSING',result=NULL,claim_id=?,lease_until=now()+interval '2 minutes',free_upgrade=true WHERE id=?",UUID.randomUUID(),id);
             row.put("claim_id",null);
@@ -153,7 +196,7 @@ class PersonalJobAnalysisService {
         db.queryForObject("SELECT pg_advisory_xact_lock(3198064,hashint8(?))",Object.class,claim.input().account());
         var current=input(claim.input().account(),claim.input().version());
         if (current.resumeVersion()!=claim.input().resumeVersion() || !current.evidenceVersion().equals(claim.input().evidenceVersion())) throw conflict("材料已更新，请重新分析");
-        int updated=db.update("UPDATE personal_job_analyses SET status='READY',result=CAST(? AS jsonb),claim_id=NULL,lease_until=NULL,algorithm_version=5,free_upgrade=false,updated_at=now() WHERE id=? AND account_id=? AND claim_id=? AND lease_until>now()",json.writeValueAsString(PersonalJobAnalysis.forStorage(result,claim.input().resume())),claim.id(),claim.input().account(),claim.token());
+        int updated=db.update("UPDATE personal_job_analyses SET status='READY',result=CAST(? AS jsonb),claim_id=NULL,lease_until=NULL,algorithm_version=6,free_upgrade=false,updated_at=now() WHERE id=? AND account_id=? AND claim_id=? AND lease_until>now()",json.writeValueAsString(PersonalJobAnalysis.forStorage(result,claim.input().resume())),claim.id(),claim.input().account(),claim.token());
         if (updated!=1) throw conflict("分析已过期");
         if (result.percent()!=null && !claim.freeUpgrade()) credits.settleAi("job-analysis:"+claim.token());
         else credits.releaseIfPresent("job-analysis:"+claim.token());

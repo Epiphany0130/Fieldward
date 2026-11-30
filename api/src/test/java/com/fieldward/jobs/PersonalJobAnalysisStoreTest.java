@@ -34,12 +34,16 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,? ,?,'DIAGNOSIS','PHONE','COMPLETED')",session,account,unique);
         db.update("INSERT INTO diagnosis_reports(session_id,account_id,request_id,input,report) VALUES (?,?,'x','{}','{}')",session,account);
         long evidence=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','lesson','PASSED') RETURNING id",Long.class,account);
+        // A later self-assessment does not supersede an earlier verified outcome.
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','self','PENDING')",account);
         db.update("INSERT INTO resume_versions(account_id,version,content) VALUES (?,1,CAST(? AS jsonb))",account,"{\"text\":\"隐私项目描述\"}");
         var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
         var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
         when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"clauses\":[{\"text\":\"熟悉 SQL\",\"kind\":\"TECHNICAL\"},{\"text\":\"项目经验\",\"kind\":\"PROJECT\"}],\"percent\":100,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"},{\"requirement\":\"项目经验\",\"status\":\"SELF_REPORTED\",\"evidenceIds\":[],\"resumeQuote\":\"隐私项目描述\"}]}"));
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
-        var first=service.analyze(account,version); var cached=service.analyze(account,version);
+        var first=service.analyze(account,version);
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','newer','PENDING')",account);
+        var cached=service.analyze(account,version);
         assertThat(first.percent()).isEqualTo(50);
         assertThat(cached.percent()).isEqualTo(50);
         assertThat(cached.findings().get(1).resumeQuote()).isEqualTo("隐私项目描述");
@@ -64,15 +68,78 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','COMPLETED')",session,account,unique);
         db.update("INSERT INTO diagnosis_reports(session_id,account_id,request_id,input,report) VALUES (?,?,'x','{}','{}')",session,account);
         long evidence=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','lesson','PASSED') RETURNING id",Long.class,account);
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','self','PENDING')",account);
         var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
         var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
         when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"clauses\":[{\"text\":\"熟悉 SQL\",\"kind\":\"TECHNICAL\"}],\"percent\":100,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"}]}"));
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         assertThat(service.analyze(account,version).percent()).isEqualTo(100);
-        db.update("UPDATE personal_job_analyses SET algorithm_version=1 WHERE account_id=?",account);
+        var raw = db.query("SELECT id,capability_id,source_type,source_id,outcome FROM capability_evidence WHERE account_id=? ORDER BY id", (r,n) -> new PersonalJobAnalysisService.Evidence(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)), account);
+        var legacyDigest=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(raw)));
+        db.update("UPDATE personal_job_analyses SET algorithm_version=5,evidence_version=? WHERE account_id=?",legacyDigest,account);
         assertThat(service.analyze(account,version).percent()).isEqualTo(100);
         verify(model,times(2)).completeJson(anyString(),any(),anyInt(),any(),any());
         assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='SETTLED'",Integer.class,account)).isEqualTo(1);
+    }
+
+    @Test void legacyCacheWithNewShadowedSelfReportRecomputesOnceWithoutCharge() throws Exception {
+        String unique=java.util.UUID.randomUUID().toString();
+        long account=db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,'x','x','STUDENT') RETURNING id",Long.class,unique+"@test");
+        db.update("INSERT INTO job_sources(id,name,authorized) VALUES (?,'test',true)",unique);
+        long job=db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES (?,'one') RETURNING id",Long.class,unique);
+        long version=db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'job','熟悉 SQL','https://example.com/job') RETURNING id",Long.class,job);
+        var session=java.util.UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','COMPLETED')",session,account,unique);
+        db.update("INSERT INTO diagnosis_reports(session_id,account_id,request_id,input,report) VALUES (?,?,'x','{}','{}')",session,account);
+        long evidence=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','lesson','PASSED') RETURNING id",Long.class,account);
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','self','PENDING')",account);
+        var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
+        var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"clauses\":[{\"text\":\"熟悉 SQL\",\"kind\":\"TECHNICAL\"}],\"percent\":100,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"}]}"));
+        var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
+        assertThat(service.analyze(account,version).percent()).isEqualTo(100);
+        var raw = db.query("SELECT id,capability_id,source_type,source_id,outcome FROM capability_evidence WHERE account_id=? ORDER BY id", (r,n) -> new PersonalJobAnalysisService.Evidence(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)), account);
+        var legacyDigest=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(raw)));
+        db.update("UPDATE personal_job_analyses SET algorithm_version=5,evidence_version=? WHERE account_id=?",legacyDigest,account);
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','newer','PENDING')",account);
+        assertThat(service.analyze(account,version).percent()).isEqualTo(100);
+        verify(model,times(2)).completeJson(anyString(),any(),anyInt(),any(),any());
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='SETTLED'",Integer.class,account)).isEqualTo(1);
+        // A genuine later assessment requires new analysis and does not reuse the one-time allowance.
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','reassessment','NEEDS_PRACTICE')",account);
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"clauses\":[{\"text\":\"熟悉 SQL\",\"kind\":\"TECHNICAL\"}],\"percent\":0,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"PENDING\",\"evidenceIds\":[],\"resumeQuote\":\"\"}]}"));
+        assertThat(service.analyze(account,version).percent()).isZero();
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='SETTLED'",Integer.class,account)).isEqualTo(2);
+    }
+
+    @Test void legacyFallbackRemainsFreeAfterModelFailureAndRetry() throws Exception {
+        String unique=java.util.UUID.randomUUID().toString();
+        long account=db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,'x','x','STUDENT') RETURNING id",Long.class,unique+"@test");
+        db.update("INSERT INTO job_sources(id,name,authorized) VALUES (?,'test',true)",unique);
+        long job=db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES (?,'one') RETURNING id",Long.class,unique);
+        long version=db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'job','熟悉 SQL','https://example.com/job') RETURNING id",Long.class,job);
+        var session=java.util.UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','COMPLETED')",session,account,unique);
+        db.update("INSERT INTO diagnosis_reports(session_id,account_id,request_id,input,report) VALUES (?,?,'x','{}','{}')",session,account);
+        long evidence=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','lesson','PASSED') RETURNING id",Long.class,account);
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','self','PENDING')",account);
+        var source=mock(JobSource.class); when(source.id()).thenReturn(unique); when(source.authorized()).thenReturn(true); when(source.allowedHosts()).thenReturn(java.util.Set.of("example.com"));
+        var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"clauses\":[{\"text\":\"熟悉 SQL\",\"kind\":\"TECHNICAL\"}],\"percent\":100,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"}]}"));
+        var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
+        assertThat(service.analyze(account,version).percent()).isEqualTo(100);
+        var raw = db.query("SELECT id,capability_id,source_type,source_id,outcome FROM capability_evidence WHERE account_id=? ORDER BY id", (r,n) -> new PersonalJobAnalysisService.Evidence(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)), account);
+        var legacyDigest=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(raw)));
+        db.update("UPDATE personal_job_analyses SET algorithm_version=5,evidence_version=? WHERE account_id=?",legacyDigest,account);
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','newer','PENDING')",account);
+        when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenThrow(new java.io.IOException("temporary"));
+        assertThatThrownBy(() -> service.analyze(account,version)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='SETTLED'",Integer.class,account)).isEqualTo(1);
+        db.update("UPDATE personal_job_analyses SET updated_at=now()-interval '1 hour' WHERE account_id=? AND status='FAILED'",account);
+        doReturn(json.readTree("{\"clauses\":[{\"text\":\"熟悉 SQL\",\"kind\":\"TECHNICAL\"}],\"percent\":100,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"}]}")).when(model).completeJson(anyString(),any(),anyInt(),any(),any());
+        assertThat(service.analyze(account,version).percent()).isEqualTo(100);
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='SETTLED'",Integer.class,account)).isEqualTo(1);
+        verify(model,times(3)).completeJson(anyString(),any(),anyInt(),any(),any());
     }
 
     @Test void descriptiveClausesDoNotReduceScoreAndRemainExcludedOnCacheRead() throws Exception {
