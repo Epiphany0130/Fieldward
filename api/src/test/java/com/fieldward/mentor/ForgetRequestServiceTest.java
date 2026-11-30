@@ -133,7 +133,7 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void firstResumePreviewDisclosesDatabaseCascadeWithoutDeletingOtherData() {
+    void firstResumePreviewReportsOnlyActualDependencies() {
         long owner = account("forget-first-resume"), conversation = conversation(owner);
         long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'retained','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
         long retainedNote = note(conversation, "retained note");
@@ -156,24 +156,51 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
         jdbc.update("INSERT INTO mentor_document_ocr(account_id,sha256,status,attempt,available_at) VALUES (?,?,'PROCESSING',1,now())", owner, "a".repeat(64));
         var proposal = service.propose(owner, "forget", new ForgetRequestService.Scope(List.of(), List.of(), List.of(), List.of(1L)));
         assertThat(proposal.dependencies()).contains(
-                new ForgetRequestService.Dependency("conversation", conversation),
-                new ForgetRequestService.Dependency("turn", turn),
-                new ForgetRequestService.Dependency("note", retainedNote),
-                new ForgetRequestService.Dependency("file", file),
-                new ForgetRequestService.Dependency("side_chat", sideChat),
                 new ForgetRequestService.Dependency("career_assessment", assessment),
                 new ForgetRequestService.Dependency("career_target", owner));
         assertThat(proposal.references()).contains(
                 new ForgetRequestService.Reference("career_skill_session", "[" + assessment + "]", "cascade"),
                 new ForgetRequestService.Reference("direction_change_proposal", "[\"" + proposalId + "\"]", "cascade"),
-                new ForgetRequestService.Reference("resume_evidence_update", "[" + owner + ", \"" + evidenceRequest + "\"]", "restrict"),
-                new ForgetRequestService.Reference("learning_topic_chat", "[" + conversation + ", \"sql\"]", "cascade"),
-                new ForgetRequestService.Reference("interview_topic_chat", "[\"" + session + "\", 0]", "cascade"));
-        assertThat(proposal.sharedSources()).doesNotContain(new ForgetRequestService.SharedSource("file", Long.toString(file)));
-        jdbc.update("UPDATE mentor_document_ocr SET status='READY',body='changed' WHERE account_id=? AND sha256=?", owner, "a".repeat(64));
-        assertThatThrownBy(() -> service.confirm(owner, proposal.id(), proposal.scope(), true))
-                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_main_conversations WHERE id=?", Integer.class, conversation)).isEqualTo(1);
+                new ForgetRequestService.Reference("resume_evidence_update", "[" + owner + ", \"" + evidenceRequest + "\"]", "restrict"));
+        assertThat(proposal.dependencies()).doesNotContain(
+                new ForgetRequestService.Dependency("conversation", conversation),
+                new ForgetRequestService.Dependency("turn", turn),
+                new ForgetRequestService.Dependency("note", retainedNote),
+                new ForgetRequestService.Dependency("file", file),
+                new ForgetRequestService.Dependency("side_chat", sideChat));
+        assertThat(proposal.references()).noneMatch(r -> r.type().equals("learning_topic_chat") || r.type().equals("interview_topic_chat"));
+    }
+
+    @Test
+    void deletingFirstResumePreservesConversationAndItsUnselectedContents() {
+        long owner = account("forget-preserve-conversation"), conversation = conversation(owner);
+        long retainedNote = note(conversation, "retained");
+        long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,?,'retained','INTERRUPTED',1) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID());
+        long file = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'retained.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), "a".repeat(64));
+        long sideChat = jdbc.queryForObject("INSERT INTO mentor_side_chats(conversation_id,title) VALUES (?,'retained') RETURNING id", Long.class, conversation);
+        jdbc.update("INSERT INTO learning_topic_chats(conversation_id,capability_id,side_chat_id) VALUES (?,'sql',?)", conversation, sideChat);
+        jdbc.update("DELETE FROM resume_versions WHERE account_id=? AND version=1", owner);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_main_conversations WHERE id=? AND first_resume_version IS NULL", Integer.class, conversation)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_memory_notes WHERE id=?", Integer.class, retainedNote)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_turns WHERE id=?", Integer.class, turn)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_files WHERE id=?", Integer.class, file)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM learning_topic_chats WHERE side_chat_id=?", Integer.class, sideChat)).isEqualTo(1);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired WorkspaceController workspaceController;
+    @org.springframework.beans.factory.annotation.Autowired CareerPlans careerPlans;
+
+    @Test
+    void workspaceStillExposesConversationAfterLastResumeIsDeleted() {
+        long owner = account("forget-workspace"), conversation = conversation(owner);
+        jdbc.update("DELETE FROM resume_versions WHERE account_id=?", owner);
+        var principal = org.mockito.Mockito.mock(com.fieldward.account.AccountPrincipal.class);
+        org.mockito.Mockito.when(principal.accountId()).thenReturn(owner);
+        var state = workspaceController.workspace(principal);
+        assertThat(state.workspace()).isNotNull();
+        assertThat(state.workspace().conversationId()).isEqualTo(Long.toString(conversation));
+        assertThat(state.workspace().latestResumeVersion()).isNull();
+        assertThat(careerPlans.state(owner).resumeVersion()).isNull();
     }
 
     @Test
@@ -209,9 +236,8 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
                     assertThat(rows.getInt(1)).isEqualTo(1);
                 }
                 try (var check = connection.prepareStatement(ForgetRequestService.CROSS_ACCOUNT_SKILL_DEPENDENCY)) {
-                    for (long[] input : new long[][] {{1, 2, 1}, {2, 1, 1}, {1, 1, 0}, {2, 2, 0}}) {
+                    for (long[] input : new long[][] {{1, 2, 1}, {2, 1, 0}, {1, 1, 0}, {2, 2, 0}}) {
                         check.setLong(1, input[0]); check.setLong(2, input[1]);
-                        check.setLong(3, input[0]); check.setLong(4, input[1]);
                         try (var rows = check.executeQuery()) {
                             rows.next();
                             assertThat(rows.getBoolean(1)).isEqualTo(input[2] == 1);

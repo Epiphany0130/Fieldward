@@ -47,9 +47,9 @@ interface ResumeVersionMapper {
 
     @Select(value = """
             INSERT INTO resume_versions (account_id, version, draft_revision, content, upload_request_id)
-            SELECT #{accountId}, COALESCE(MAX(version), 0) + 1, #{revision}, CAST(#{content} AS jsonb),
+            SELECT #{accountId}, resume_version_high_water + 1, #{revision}, CAST(#{content} AS jsonb),
                    CAST(#{requestId} AS uuid)
-            FROM resume_versions WHERE account_id = #{accountId}
+            FROM accounts WHERE id = #{accountId}
             RETURNING
             """ + COLUMNS, affectData = true)
     Submission insert(@Param("accountId") long accountId, @Param("revision") Long revision,

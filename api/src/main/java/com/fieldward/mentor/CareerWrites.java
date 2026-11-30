@@ -62,7 +62,7 @@ class CareerWrites {
         expiredCredits.recover(accountId);
         if (careers.lockAccount(accountId) == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var workspace = conversations.findWorkspace(accountId);
-        if (workspace == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "请先创建或上传正式简历");
+        if (workspace == null || workspace.latestResumeVersion() == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "请先创建或上传正式简历");
         if (workspace.latestResumeVersion() != version) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "简历已有新版本，请刷新后再分析");
         }
@@ -116,7 +116,7 @@ class CareerWrites {
         var active = careers.current(assessment.accountId());
         var workspace = conversations.findWorkspace(assessment.accountId());
         if (active == null || active.id() != assessment.id() || workspace == null
-                || workspace.latestResumeVersion() != assessment.resumeVersion()) return;
+                || workspace.latestResumeVersion() == null || workspace.latestResumeVersion() != assessment.resumeVersion()) return;
         careers.finishOnboarding(assessment.accountId());
         if (claim.earlierReport() != null) {
             turns.reviseUnansweredOpening(Long.parseLong(workspace.conversationId()),

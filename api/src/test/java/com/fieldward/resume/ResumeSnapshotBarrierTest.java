@@ -18,6 +18,73 @@ class ResumeSnapshotBarrierTest extends PostgresIntegrationTest {
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
 
     @Test
+    void submittingAfterLastResumeWasDeletedReusesConversation() {
+        long owner = account();
+        long conversation = conversation(owner);
+        jdbc.update("DELETE FROM resume_versions WHERE account_id=?", owner);
+        var submission = submissions.submitUpload(owner, UUID.randomUUID().toString(), upload());
+        assertThat(submission.version()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT id FROM mentor_main_conversations WHERE account_id=?", Long.class, owner)).isEqualTo(conversation);
+        assertThat(jdbc.queryForObject("SELECT first_resume_version FROM mentor_main_conversations WHERE id=?", Long.class, conversation)).isNull();
+    }
+
+    @Test
+    void deletingHighestResumeDoesNotReuseItsVersion() {
+        long owner = account();
+        conversation(owner);
+        assertThat(submissions.submitUpload(owner, UUID.randomUUID().toString(), upload()).version()).isEqualTo(2);
+        jdbc.update("DELETE FROM resume_versions WHERE account_id=? AND version=2", owner);
+        assertThat(submissions.submitUpload(owner, UUID.randomUUID().toString(), upload()).version()).isEqualTo(3);
+    }
+
+    @Test
+    void concurrentResubmissionsAllocateDistinctVersions() throws Exception {
+        long owner = account();
+        conversation(owner);
+        jdbc.update("DELETE FROM resume_versions WHERE account_id=?", owner);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<Long> submit = () -> { start.await(); return submissions.submitUpload(owner, UUID.randomUUID().toString(), upload()).version(); };
+            var one = pool.submit(submit); var two = pool.submit(submit);
+            start.countDown();
+            assertThat(java.util.Set.of(one.get(5, TimeUnit.SECONDS), two.get(5, TimeUnit.SECONDS))).containsExactlyInAnyOrder(2L, 3L);
+        } finally { pool.shutdownNow(); }
+    }
+
+    @Test
+    void migrationSeedsHighWaterFromSurvivingAndOrphanedReferences() throws Exception {
+        try (var connection = java.util.Objects.requireNonNull(jdbc.getDataSource()).getConnection()) {
+            connection.setAutoCommit(false);
+            try (var sql = connection.createStatement()) {
+                sql.execute("CREATE SCHEMA resume_high_water_migration_test");
+                sql.execute("SET LOCAL search_path TO resume_high_water_migration_test");
+                sql.execute("CREATE TABLE accounts (id bigint PRIMARY KEY)");
+                sql.execute("CREATE TABLE resume_versions (account_id bigint NOT NULL, version bigint NOT NULL, PRIMARY KEY(account_id,version))");
+                sql.execute("CREATE TABLE mentor_main_conversations (id bigint PRIMARY KEY, account_id bigint NOT NULL, first_resume_version bigint NOT NULL, FOREIGN KEY(account_id,first_resume_version) REFERENCES resume_versions(account_id,version) ON DELETE CASCADE)");
+                sql.execute("CREATE TABLE mentor_generation_sources (conversation_id bigint NOT NULL, source_type text NOT NULL, source_id text NOT NULL)");
+                sql.execute("CREATE TABLE personal_job_analyses (account_id bigint NOT NULL, resume_version bigint NOT NULL)");
+                sql.execute("INSERT INTO accounts VALUES (1),(2)");
+                sql.execute("INSERT INTO resume_versions VALUES (1,1),(2,5)");
+                sql.execute("INSERT INTO mentor_main_conversations VALUES (10,1,1)");
+                sql.execute("INSERT INTO mentor_generation_sources VALUES (10,'RESUME','12')");
+                sql.execute("INSERT INTO personal_job_analyses VALUES (1,8),(2,9)");
+                try (var stream = java.util.Objects.requireNonNull(getClass().getResourceAsStream("/db/migration/V36__preserve_conversation_when_first_resume_deleted.sql"))) {
+                    sql.execute(new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                }
+                try (var rows = sql.executeQuery("SELECT id,resume_version_high_water FROM accounts ORDER BY id")) {
+                    rows.next(); assertThat(rows.getLong(2)).isEqualTo(12);
+                    rows.next(); assertThat(rows.getLong(2)).isEqualTo(9);
+                }
+                sql.execute("DELETE FROM resume_versions WHERE account_id=1");
+                try (var rows = sql.executeQuery("SELECT resume_version_high_water FROM accounts WHERE id=1")) {
+                    rows.next(); assertThat(rows.getLong(1)).isEqualTo(12);
+                }
+            } finally { connection.rollback(); }
+        }
+    }
+
+    @Test
     void snapshotBlocksUploadForItsAccountButNotAnother() throws Exception {
         long first = account(), second = account();
         long conversation = conversation(first);

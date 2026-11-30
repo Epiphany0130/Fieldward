@@ -10,7 +10,7 @@ import type { CareerAssessment } from '../career'
 interface Workspace {
   conversationId: string
   createdAt: string
-  latestResumeVersion: number
+  latestResumeVersion: number | null
   resumeName: string | null
   careerOnboardingRequired: boolean
 }
@@ -49,7 +49,7 @@ async function loadWorkspace() {
       await router.replace({ name: 'resume-draft' })
       return
     }
-    if (state.workspace.careerOnboardingRequired && state.career?.status !== 'READY') {
+    if (state.workspace.latestResumeVersion !== null && state.workspace.careerOnboardingRequired && state.career?.status !== 'READY') {
       await router.replace({ name: 'career-direction' })
       return
     }
@@ -160,16 +160,17 @@ onBeforeUnmount(() => { active = false })
         <aside class="surface workspace-resume" aria-labelledby="workspace-resume-title">
           <div>
             <h2 id="workspace-resume-title">我的简历</h2>
-            <p>已提交第 {{ workspace.latestResumeVersion }} 版</p>
+            <p v-if="workspace.latestResumeVersion !== null">已提交第 {{ workspace.latestResumeVersion }} 版</p>
+            <p v-else>暂无已提交的简历</p>
             <p v-if="workspace.resumeName" class="workspace-resume-name">{{ workspace.resumeName }}</p>
           </div>
           <div class="workspace-links">
             <RouterLink class="button button-quiet" :to="{ name: 'resume-draft' }">编辑简历</RouterLink>
             <RouterLink class="button button-quiet"
                         :to="{ name: 'resume-upload', query: { from: 'workspace' } }">上传新版本</RouterLink>
-            <RouterLink class="button button-primary"
+            <RouterLink v-if="workspace.latestResumeVersion !== null" class="button button-primary"
                         :to="{ name: 'resume-final', query: { version: String(workspace.latestResumeVersion) } }">查看成稿</RouterLink>
-            <RouterLink v-if="!report" class="button button-quiet"
+            <RouterLink v-if="!report && workspace.latestResumeVersion !== null" class="button button-quiet"
                         :to="{ name: 'career-direction', query: { change: '1' } }">选择求职方向</RouterLink>
           </div>
           <section class="side-chats" aria-labelledby="side-heading">

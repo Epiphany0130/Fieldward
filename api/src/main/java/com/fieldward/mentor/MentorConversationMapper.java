@@ -10,7 +10,8 @@ import org.apache.ibatis.annotations.Select;
 public interface MentorConversationMapper {
     @Insert("""
             INSERT INTO mentor_main_conversations (account_id, first_resume_version)
-            VALUES (#{accountId}, #{firstVersion})
+            VALUES (#{accountId}, CASE WHEN #{firstVersion} = 1 THEN 1 ELSE NULL END)
+            ON CONFLICT (account_id) DO NOTHING
             """)
     void createMain(@Param("accountId") long accountId, @Param("firstVersion") long firstVersion);
 
@@ -20,17 +21,17 @@ public interface MentorConversationMapper {
                    COALESCE(latest.content -> 'profile' ->> 'name', upload.file_name) AS resume_name,
                    conversation.career_onboarding_required
             FROM mentor_main_conversations conversation
-            CROSS JOIN LATERAL (
+            LEFT JOIN LATERAL (
                 SELECT version, content, upload_request_id FROM resume_versions
                 WHERE account_id = conversation.account_id
                 ORDER BY version DESC LIMIT 1
-            ) latest
+            ) latest ON TRUE
             LEFT JOIN resume_uploads upload ON upload.account_id = conversation.account_id
                                            AND upload.request_id = latest.upload_request_id
             WHERE conversation.account_id = #{accountId}
             """)
     Workspace findWorkspace(long accountId);
 
-    record Workspace(String conversationId, OffsetDateTime createdAt, long latestResumeVersion, String resumeName,
+    record Workspace(String conversationId, OffsetDateTime createdAt, Long latestResumeVersion, String resumeName,
                      boolean careerOnboardingRequired) {}
 }

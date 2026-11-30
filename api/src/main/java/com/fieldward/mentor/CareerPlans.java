@@ -45,7 +45,7 @@ class CareerPlans {
             return new Option(id, rs.getString("title"), rs.getString("description"), rs.getString("roles"),
                     db.queryForList("SELECT title FROM career_route_items WHERE direction_id=? AND version=(SELECT max(version) FROM career_route_versions WHERE direction_id=?) ORDER BY position LIMIT 3", String.class, id, id));
         });
-        if (workspace == null) {
+        if (workspace == null || workspace.latestResumeVersion() == null) {
             return new State(Long.toString(accountId), null, null, false, null, directions, CareerCatalog.SOURCE);
         }
         var document = resumes.catalog(Long.parseLong(workspace.conversationId()), null, 1).getFirst();

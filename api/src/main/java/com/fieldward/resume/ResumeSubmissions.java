@@ -63,9 +63,7 @@ class ResumeSubmissions {
 
     private ResumeVersionMapper.Submission createVersion(long accountId, Long revision, String content, String requestId) {
         var submission = versions.insert(accountId, revision, content, requestId);
-        if (submission.version() == 1) {
-            conversations.createMain(accountId, submission.version());
-        }
+        conversations.createMain(accountId, submission.version());
         return submission;
     }
 
