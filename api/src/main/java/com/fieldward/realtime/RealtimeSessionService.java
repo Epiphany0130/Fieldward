@@ -93,6 +93,48 @@ public class RealtimeSessionService {
             db.update("UPDATE realtime_sessions SET status = 'PAUSED', segment = segment + 1, updated_at = now() WHERE id = ?", id);
         }
     }
+    private void lockDiagnosisOperation(UUID operation) {
+        if (operation == null) throw new IllegalArgumentException("invalid operation");
+        db.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, "diagnosis-operation:" + operation);
+    }
+    @Transactional
+    public long registerDiagnosisOperation(long accountId, UUID id, UUID operation) {
+        lockDiagnosisOperation(operation);
+        var current = read(accountId, id, true);
+        var rows = db.queryForList("SELECT account_id,session_id,epoch,cancelled FROM diagnosis_operations WHERE operation_id=?", operation);
+        if (!rows.isEmpty()) {
+            var row = rows.getFirst();
+            if (((Number) row.get("account_id")).longValue() != accountId || !id.equals(row.get("session_id")) || Boolean.TRUE.equals(row.get("cancelled"))) throw conflict("诊断已变更");
+            return ((Number) row.get("epoch")).longValue();
+        }
+        if (!current.purpose().equals("DIAGNOSIS") || !current.status().equals("ACTIVE")) throw conflict("诊断已变更");
+        long epoch = db.queryForObject("SELECT diagnosis_epoch FROM realtime_sessions WHERE id=?", Long.class, id);
+        if (Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_operations WHERE session_id=? AND epoch=? AND NOT cancelled)", Boolean.class, id, epoch))) throw conflict("诊断已变更");
+        db.update("INSERT INTO diagnosis_operations(operation_id,session_id,account_id,epoch) VALUES (?,?,?,?)", operation, id, accountId, epoch);
+        return epoch;
+    }
+    @Transactional
+    public boolean cancelDiagnosisOperation(long accountId, UUID id, UUID operation) {
+        lockDiagnosisOperation(operation);
+        var current = read(accountId, id, true);
+        if (!current.purpose().equals("DIAGNOSIS")) throw conflict("诊断已变更");
+        var rows = db.queryForList("SELECT account_id,session_id,epoch,cancelled FROM diagnosis_operations WHERE operation_id=?", operation);
+        if (rows.isEmpty()) {
+            db.update("INSERT INTO diagnosis_operations(operation_id,session_id,account_id,cancelled) VALUES (?,?,?,true)", operation, id, accountId);
+            return true;
+        }
+        var row = rows.getFirst();
+        if (((Number) row.get("account_id")).longValue() != accountId || !id.equals(row.get("session_id"))) throw conflict("诊断已变更");
+        if (Boolean.TRUE.equals(row.get("cancelled"))) return true;
+        long epoch = ((Number) row.get("epoch")).longValue();
+        long actual = db.queryForObject("SELECT diagnosis_epoch FROM realtime_sessions WHERE id=?", Long.class, id);
+        if (actual == epoch) {
+            if (Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE session_id=?)", Boolean.class, id))) return false;
+            db.update("UPDATE realtime_sessions SET diagnosis_epoch=diagnosis_epoch+1 WHERE id=?", id);
+        }
+        db.update("UPDATE diagnosis_operations SET cancelled=true WHERE operation_id=?", operation);
+        return true;
+    }
     @Transactional
     public void cancelDiagnosisEpoch(long accountId, UUID id, long epoch) {
         if (epoch < 0) throw new IllegalArgumentException("invalid epoch");

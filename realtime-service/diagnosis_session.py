@@ -70,7 +70,7 @@ def _locked(method):
 
 
 class DiagnosisSession:
-    def __init__(self, secret, api, media_provider, diagnosis_provider, finish_session, clock=time.time, authority=None):
+    def __init__(self, secret, api, media_provider, diagnosis_provider, finish_session, clock=time.time, authority=None, recovery=None):
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise ValueError('invalid secret')
         if not callable(getattr(diagnosis_provider, 'clear', None)):
@@ -85,6 +85,7 @@ class DiagnosisSession:
         self.cleanup_failed = False
         self.secret, self.api, self.media_provider = secret, api, media_provider
         self.authority = authority
+        self.recovery = recovery
         self.bridge = DiagnosisBridge(api, diagnosis_provider)
         self.finish_session, self.clock = finish_session, clock
         self.state = 'new'
@@ -173,12 +174,26 @@ class DiagnosisSession:
                 _used_grants[digest] = expires
         self.state = 'beginning'
         self.begin_identity = (account, session)
+        if self.recovery is not None:
+            self.operation = str(uuid.uuid4())
+            self.recovery.remember(account, session, self.operation)
         def fetch_context():
             try:
+                if self.recovery is not None:
+                    registered = self.api.register_diagnosis_operation(account, session, grant, self.operation)
+                    epoch = registered.get('epoch') if isinstance(registered, dict) else None
+                    if type(epoch) is not int or epoch < 0:
+                        raise ValueError('invalid registration')
                 context = self.api.context(account, session, grant)
+                if self.recovery is not None and (not isinstance(context, dict) or context.get('epoch') != epoch):
+                    raise ValueError('stale context')
             except Exception:
                 with self.lock:
-                    if self.state in ('beginning', 'pending_beginning'):
+                    if self.state in ('beginning', 'pending_beginning') and self.recovery is not None:
+                        self.pending_cancel = (*self.begin_identity, self.operation)
+                        del self.begin_identity
+                        self.state = 'pending_cancel'
+                    elif self.state in ('beginning', 'pending_beginning'):
                         self.pending_unknown = self.begin_identity
                         del self.begin_identity
                         self.state = 'pending_unknown'
@@ -288,6 +303,8 @@ class DiagnosisSession:
         grant = self._external(self.api.completion_grant, self.account, self.session)
         self._check_deadline()
         result = self._external(self.api.report, self.account, self.session, grant, report_event, self.report, self.epoch)
+        if self.recovery is not None:
+            self.recovery.forget(self.operation)
         self.close()
         return result
 
@@ -297,9 +314,19 @@ class DiagnosisSession:
             raise ValueError('invalid cancellation')
         self._check_deadline()
         epoch = self.plan['epoch'] if self.state == 'active' else self.epoch
-        result = self._external(self.api.cancel_diagnosis, self.account, self.session, epoch)
-        if not isinstance(result, dict) or result.get('cancelled') is not True:
+        if self.recovery is not None:
+            result = self._external(self.api.cancel_diagnosis_operation, self.account, self.session, self.operation)
+        else:
+            result = self._external(self.api.cancel_diagnosis, self.account, self.session, epoch)
+        if self.recovery is not None and isinstance(result, dict) and result.get('completed') is True and result.get('cancelled') is not True:
+            self.recovery.forget(self.operation)
+            self.close()
+            raise ValueError('diagnosis already completed')
+        if (not isinstance(result, dict) or result.get('cancelled') is not True
+                or (self.recovery is not None and result.get('completed') is True)):
             raise ValueError('cancellation unconfirmed')
+        if self.recovery is not None:
+            self.recovery.forget(self.operation)
         self.close()
 
     def disconnect(self, expected_generation=None):
@@ -312,6 +339,13 @@ class DiagnosisSession:
         if expected_generation is not None and expected_generation != self.generation:
             return False
         if self.state == 'pending_cancel':
+            return True
+        if self.state == 'beginning' and self.recovery is not None:
+            self.generation += 1
+            self._local.clear_provider = True
+            self.pending_cancel = (*self.begin_identity, self.operation)
+            del self.begin_identity
+            self.state = 'pending_cancel'
             return True
         if self.state == 'beginning':
             self.generation += 1
@@ -329,7 +363,7 @@ class DiagnosisSession:
         if self.state not in ('active', 'pending_finish', 'pending_report'):
             self.close()
             return False
-        identity = (self.account, self.session, self.plan['epoch'] if self.state == 'active' else self.epoch)
+        identity = (self.account, self.session, self.operation if self.recovery is not None else (self.plan['epoch'] if self.state == 'active' else self.epoch))
         self.close()
         self.pending_cancel = identity
         self.state = 'pending_cancel'
@@ -342,18 +376,25 @@ class DiagnosisSession:
         generation, identity = self.generation, self.pending_cancel
         self.lock.release()
         try:
-            result = self.api.cancel_diagnosis(*identity)
+            result = (self.api.cancel_diagnosis_operation(*identity) if self.recovery is not None
+                      else self.api.cancel_diagnosis(*identity))
         except Exception:
             result = None
         finally:
             self.lock.acquire()
         if (self.generation != generation or self.state != 'pending_cancel'
-                or not isinstance(result, dict) or result.get('cancelled') is not True):
+                or not isinstance(result, dict)):
             return False
+        cancelled = result.get('cancelled') is True
+        completed = self.recovery is not None and result.get('completed') is True
+        if cancelled == completed:
+            return False
+        if self.recovery is not None:
+            self.recovery.forget(identity[2])
         del self.pending_cancel
         self.state = 'closed'
         self.close()
-        return True
+        return cancelled
 
     @_locked
     def close(self, expected_generation=None):

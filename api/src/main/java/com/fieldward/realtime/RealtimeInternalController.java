@@ -60,6 +60,23 @@ class RealtimeInternalController {
         authenticate(credential, grant, event.accountId(), event.sessionId());
         return sessions.finishDiagnosisAtEpoch(event.accountId(), event.sessionId(), event.requestId(), event.epoch());
     }
+    record DiagnosisOperation(@Positive long accountId, @NotNull UUID sessionId, @NotNull UUID operationId) {}
+    record DiagnosisRegistered(long epoch) {}
+    @PostMapping("/diagnosis-register")
+    DiagnosisRegistered registerDiagnosis(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
+            @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody DiagnosisOperation event) {
+        authenticate(credential, grant, event.accountId(), event.sessionId());
+        return new DiagnosisRegistered(sessions.registerDiagnosisOperation(event.accountId(), event.sessionId(), event.operationId()));
+    }
+    record DiagnosisOperationOutcome(boolean cancelled, boolean completed) {}
+    @PostMapping("/diagnosis-cancel-operation")
+    DiagnosisOperationOutcome cancelDiagnosisOperation(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
+            @Valid @RequestBody DiagnosisOperation event) {
+        if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if (!authorization.serviceCredential(credential)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        boolean cancelled = sessions.cancelDiagnosisOperation(event.accountId(), event.sessionId(), event.operationId());
+        return new DiagnosisOperationOutcome(cancelled, !cancelled);
+    }
     record CancelDiagnosis(@Positive long accountId, @NotNull UUID sessionId, @NotNull @PositiveOrZero Long epoch) {}
     record DiagnosisCancelled(boolean cancelled) {}
     @PostMapping("/diagnosis-cancel")

@@ -59,3 +59,11 @@ class JavaApi:
     def cancel_diagnosis(self, account, session, epoch):
         return self._request('/diagnosis-cancel', None, {'accountId': account, 'sessionId': session,
                              'epoch': epoch})
+
+    def register_diagnosis_operation(self, account, session, grant, operation):
+        return self._request('/diagnosis-register', grant, {'accountId': account, 'sessionId': session,
+                             'operationId': operation})
+
+    def cancel_diagnosis_operation(self, account, session, operation):
+        return self._request('/diagnosis-cancel-operation', payload={'accountId': account, 'sessionId': session,
+                             'operationId': operation})

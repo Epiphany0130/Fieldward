@@ -207,5 +207,83 @@ class DiagnosisReportTest extends PostgresIntegrationTest {
             assertThat(db.queryForObject("SELECT status FROM realtime_sessions WHERE id=?", String.class, session)).isEqualTo("PAUSED");
         } finally { release.countDown(); executor.shutdownNow(); }
     }
+    @Test
+    void cancellationTombstonePreventsLateOperationRegistration() {
+        long owner = account("op-" + UUID.randomUUID());
+        UUID session = UUID.randomUUID(), operation = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        realtimeSessions.cancelDiagnosisOperation(owner, session, operation);
+        realtimeSessions.cancelDiagnosisOperation(owner, session, operation);
+        assertThatThrownBy(() -> realtimeSessions.registerDiagnosisOperation(owner, session, operation))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(db.queryForObject("SELECT diagnosis_epoch FROM realtime_sessions WHERE id=?", Long.class, session)).isZero();
+    }
+    @Test
+    void registeredOperationCancellationIsBoundAndIdempotent() {
+        long owner = account("op-own-" + UUID.randomUUID());
+        long other = account("op-other-" + UUID.randomUUID());
+        UUID session = UUID.randomUUID(), operation = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        assertThat(realtimeSessions.registerDiagnosisOperation(owner, session, operation)).isZero();
+        assertThatThrownBy(() -> realtimeSessions.cancelDiagnosisOperation(other, session, operation))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        realtimeSessions.cancelDiagnosisOperation(owner, session, operation);
+        realtimeSessions.cancelDiagnosisOperation(owner, session, operation);
+        assertThat(db.queryForObject("SELECT diagnosis_epoch FROM realtime_sessions WHERE id=?", Long.class, session)).isEqualTo(1L);
+    }
+    @Test
+    void operationTombstoneIsRemovedWithItsSession() {
+        long owner = account("op-del-" + UUID.randomUUID());
+        UUID session = UUID.randomUUID(), operation = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        realtimeSessions.cancelDiagnosisOperation(owner, session, operation);
+        db.update("DELETE FROM realtime_sessions WHERE id=?", session);
+        assertThat(db.queryForObject("SELECT count(*) FROM diagnosis_operations WHERE operation_id=?", Integer.class, operation)).isZero();
+    }
+    @Test
+    void concurrentLateRegistrationWaitsForTombstone() throws Exception {
+        long owner = account("op-race-" + UUID.randomUUID());
+        UUID session = UUID.randomUUID(), operation = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var cancelled = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var cancel = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                realtimeSessions.cancelDiagnosisOperation(owner, session, operation);
+                cancelled.countDown();
+                try { if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timed out"); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
+            }));
+            assertThat(cancelled.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var register = executor.submit(() -> realtimeSessions.registerDiagnosisOperation(owner, session, operation));
+            assertThatThrownBy(() -> register.get(300, java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+            release.countDown();
+            cancel.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThatThrownBy(() -> register.get(5, java.util.concurrent.TimeUnit.SECONDS)).isInstanceOf(java.util.concurrent.ExecutionException.class).hasCauseInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        } finally { release.countDown(); executor.shutdownNow(); }
+    }
+    @Test
+    void distinctOperationsCannotShareAnEpoch() {
+        long owner = account("op-share-" + UUID.randomUUID());
+        UUID session = UUID.randomUUID(), first = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        realtimeSessions.registerDiagnosisOperation(owner, session, first);
+        assertThatThrownBy(() -> realtimeSessions.registerDiagnosisOperation(owner, session, UUID.randomUUID()))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        realtimeSessions.cancelDiagnosisOperation(owner, session, first);
+        assertThat(realtimeSessions.registerDiagnosisOperation(owner, session, UUID.randomUUID())).isEqualTo(1L);
+    }
+    @Test
+    void operationRecoveryReportsCommittedResultWithoutClaimingCancellation() {
+        long owner = account("op-done-" + UUID.randomUUID());
+        UUID session = UUID.randomUUID(), operation = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        realtimeSessions.registerDiagnosisOperation(owner, session, operation);
+        db.update("INSERT INTO diagnosis_reports(session_id,account_id,request_id,input,report) VALUES (?,?,?,CAST('{}' AS jsonb),CAST('{}' AS jsonb))", session, owner, "report");
+        assertThat(realtimeSessions.cancelDiagnosisOperation(owner, session, operation)).isFalse();
+        assertThat(realtimeSessions.cancelDiagnosisOperation(owner, session, operation)).isFalse();
+        assertThat(db.queryForObject("SELECT diagnosis_epoch FROM realtime_sessions WHERE id=?", Long.class, session)).isZero();
+    }
     private long account(String name) { return db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,?, 'fixture','STUDENT') RETURNING id", Long.class, name+"@test.invalid", name); }
 }

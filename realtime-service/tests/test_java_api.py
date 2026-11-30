@@ -53,6 +53,18 @@ class JavaApiTest(unittest.TestCase):
         self.assertEqual(json.loads(first.data)['epoch'], 9)
         self.assertEqual(json.loads(second.data)['epoch'], 9)
         self.assertIsNone(second.get_header('X-realtime-grant'))
+    def test_operation_registration_and_cancellation_contract(self):
+        session, operation = '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002'
+        self.api.register_diagnosis_operation(3, session, 'grant', operation)
+        self.api.cancel_diagnosis_operation(3, session, operation)
+        first, second = [item[0] for item in self.fake.requests]
+        self.assertTrue(first.full_url.endswith('/diagnosis-register'))
+        self.assertTrue(second.full_url.endswith('/diagnosis-cancel-operation'))
+        self.assertEqual(first.get_header('X-realtime-grant'), 'grant')
+        self.assertIsNone(second.get_header('X-realtime-grant'))
+        self.assertEqual(json.loads(first.data), json.loads(second.data))
+        self.assertEqual(json.loads(second.data)['operationId'], operation)
+
     def test_disabled_error_is_propagated_without_retry(self):
         self.fake.fail = HTTPError('http://127.0.0.1', 503, 'disabled', {}, io.BytesIO())
         with self.assertRaises(HTTPError) as error: self.api.completion_grant(3, 's')

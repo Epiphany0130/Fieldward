@@ -80,6 +80,27 @@ class RealtimeInternalControllerTest {
         var disabled = new RealtimeInternalController(sessions, auth, null, reports, false);
         assertThatThrownBy(() -> disabled.cancelDiagnosis(secret, event)).isInstanceOf(ResponseStatusException.class);
     }
+    @Test void diagnosisOperationsRequireServiceCredentialAndRegistrationGrant() {
+        var sessions = mock(RealtimeSessionService.class);
+        String secret = "01234567890123456789012345678901";
+        var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UUID id = UUID.randomUUID(), operation = UUID.randomUUID();
+        var event = new RealtimeInternalController.DiagnosisOperation(42, id, operation);
+        var disabled = new RealtimeInternalController(sessions, auth, false);
+        assertThatThrownBy(() -> disabled.registerDiagnosis(secret, auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> disabled.cancelDiagnosisOperation(secret, event)).isInstanceOf(ResponseStatusException.class);
+        var enabled = new RealtimeInternalController(sessions, auth, true);
+        assertThatThrownBy(() -> enabled.registerDiagnosis(secret, auth.issue(43,id), event)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> enabled.registerDiagnosis("wrong", auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> enabled.cancelDiagnosisOperation("wrong", event)).isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(sessions);
+        when(sessions.registerDiagnosisOperation(42,id,operation)).thenReturn(3L);
+        assertThat(enabled.registerDiagnosis(secret, auth.issue(42,id), event).epoch()).isEqualTo(3);
+        when(sessions.cancelDiagnosisOperation(42,id,operation)).thenReturn(true, false);
+        assertThat(enabled.cancelDiagnosisOperation(secret,event).cancelled()).isTrue();
+        assertThat(enabled.cancelDiagnosisOperation(secret,event).completed()).isTrue();
+        verify(sessions, times(2)).cancelDiagnosisOperation(42,id,operation);
+    }
     @Test void requiresServiceCredentialAndBoundGrant() {
         var service = mock(RealtimeSessionService.class);
         String secret = "01234567890123456789012345678901";

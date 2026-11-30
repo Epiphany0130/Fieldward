@@ -1,0 +1,249 @@
+import os
+import tempfile
+import unittest
+import uuid
+
+from diagnosis_recovery import DiagnosisRecovery
+
+
+class Api:
+    def __init__(self):
+        self.calls = []
+        self.fail = False
+    def cancel_diagnosis_operation(self, account, session, operation):
+        self.calls.append((account, session, operation))
+        if self.fail:
+            raise OSError('unavailable')
+        return {'cancelled': True}
+
+
+class RecoveryTest(unittest.TestCase):
+    def test_restart_retries_only_metadata_and_preserves_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'recovery.sqlite')
+            session, operation = str(uuid.uuid4()), str(uuid.uuid4())
+            store = DiagnosisRecovery(path)
+            store.remember(3, session, operation)
+            store.close()
+            store = DiagnosisRecovery(path)
+            api = Api()
+            api.fail = True
+            self.assertFalse(store.retry_pending(api))
+            api.fail = False
+            self.assertTrue(store.retry_pending(api))
+            self.assertEqual(api.calls, [(3, session, operation)] * 2)
+            self.assertTrue(store.retry_pending(api))
+            store.close()
+            with open(path, 'rb') as f:
+                self.assertNotIn(b'private transcript', f.read())
+    def test_recovery_after_abrupt_process_exit(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'recovery.sqlite')
+            session, operation = str(uuid.uuid4()), str(uuid.uuid4())
+            script = ("import os, sys; from diagnosis_recovery import DiagnosisRecovery; "
+                      "store = DiagnosisRecovery(sys.argv[1]); "
+                      "store.remember(3, sys.argv[2], sys.argv[3]); os._exit(0)")
+            subprocess.run([sys.executable, '-c', script, path, session, operation], check=True)
+            store = DiagnosisRecovery(path)
+            api = Api()
+            self.assertTrue(store.retry_pending(api))
+            self.assertEqual(api.calls, [(3, session, operation)])
+            store.close()
+
+    def test_recovery_does_not_cancel_operations_created_by_live_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = DiagnosisRecovery(os.path.join(directory, 'recovery.sqlite'))
+            store.remember(3, str(uuid.uuid4()), str(uuid.uuid4()))
+            api = Api()
+            self.assertTrue(store.retry_pending(api))
+            self.assertEqual(api.calls, [])
+            store.close()
+
+    def test_unresolved_startup_recovery_blocks_new_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'recovery.sqlite')
+            store = DiagnosisRecovery(path)
+            store.remember(3, str(uuid.uuid4()), str(uuid.uuid4()))
+            store.close()
+            store = DiagnosisRecovery(path)
+            with self.assertRaises(RuntimeError):
+                store.remember(3, str(uuid.uuid4()), str(uuid.uuid4()))
+            self.assertTrue(store.retry_pending(Api()))
+            store.remember(3, str(uuid.uuid4()), str(uuid.uuid4()))
+            store.close()
+
+    def test_rejects_shared_storage_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            os.chmod(directory, 0o755)
+            with self.assertRaises(ValueError):
+                DiagnosisRecovery(os.path.join(directory, 'recovery.sqlite'))
+
+    def test_journal_is_private_during_transaction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'recovery.sqlite')
+            store = DiagnosisRecovery(path)
+            store.db.execute('BEGIN IMMEDIATE')
+            store.db.execute('INSERT INTO pending VALUES (?, ?, ?)', (str(uuid.uuid4()), 3, str(uuid.uuid4())))
+            self.assertTrue(os.path.exists(path + '-journal'))
+            self.assertEqual(os.stat(path + '-journal').st_mode & 0o077, 0)
+            store.db.rollback()
+            store.close()
+
+    def test_storage_files_are_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'recovery.sqlite')
+            store = DiagnosisRecovery(path)
+            store.remember(3, str(uuid.uuid4()), str(uuid.uuid4()))
+            for name in os.listdir(directory):
+                self.assertEqual(os.stat(os.path.join(directory, name)).st_mode & 0o077, 0)
+            store.close()
+
+    def test_recovery_network_call_does_not_hold_store_lock(self):
+        import threading
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'recovery.sqlite')
+            store = DiagnosisRecovery(path)
+            operation = str(uuid.uuid4())
+            store.remember(3, str(uuid.uuid4()), operation)
+            store.close()
+            store = DiagnosisRecovery(path)
+            entered, release = threading.Event(), threading.Event()
+            class Slow(Api):
+                def cancel_diagnosis_operation(self, *args):
+                    entered.set()
+                    release.wait(3)
+                    return {'cancelled': True}
+            thread = threading.Thread(target=store.retry_pending, args=(Slow(),))
+            thread.start()
+            self.assertTrue(entered.wait(1))
+            acquired = store.lock.acquire(timeout=.2)
+            try:
+                self.assertTrue(acquired)
+            finally:
+                if acquired: store.lock.release()
+                release.set()
+                thread.join()
+                store.close()
+
+    def test_conflicting_terminal_response_stays_pending(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'recovery.sqlite')
+            store = DiagnosisRecovery(path)
+            store.remember(3, str(uuid.uuid4()), str(uuid.uuid4()))
+            store.close()
+            store = DiagnosisRecovery(path)
+            class Conflicting(Api):
+                def cancel_diagnosis_operation(self, *args):
+                    return {'cancelled': True, 'completed': True}
+            self.assertFalse(store.retry_pending(Conflicting()))
+            store.close()
+
+    def test_already_completed_is_terminal_but_not_cancellation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'recovery.sqlite')
+            store = DiagnosisRecovery(path)
+            store.remember(3, str(uuid.uuid4()), str(uuid.uuid4()))
+            store.close()
+            store = DiagnosisRecovery(path)
+            class Completed(Api):
+                def cancel_diagnosis_operation(self, *args):
+                    return {'cancelled': False, 'completed': True}
+            self.assertTrue(store.retry_pending(Completed()))
+            store.close()
+
+    def test_exclusive_owner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'recovery.sqlite')
+            first = DiagnosisRecovery(path)
+            with self.assertRaises(BlockingIOError):
+                DiagnosisRecovery(path)
+            first.close()
+            second = DiagnosisRecovery(path)
+            second.close()
+
+class LifecycleRecoveryTest(unittest.TestCase):
+    def test_disconnect_before_late_registration_leaves_tombstone(self):
+        import threading
+        from diagnosis_session import DiagnosisSession
+        from fake_provider import FakeProvider
+        from test_diagnosis_session import Planner, grant
+        class RacingApi(Api):
+            def __init__(self):
+                super().__init__()
+                self.entered, self.release = threading.Event(), threading.Event()
+                self.cancelled = set()
+            def register_diagnosis_operation(self, account, session, token, operation):
+                self.entered.set()
+                self.release.wait(3)
+                if operation in self.cancelled:
+                    raise ValueError('tombstoned')
+                return {'epoch': 0}
+            def cancel_diagnosis_operation(self, account, session, operation):
+                self.cancelled.add(operation)
+                return {'cancelled': True}
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = DiagnosisRecovery(os.path.join(directory, 'outbox'))
+            api, secret, session = RacingApi(), b'x' * 32, str(uuid.uuid4())
+            service = DiagnosisSession(secret, api, FakeProvider(), Planner(), lambda *args: None, recovery=recovery)
+            errors = []
+            def begin():
+                try: service.begin(3, session, grant(secret, 3, session), 'PHONE')
+                except Exception as error: errors.append(error)
+            thread = threading.Thread(target=begin)
+            thread.start()
+            self.assertTrue(api.entered.wait(1))
+            service.disconnect()
+            api.release.set()
+            thread.join(3)
+            self.assertFalse(thread.is_alive())
+            self.assertTrue(errors)
+            self.assertEqual(service.state, 'closed')
+            self.assertEqual(len(api.cancelled), 1)
+            recovery.close()
+
+    def test_completed_outcome_closes_without_claiming_cancellation(self):
+        from diagnosis_session import DiagnosisSession
+        from fake_provider import FakeProvider
+        from test_diagnosis_session import Api as SessionApi, Planner, grant
+        class Completed(SessionApi):
+            def register_diagnosis_operation(self, *args): return {'epoch': 0}
+            def cancel_diagnosis_operation(self, *args): return {'cancelled': False, 'completed': True}
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            recovery = DiagnosisRecovery(path)
+            secret, session = b'x' * 32, str(uuid.uuid4())
+            service = DiagnosisSession(secret, Completed(), FakeProvider(), Planner(), lambda *args: None, recovery=recovery)
+            service.begin(3, session, grant(secret, 3, session), 'PHONE')
+            self.assertFalse(service.disconnect())
+            self.assertTrue(service.is_settled())
+            recovery.close()
+            recovery = DiagnosisRecovery(path)
+            self.assertTrue(recovery.retry_pending(Api()))
+            recovery.close()
+
+    def test_unknown_registration_response_cancels_by_operation(self):
+        from diagnosis_session import DiagnosisSession
+        from fake_provider import FakeProvider
+        from test_diagnosis_session import Planner, grant
+        class LostRegistration(Api):
+            def register_diagnosis_operation(self, account, session, token, operation):
+                self.registered = (account, session, operation)
+                raise OSError('response lost')
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = DiagnosisRecovery(os.path.join(directory, 'outbox'))
+            api = LostRegistration()
+            api.fail = True
+            session, secret = str(uuid.uuid4()), b'x' * 32
+            service = DiagnosisSession(secret, api, FakeProvider(), Planner(), lambda *args: None, recovery=recovery)
+            with self.assertRaises(OSError):
+                service.begin(3, session, grant(secret, 3, session), 'PHONE')
+            self.assertEqual(service.state, 'pending_cancel')
+            self.assertEqual(api.calls[0], api.registered)
+            recovery.close()
+            recovery = DiagnosisRecovery(os.path.join(directory, 'outbox'))
+            api.fail = False
+            self.assertTrue(recovery.retry_pending(api))
+            self.assertEqual(api.calls[-1], api.registered)
+            recovery.close()
