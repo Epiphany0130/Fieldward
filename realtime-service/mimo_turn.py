@@ -49,9 +49,11 @@ class MimoTurnCoordinator:
         self._post, self._timeout = post, timeout
         self._lock = threading.Lock()
         self._active = None
+        self._interrupted = False
 
     def interrupt(self):
         with self._lock:
+            self._interrupted = True
             if self._active is not None:
                 self._active.close()
 
@@ -61,6 +63,9 @@ class MimoTurnCoordinator:
         MimoAdapter._text(prompt)
         adapter = MimoAdapter(self._post, self._timeout)
         with self._lock:
+            if self._interrupted:
+                adapter.close()
+                raise InterruptedError('audio turn interrupted')
             if self._active is not None:
                 raise RuntimeError('turn already active')
             self._active = adapter

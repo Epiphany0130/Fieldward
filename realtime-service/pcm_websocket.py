@@ -1,0 +1,147 @@
+"""Test-only PCM protocol. A caller must inject a local fake coordinator."""
+import asyncio
+import base64
+import json
+import threading
+
+from mimo_turn import TurnError
+from pcm_segment import PcmSegment
+from websocket_transport import WebSocketTransport
+
+
+class PcmWebSocketTransport(WebSocketTransport):
+    def __init__(self, secret, coordinator_factory, clock):
+        super().__init__(secret, None, clock)
+        self.factory = coordinator_factory
+        self._reserved = False
+
+    async def _session(self, reader, writer):
+        segment = coordinator = turn = cancellation = ack_task = None
+        generation = 0
+        owns_slot = False
+        ack_pending = False
+        sequence = 0
+        try:
+            message = await self._read(reader, 5)
+            if message.get('type') != 'open' or message.get('mode') != 'PHONE':
+                raise ValueError
+            _, digest, expires = self._authorize(message)
+            self.used[digest] = expires
+            await self._send(writer, {'type': 'opened', 'capabilities': {'audio': True, 'video': False}})
+
+            async def finish(pcm, current, token, cancelled):
+                nonlocal generation
+                try:
+                    if token != generation:
+                        return
+                    try:
+                        def run_if_active():
+                            if cancelled.is_set():
+                                return None
+                            return current.run(pcm, 'Respond briefly')
+                        result = await asyncio.to_thread(run_if_active)
+                        if result is None:
+                            return
+                    except TurnError as exc:
+                        if token == generation and self.clock() < expires:
+                            await self._send(writer, {'type': 'turn_error', 'stage': exc.stage,
+                                'understanding_usage': exc.understanding_usage, 'tts_usage': exc.tts_usage})
+                        return
+                    except Exception:
+                        if token == generation and self.clock() < expires:
+                            await self._send(writer, {'type': 'turn_error'})
+                        return
+                    if token != generation or self.clock() >= expires:
+                        return
+                    for offset in range(0, len(result.audio), 24000):
+                        if token != generation or self.clock() >= expires:
+                            return
+                        await self._send(writer, {'type': 'audio_chunk', 'sequence': offset // 24000,
+                            'data': base64.b64encode(result.audio[offset:offset + 24000]).decode()})
+                    if token == generation and self.clock() < expires:
+                        await self._send(writer, {'type': 'turn_complete', 'understanding_usage': result.understanding_usage,
+                                                  'tts_usage': result.tts_usage})
+                except ConnectionError:
+                    pass
+                finally:
+                    self._reserved = False
+
+            async def acknowledge_interruption(previous, token):
+                nonlocal ack_pending
+                try:
+                    if previous and not previous.done():
+                        await asyncio.shield(previous)
+                    if token == generation and self.clock() < expires:
+                        ack_pending = False
+                        await self._send(writer, {'type': 'interrupted'})
+                except ConnectionError:
+                    pass
+
+            while True:
+                remaining = expires - self.clock()
+                if remaining <= 0:
+                    raise ValueError
+                message = await self._read(reader, min(remaining, self.idle_timeout))
+                if self.clock() >= expires:
+                    raise ValueError
+                kind = message.get('type')
+                if kind == 'close' and set(message) == {'type'}:
+                    generation += 1
+                    if coordinator:
+                        coordinator.interrupt()
+                    await self._send(writer, {'type': 'closed'})
+                    break
+                if kind == 'pcm_start' and set(message) == {'type', 'encoding', 'sample_rate', 'channels'} and segment is None and (turn is None or turn.done()) and not ack_pending:
+                    if self._reserved:
+                        raise ValueError
+                    segment = PcmSegment(message['encoding'], message['sample_rate'], message['channels'])
+                    self._reserved = owns_slot = True
+                    sequence = 0
+                elif kind == 'pcm_chunk' and set(message) == {'type', 'sequence', 'data'} and segment is not None and type(message['sequence']) is int and message['sequence'] == sequence and isinstance(message['data'], str):
+                    segment.append(base64.b64decode(message['data'], validate=True))
+                    sequence += 1
+                elif kind == 'pcm_end' and set(message) == {'type'} and segment is not None:
+                    pcm = segment.take()
+                    segment = None
+                    coordinator = self.factory()
+                    cancellation = threading.Event()
+                    turn = asyncio.create_task(finish(pcm, coordinator, generation, cancellation))
+                    owns_slot = False
+                elif kind == 'interrupt' and set(message) == {'type'}:
+                    generation += 1
+                    if cancellation:
+                        cancellation.set()
+                    if segment is not None:
+                        segment.clear()
+                        segment = None
+                        self._reserved = owns_slot = False
+                    if coordinator:
+                        coordinator.interrupt()
+                    if ack_task and not ack_task.done():
+                        ack_task.cancel()
+                    ack_pending = True
+                    ack_task = asyncio.create_task(acknowledge_interruption(turn, generation))
+                else:
+                    raise ValueError
+        except (ValueError, TypeError, KeyError, UnicodeError, asyncio.TimeoutError, ConnectionError, json.JSONDecodeError):
+            try:
+                await self._send(writer, {'type': 'error'})
+            except ConnectionError:
+                pass
+        except EOFError:
+            pass
+        finally:
+            generation += 1
+            if cancellation:
+                cancellation.set()
+            if ack_task and not ack_task.done():
+                ack_task.cancel()
+            if segment is not None:
+                segment.clear()
+            if coordinator:
+                coordinator.interrupt()
+            if owns_slot:
+                self._reserved = False
+            # Let a cooperative fake finish without cancelling the executor future.
+            if turn and turn.done():
+                await asyncio.gather(turn, return_exceptions=True)

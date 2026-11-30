@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>本地 PCM 假服务测试</title>
+<h1>本地 PCM 假服务测试</h1><p>仅供本地测试，使用合成回复；不连接真实提供商。浏览器须支持 16 kHz AudioContext。采集按约 256 毫秒分块，首尾可能包含按钮操作区间以外的声音，录音边界不精确。</p>
+<form id="form"><label>端口 <input name="port" type="number" required></label><br><label>账户 ID <input name="account" type="number" required></label><br><label>会话 ID <input name="session" required></label><br><label>一次性授权 <input name="grant" autocomplete="off" required></label><br><button>连接</button></form>
+<button id="start">开始说话</button><button id="end">结束说话</button><button id="interrupt">中断</button><button id="stop">断开</button><p role="status" id="status"></p>
+<script type="module">
+import { PcmClient, makePcmCapture } from './pcm-client.js'
+const status = document.querySelector('#status')
+let url, audio
+const stopAudio = () => { audio?.pause(); audio = undefined; if (url) URL.revokeObjectURL(url); url = undefined }
+const client = new PcmClient({ getMedia: constraints => navigator.mediaDevices.getUserMedia(constraints), makeSocket: address => new WebSocket(address), makeCapture: makePcmCapture, onStatus: text => { status.textContent = text }, stopAudio, playAudio: bytes => { stopAudio(); url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' })); audio = new Audio(url); audio.onended = stopAudio; audio.play().catch(() => { status.textContent = '浏览器阻止了音频播放。' }) } })
+document.querySelector('#form').onsubmit = event => { event.preventDefault(); const data = new FormData(event.target); client.connect({ port: Number(data.get('port')), account: Number(data.get('account')), session: data.get('session'), grant: data.get('grant') }); event.target.elements.grant.value = '' }
+document.querySelector('#start').onclick = () => client.startTurn()
+document.querySelector('#end').onclick = () => client.endTurn()
+document.querySelector('#interrupt').onclick = () => client.interrupt()
+document.querySelector('#stop').onclick = () => client.stop()
+window.addEventListener('pagehide', () => { client.stop() })
+</script></html>

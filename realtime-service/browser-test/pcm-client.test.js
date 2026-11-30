@@ -1,0 +1,122 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { PcmClient } from './pcm-client.js'
+
+test('PCM turn sends explicit format and binary chunks, plays response, releases resources', async () => {
+  let stopped = 0, capture, played
+  const socket = { readyState: 1, sent: [], send(value) { this.sent.push(JSON.parse(value)) }, close() { this.readyState = 3 } }
+  const client = new PcmClient({
+    getMedia: async () => ({ getTracks: () => [{ stop() { stopped++ } }] }),
+    makeSocket: () => socket,
+    makeCapture: async (stream, emit) => (capture = { emit, stop() { stopped++ } }),
+    playAudio: audio => { played = audio }, onStatus: () => {},
+  })
+  await client.connect({ port: 1, account: 1, session: 's', grant: 'g' })
+  socket.onopen()
+  socket.onmessage({ data: JSON.stringify({ type: 'opened' }) })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  client.startTurn()
+  capture.emit(new Uint8Array([1, 2]))
+  client.endTurn()
+  capture.emit(new Uint8Array([3, 4]))
+  assert.deepEqual(socket.sent.slice(1), [
+    { type: 'pcm_start', encoding: 'pcm_s16le', sample_rate: 16000, channels: 1 },
+    { type: 'pcm_chunk', sequence: 0, data: 'AQI=' },
+    { type: 'pcm_chunk', sequence: 1, data: 'AwQ=' }, { type: 'pcm_end' },
+  ])
+  socket.onmessage({ data: JSON.stringify({ type: 'audio_chunk', sequence: 0, data: 'AQI=' }) })
+  socket.onmessage({ data: JSON.stringify({ type: 'turn_complete', understanding_usage: { total_tokens: 2 }, tts_usage: { total_tokens: 3 } }) })
+  assert.deepEqual([...played], [1, 2])
+  client.stop()
+  assert.equal(stopped, 2)
+})
+
+test('late capture initialization is stopped after disconnect', async () => {
+  let resolveCapture, stopped = 0
+  const socket = { readyState: 1, send() {}, close() {} }
+  const client = new PcmClient({ getMedia: async () => ({ getTracks: () => [{ stop() { stopped++ } }] }), makeSocket: () => socket,
+    makeCapture: () => new Promise(resolve => { resolveCapture = resolve }), onStatus: () => {} })
+  await client.connect({ port: 1 })
+  socket.onmessage({ data: '{"type":"opened"}' })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  client.stop()
+  resolveCapture({ stop() { stopped++ } })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(stopped, 2)
+})
+
+test('interrupt suppresses late audio and stops playback', async () => {
+  let capture, stops = 0, plays = 0
+  const socket = { readyState: 1, send() {}, close() {} }
+  const client = new PcmClient({ getMedia: async () => ({ getTracks: () => [] }), makeSocket: () => socket,
+    makeCapture: async () => (capture = { stop() {} }), onStatus() {}, playAudio() { plays++ }, stopAudio() { stops++ } })
+  await client.connect({ port: 1 })
+  socket.onmessage({ data: '{"type":"opened"}' })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  client.startTurn(); client.endTurn(); client.interrupt()
+  socket.onmessage({ data: '{"type":"audio_chunk","sequence":0,"data":"AQI="}' })
+  socket.onmessage({ data: '{"type":"turn_complete"}' })
+  assert.equal(plays, 0)
+  assert.ok(stops >= 1)
+  client.stop()
+})
+
+test('end waits for final capture callback before ending turn', async () => {
+  let emit
+  const socket = { readyState: 1, sent: [], send(v) { this.sent.push(JSON.parse(v)) }, close() {} }
+  const client = new PcmClient({ getMedia: async () => ({ getTracks: () => [] }), makeSocket: () => socket,
+    makeCapture: async (_, cb) => { emit = cb; return { stop() {} } }, onStatus() {} })
+  await client.connect({ port: 1 }); socket.onmessage({ data: '{"type":"opened"}' })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  client.startTurn(); client.endTurn()
+  assert.equal(socket.sent.some(value => value.type === 'pcm_end'), false)
+  emit(new Uint8Array([1, 2]))
+  assert.deepEqual(socket.sent.slice(-2).map(value => value.type), ['pcm_chunk', 'pcm_end'])
+  client.stop()
+})
+
+test('disconnect aborts capture initialization immediately', async () => {
+  let signal
+  const socket = { readyState: 1, send() {}, close() {} }
+  const client = new PcmClient({ getMedia: async () => ({ getTracks: () => [] }), makeSocket: () => socket,
+    makeCapture: (_, __, s) => { signal = s; return new Promise(() => {}) }, onStatus() {} })
+  await client.connect({ port: 1 }); socket.onmessage({ data: '{"type":"opened"}' })
+  client.stop()
+  assert.equal(signal.aborted, true)
+})
+
+test('abort closes AudioContext while resume is pending', async () => {
+  const { makePcmCapture } = await import('./pcm-client.js')
+  const old = globalThis.AudioContext
+  let closes = 0, disconnected = 0
+  class Context {
+    sampleRate = 16000
+    destination = {}
+    createMediaStreamSource() { return { connect() {}, disconnect() { disconnected++ } } }
+    createScriptProcessor() { return { connect() {}, disconnect() { disconnected++ } } }
+    resume() { return new Promise(() => {}) }
+    close() { closes++; return Promise.resolve() }
+  }
+  globalThis.AudioContext = Context
+  try {
+    const abort = new AbortController()
+    void makePcmCapture({}, () => {}, abort.signal)
+    abort.abort()
+    assert.equal(closes, 1)
+    assert.equal(disconnected, 2)
+  } finally { globalThis.AudioContext = old }
+})
+
+test('old capture rejection cannot close a newer connection', async () => {
+  let rejectOld, calls = 0
+  const sockets = []
+  const client = new PcmClient({ getMedia: async () => ({ getTracks: () => [] }),
+    makeSocket: () => { const socket = { readyState: 1, send() {}, close() { this.readyState = 3 } }; sockets.push(socket); return socket },
+    makeCapture: () => ++calls === 1 ? new Promise((_, reject) => { rejectOld = reject }) : Promise.resolve({ stop() {} }), onStatus() {} })
+  await client.connect({ port: 1 }); sockets[0].onmessage({ data: '{"type":"opened"}' })
+  await client.connect({ port: 1 }); sockets[1].onmessage({ data: '{"type":"opened"}' })
+  rejectOld(Error('aborted'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(sockets[1].readyState, 1)
+  client.stop()
+})

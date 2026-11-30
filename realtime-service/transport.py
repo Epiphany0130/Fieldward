@@ -79,6 +79,9 @@ class RealtimeTransport:
         return session, digest, expires
 
     async def _accept(self, reader, writer):
+        await self._session(reader, writer)
+
+    async def _session(self, reader, writer):
         task = asyncio.current_task()
         self.tasks.add(task)
         self.writers.add(writer)

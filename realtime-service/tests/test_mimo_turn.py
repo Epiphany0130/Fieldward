@@ -143,3 +143,12 @@ class TurnTest(unittest.TestCase):
         self.assertIsNone(coordinator._active)
 
 if __name__ == '__main__': unittest.main()
+
+class PersistentCancellationTest(unittest.TestCase):
+    def test_interrupt_before_run_prevents_provider_call(self):
+        calls = []
+        coordinator = MimoTurnCoordinator(lambda *args: calls.append(args))
+        coordinator.interrupt()
+        with self.assertRaises(InterruptedError):
+            coordinator.run(b'\0\0', 'prompt')
+        self.assertEqual(calls, [])
