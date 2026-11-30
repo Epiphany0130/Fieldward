@@ -238,6 +238,20 @@ class ResumeUpdateServiceTest extends PostgresIntegrationTest {
         assertThat(db.queryForObject("SELECT file_bytes FROM resume_uploads WHERE account_id=?", byte[].class, owner)).containsExactly(1);
     }
     @Test
+    void interviewEvidenceFailureNoticeDoesNotClaimLearningVerification() {
+        long owner=account("resume-worker-interview-notice");
+        try {
+            db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')",owner);
+            db.update("INSERT INTO resume_drafts(account_id,revision,content) VALUES (?,2,'{\"different\":true}')",owner);
+            db.update("INSERT INTO mentor_main_conversations(account_id,first_resume_version) VALUES (?,1)",owner);
+            long evidence=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','INTERVIEW','notice','PASSED') RETURNING id",Long.class,owner);
+            db.update("INSERT INTO resume_evidence_outbox(account_id,evidence_id) VALUES (?,?)",owner,evidence);
+            worker.process();
+            assertThat(db.queryForObject("SELECT mentor_reply FROM mentor_turns WHERE conversation_id=(SELECT id FROM mentor_main_conversations WHERE account_id=?)",String.class,owner))
+                .contains("能力验证已通过", "简历暂未更新").doesNotContain("学习验证");
+        } finally { db.update("DELETE FROM accounts WHERE id=?",owner); }
+    }
+    @Test
     void automaticUpdateWaitsForUnsubmittedDraft() {
         long owner = account("resume-worker-unsubmitted");
         try {

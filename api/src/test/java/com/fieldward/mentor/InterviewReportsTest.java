@@ -56,5 +56,30 @@ class InterviewReportsTest extends PostgresIntegrationTest {
         assertThat(topic.title()).contains("😀");
         assertThat(reports.openTopic(owner,session,0)).isEqualTo(topic);
     }
+    @Test @Transactional void structuredFindingsCreatePrivateIdempotentEvidence() {
+        long owner=account("interview-evidence"), other=account("interview-evidence-other");
+        db.update("INSERT INTO career_capabilities(id,title) VALUES ('interview-test-sql','SQL')");
+        UUID session=UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'INTERVIEW','PHONE','COMPLETED')",session,owner,session.toString());
+        var topics=List.of(new InterviewReports.Topic("索引为什么有效？","能说明索引查找过程","回答清晰"));
+        var findings=List.of(new InterviewReports.Finding("interview-test-sql","PASSED",0));
+        var input=new InterviewReports.Input("Java 后端","反馈",topics,findings);
+        var report=reports.complete(owner,session,"finish",input);
+        assertThat(reports.complete(owner,session,"finish",input)).isEqualTo(report);
+        assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=? AND source_type='INTERVIEW' AND source_id=? AND outcome='PASSED'",Integer.class,owner,session.toString())).isEqualTo(1);
+        assertThat(db.queryForObject("SELECT count(*) FROM resume_evidence_outbox WHERE account_id=?",Integer.class,owner)).isEqualTo(1);
+        assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=?",Integer.class,other)).isZero();
+        var changed=new InterviewReports.Input("Java 后端","反馈",topics,List.of(new InterviewReports.Finding("interview-test-sql","NEEDS_PRACTICE",0)));
+        assertThatThrownBy(() -> reports.complete(owner,session,"finish",changed)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+    @Test @Transactional void rejectsFindingsWithoutAnAnswerOrCatalogCapability() {
+        long owner=account("interview-invalid-findings");
+        UUID session=UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'INTERVIEW','PHONE','COMPLETED')",session,owner,session.toString());
+        var topics=List.of(new InterviewReports.Topic("问题","回答要点","反馈"));
+        assertThatThrownBy(() -> reports.complete(owner,session,"finish",new InterviewReports.Input("目标","总结",topics,List.of(new InterviewReports.Finding("missing","PASSED",0))))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> reports.complete(owner,session,"finish",new InterviewReports.Input("目标","总结",topics,List.of(new InterviewReports.Finding("missing","PASSED",1))))).isInstanceOf(IllegalArgumentException.class);
+        assertThat(db.queryForObject("SELECT count(*) FROM interview_reports WHERE session_id=?",Integer.class,session)).isZero();
+    }
     private long account(String name) { return db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,?, 'fixture','STUDENT') RETURNING id",Long.class,name+"@test.invalid",name); }
 }

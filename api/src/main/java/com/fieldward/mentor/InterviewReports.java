@@ -15,9 +15,13 @@ public class InterviewReports {
     private final JdbcTemplate db;
     private final MentorTurnMapper turns;
     private final JsonMapper json;
-    InterviewReports(JdbcTemplate db, MentorTurnMapper turns, JsonMapper json) { this.db=db; this.turns=turns; this.json=json; }
+    private final CapabilityService capabilities;
+    InterviewReports(JdbcTemplate db, MentorTurnMapper turns, JsonMapper json, CapabilityService capabilities) { this.db=db; this.turns=turns; this.json=json; this.capabilities=capabilities; }
     public record Topic(String question, String answerHighlights, String feedback) {}
-    public record Input(String target, String summary, List<Topic> topics) {}
+    public record Finding(String capabilityId, String outcome, int topicIndex) {}
+    public record Input(String target, String summary, List<Topic> topics, List<Finding> findings) {
+        public Input(String target, String summary, List<Topic> topics) { this(target, summary, topics, null); }
+    }
     public record Report(UUID sessionId, String target, String summary, List<Topic> topics) {}
     private ResponseStatusException missing() { return new ResponseStatusException(HttpStatus.NOT_FOUND, "面经不存在"); }
     private ResponseStatusException conflict() { return new ResponseStatusException(HttpStatus.CONFLICT, "面经已存在或会话未完成"); }
@@ -25,16 +29,22 @@ public class InterviewReports {
     @Transactional
     public Report complete(long account, UUID session, String request, Input input) {
         if (!valid(request,150) || input==null || !valid(input.target(),200) || !valid(input.summary(),2000) || input.topics()==null || input.topics().isEmpty() || input.topics().size()>50 || input.topics().stream().anyMatch(t -> t==null || !valid(t.question(),500) || !valid(t.answerHighlights(),500) || !valid(t.feedback(),500))) throw new IllegalArgumentException("invalid interview report");
+        List<Finding> findings = input.findings()==null ? List.of() : input.findings();
+        if (findings.size()>100 || findings.stream().anyMatch(f -> f==null || !valid(f.capabilityId(),200) || f.outcome()==null || !java.util.Set.of("PASSED","NEEDS_PRACTICE","PENDING").contains(f.outcome()) || f.topicIndex()<0 || f.topicIndex()>=input.topics().size()) || findings.stream().map(Finding::capabilityId).distinct().count()!=findings.size()) throw new IllegalArgumentException("invalid interview findings");
         var rows=db.query("SELECT purpose,status FROM realtime_sessions WHERE id=? AND account_id=? FOR UPDATE",(r,n)->new String[]{r.getString(1),r.getString(2)},session,account);
         if (rows.isEmpty()) throw missing();
         var report=new Report(session,input.target(),input.summary(),List.copyOf(input.topics()));
-        var existing=db.query("SELECT request_id,report::text FROM interview_reports WHERE session_id=? AND account_id=?",(r,n)->new String[]{r.getString(1),r.getString(2)},session,account);
+        var existing=db.query("SELECT request_id,report::text,findings::text FROM interview_reports WHERE session_id=? AND account_id=?",(r,n)->new String[]{r.getString(1),r.getString(2),r.getString(3)},session,account);
         if (!existing.isEmpty()) {
-            if (!request.equals(existing.getFirst()[0]) || !json.readTree(existing.getFirst()[1]).equals(json.valueToTree(report))) throw conflict();
+            if (!request.equals(existing.getFirst()[0]) || !json.readTree(existing.getFirst()[1]).equals(json.valueToTree(report)) || !json.readTree(existing.getFirst()[2]).equals(json.valueToTree(findings))) throw conflict();
             return get(account,session);
         }
         if (!"INTERVIEW".equals(rows.getFirst()[0]) || !"COMPLETED".equals(rows.getFirst()[1])) throw conflict();
-        db.update("INSERT INTO interview_reports(session_id,account_id,request_id,report) VALUES (?,?,?,CAST(? AS jsonb))",session,account,request,json.writeValueAsString(report));
+        for (var finding : findings) {
+            if (!Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS (SELECT 1 FROM career_capabilities WHERE id=?)", Boolean.class, finding.capabilityId()))) throw new IllegalArgumentException("unknown interview capability");
+            capabilities.recordEvidence(account, finding.capabilityId(), new CapabilityService.EvidenceInput("INTERVIEW", session.toString(), finding.outcome()));
+        }
+        db.update("INSERT INTO interview_reports(session_id,account_id,request_id,report,findings) VALUES (?,?,?,CAST(? AS jsonb),CAST(? AS jsonb))",session,account,request,json.writeValueAsString(report),json.writeValueAsString(findings));
         return report;
     }
     @Transactional(readOnly=true)

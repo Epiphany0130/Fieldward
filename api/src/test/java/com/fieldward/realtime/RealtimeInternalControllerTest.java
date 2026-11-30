@@ -10,17 +10,35 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RealtimeInternalControllerTest {
+    @Test void userSessionCannotSubmitStructuredFindingsWithoutServiceCredential() throws Exception {
+        var sessions=mock(RealtimeSessionService.class);
+        var reports=mock(com.fieldward.mentor.InterviewReports.class);
+        String secret="01234567890123456789012345678901";
+        var auth=new RealtimeAuthorization(secret,Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"),ZoneOffset.UTC));
+        UUID id=UUID.randomUUID();
+        var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(new RealtimeInternalController(sessions,auth,reports,true)).build();
+        String payload="""
+            {"accountId":42,"sessionId":"%s","eventId":"event","report":{"target":"目标","summary":"反馈","topics":[{"question":"问题","answerHighlights":"要点","feedback":"建议"}],"findings":[{"capabilityId":"sql","outcome":"PASSED","topicIndex":0}]}}
+            """.formatted(id);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/internal/realtime/interview-report")
+                .session(new org.springframework.mock.web.MockHttpSession()).header("X-Realtime-Grant",auth.issue(42,id))
+                .contentType("application/json").content(payload))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isUnauthorized());
+        verifyNoInteractions(reports);
+    }
     @Test void reportHandoffRequiresEnabledServiceAndSessionBoundGrant() {
         var sessions = mock(RealtimeSessionService.class);
         var reports = mock(com.fieldward.mentor.InterviewReports.class);
         String secret = "01234567890123456789012345678901";
         var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
         UUID id = UUID.randomUUID();
-        var report = new com.fieldward.mentor.InterviewReports.Input("目标", "反馈", java.util.List.of(new com.fieldward.mentor.InterviewReports.Topic("问题", "要点", "建议")));
+        var report = new com.fieldward.mentor.InterviewReports.Input("目标", "反馈", java.util.List.of(new com.fieldward.mentor.InterviewReports.Topic("问题", "要点", "建议")), java.util.List.of(new com.fieldward.mentor.InterviewReports.Finding("sql", "PASSED", 0)));
         var event = new RealtimeInternalController.InterviewCompletion(42, id, "event", report);
         var disabled = new RealtimeInternalController(sessions, auth, reports, false);
         assertThatThrownBy(() -> disabled.interviewReport(secret, auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
         var enabled = new RealtimeInternalController(sessions, auth, reports, true);
+        assertThatThrownBy(() -> enabled.interviewReport(null, auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> enabled.interviewReport(secret, null, event)).isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> enabled.interviewReport(secret, auth.issue(43,id), event)).isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> enabled.interviewReport("wrong", auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
         verifyNoInteractions(reports);

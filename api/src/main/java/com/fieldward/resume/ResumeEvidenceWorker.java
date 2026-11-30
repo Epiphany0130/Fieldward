@@ -80,7 +80,7 @@ class ResumeEvidenceWorker {
                 var rows = db.query("SELECT notified_at IS NULL FROM resume_evidence_outbox WHERE account_id=? AND evidence_id=? AND completed_at IS NULL AND next_attempt_at<=now() FOR UPDATE", (rs,n) -> rs.getBoolean(1), job.account(), job.evidence());
                 if (rows.isEmpty()) return;
                 db.update("UPDATE resume_evidence_outbox SET next_attempt_at=now()+interval '1 minute', notified_at=COALESCE(notified_at,now()) WHERE account_id=? AND evidence_id=?", job.account(), job.evidence());
-                if (rows.getFirst()) db.update("INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt) SELECT id,gen_random_uuid(),NULL,?,'COMPLETED',1 FROM mentor_main_conversations WHERE account_id=?", "学习验证已通过，简历暂未更新：" + reason + "。处理后系统会自动重试。", job.account());
+                if (rows.getFirst()) db.update("INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt) SELECT id,gen_random_uuid(),NULL,?,'COMPLETED',1 FROM mentor_main_conversations WHERE account_id=?", "能力验证已通过，简历暂未更新：" + reason + "。处理后系统会自动重试。", job.account());
             });
         }
         return claimed[0] != null;
