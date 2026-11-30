@@ -23,7 +23,9 @@ class DiagnosisBridge:
         route = [item['capabilityId'] for item in context['route']]
         if not route or len(set(route)) != len(route):
             raise ValueError('invalid route')
-        plan = self.provider.plan(context['directionId'], context['resume'], route)
+        plan_context = getattr(self.provider, 'plan_context', None)
+        plan = (plan_context(context['directionId'], context['resume'], context['route'])
+                if callable(plan_context) else self.provider.plan(context['directionId'], context['resume'], route))
         modules = plan.get('modules')
         if (not isinstance(modules, list) or not modules or len(set(modules)) != len(modules)
                 or any(module not in route for module in modules) or not plan.get('question')):
