@@ -45,6 +45,21 @@ class ApplicationServiceTest {
         assertThatThrownBy(() -> service.updateProgress(7, 1, "INVALID", "request-2")).isInstanceOf(RuntimeException.class);
         verifyNoMoreInteractions(store);
     }
+    @Test void sourceClosedTrackedApplicationRemainsVisibleAndCanBeUpdated() {
+        var closed = new JobMapper.JobView(1,"ok","a","SOURCE_CLOSED","岗位","要求","https://example.com/job",null);
+        var tracked = new ApplicationStore.View(1, true, "APPLIED", null);
+        when(jobs.listTrackedClosed(7)).thenReturn(List.of(closed));
+        when(store.list(7)).thenReturn(List.of(tracked));
+        when(store.updateProgress(7, 1, "INTERVIEW", "closed-update")).thenReturn(tracked);
+        assertThat(service.list(7)).containsExactly(tracked);
+        assertThat(service.trackedClosedJobs(7)).containsExactly(closed);
+        service.updateProgress(7, 1, "INTERVIEW", "closed-update");
+        verify(store).updateProgress(7, 1, "INTERVIEW", "closed-update");
+        assertThat(service.updateFromMessage(7, "我已投递岗位", "mentor-turn:closed")).contains("已投递");
+        verify(store).updateProgress(7, 1, "APPLIED", "mentor-turn:closed");
+        assertThat(service.list(8)).isEmpty();
+        assertThatThrownBy(() -> service.updateProgress(8, 1, "INTERVIEW", "other")).isInstanceOf(RuntimeException.class);
+    }
     @Test void conditionHintsCompareSelectedValuesAndDoNotPreventApplication() {
         assertThat(ApplicationService.graduationRequirement("招聘2026届毕业生")).isEqualTo("2026");
         assertThat(ApplicationService.graduationRequirement("2026-2027届毕业生")).isEmpty();

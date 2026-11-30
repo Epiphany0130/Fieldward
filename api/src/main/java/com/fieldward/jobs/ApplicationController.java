@@ -14,6 +14,7 @@ class ApplicationController {
     private final ApplicationService service;
     ApplicationController(ApplicationService service) { this.service=service; }
     @GetMapping List<ApplicationStore.View> list(@AuthenticationPrincipal AccountPrincipal principal) { return service.list(principal.accountId()); }
+    @GetMapping("/closed-jobs") List<JobMapper.JobView> closedJobs(@AuthenticationPrincipal AccountPrincipal principal) { return service.trackedClosedJobs(principal.accountId()); }
     @PutMapping("/{jobId}/favorite") void favorite(@AuthenticationPrincipal AccountPrincipal principal,@PathVariable long jobId,@Valid @RequestBody Favorite input) { service.favorite(principal.accountId(),jobId,input.enabled()); }
     @PutMapping("/{jobId}/progress") ApplicationStore.View progress(@AuthenticationPrincipal AccountPrincipal principal,@PathVariable long jobId,@Valid @RequestBody Progress input) { return service.updateProgress(principal.accountId(),jobId,input.status(),input.requestId()); }
     @GetMapping("/condition-hints") List<ApplicationService.HintView> hints(@AuthenticationPrincipal AccountPrincipal principal) { return service.hints(principal.accountId()); }

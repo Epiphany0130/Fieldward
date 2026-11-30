@@ -8,6 +8,7 @@ import { createJobLoadGuard } from '../jobLoadGuard.mjs'
 import { account } from '../session'
 import { scanForOwner } from '../jobScan.mjs'
 import { syncHintDrafts, isHintDirty } from '../hintDrafts.mjs'
+import { submitProgressSelection } from '../applicationProgressSelection.mjs'
 interface Job { id: number; sourceId: string; title: string; requirements: string; sourceUrl: string; verifiedAt: string; needsVerification: boolean }
 interface Requirement { capabilityId: string | null; title: string; sourceText: string }
 interface Match { status: string; jobVersion: number; evidenceVersion: number; evidenceDigest: string | null; updatedAt: string | null; result: { percent: number | null; matched: { requirement: Requirement; evidenceId: number; sourceType: string; sourceId: string }[]; pending: Requirement[]; missing: Requirement[] } }
@@ -165,6 +166,7 @@ let alive = true
 const attempted = new Map<string, number>()
 const failedAnalyses = ref<Record<number, string>>({})
 const applications = ref<Application[]>([])
+const closedJobs = ref<Job[]>([])
 const versions = ref<ResumeVersion[]>([])
 const selectedVersion = ref<number | undefined>()
 const statuses: Record<string, string> = { INTERESTED: '感兴趣', APPLIED: '已投递', INTERVIEW: '面试中', OFFER: '已获录用', REJECTED: '未通过', WITHDRAWN: '已撤回' }
@@ -211,12 +213,18 @@ function retryAnalysis(entry: Entry) {
   void scan()
 }
 async function favorite(jobId: number) {
-  try { await api(`/applications/${jobId}/favorite`, 'PUT', { enabled: !applications.value.find(a => a.jobId === jobId)?.favorite }); applications.value = await api<Application[]>('/applications') } catch (e) { message.value = errorMessage(e) }
+  const token = jobLoadGuard.beginMutation()
+  try { await api(`/applications/${jobId}/favorite`, 'PUT', { enabled: !applications.value.find(a => a.jobId === jobId)?.favorite }) }
+  catch (e) { if (jobLoadGuard.mutationCurrent(token)) message.value = errorMessage(e) }
+  finally { if (jobLoadGuard.finishMutation(token)) void load() }
 }
 async function progress(jobId: number, event: Event) {
-  const status = (event.target as HTMLSelectElement).value
-  if (!status) return
-  try { await api(`/applications/${jobId}/progress`, 'PUT', { status, requestId: crypto.randomUUID() }); applications.value = await api<Application[]>('/applications') } catch (e) { message.value = errorMessage(e) }
+  await submitProgressSelection(event.target as HTMLSelectElement, applications.value.find(a => a.jobId === jobId)?.status, async status => {
+    const token = jobLoadGuard.beginMutation()
+    try { await api(`/applications/${jobId}/progress`, 'PUT', { status, requestId: crypto.randomUUID() }) }
+    catch (e) { if (jobLoadGuard.mutationCurrent(token)) message.value = errorMessage(e) }
+    finally { if (jobLoadGuard.finishMutation(token)) void load() }
+  })
 }
 
 const loading = ref(true)
@@ -224,23 +232,25 @@ const message = ref('')
 let timer: ReturnType<typeof setInterval> | undefined
 const jobLoadGuard = createJobLoadGuard(() => account.value?.id)
 watch(() => account.value?.id, () => {
-  jobLoadGuard.invalidate(); entries.value = []; analyses.value = {}; failedAnalyses.value = {}; versions.value = []; attempted.clear(); message.value = ''
+  jobLoadGuard.invalidate(); entries.value = []; applications.value = []; closedJobs.value = []; analyses.value = {}; failedAnalyses.value = {}; versions.value = []; attempted.clear(); message.value = ''
   if (account.value) void load()
 }, { flush: 'sync' })
 async function load() {
   const ticket = jobLoadGuard.begin()
   if (!ticket.owner) return
   try {
-    const [fresh, latestVersions] = await Promise.all([api<Entry[]>('/jobs/matches'), api<ResumeVersion[]>('/resume/versions')])
+    const [fresh, latestVersions, tracked, closed] = await Promise.all([api<Entry[]>('/jobs/matches'), api<ResumeVersion[]>('/resume/versions'), api<Application[]>('/applications'), api<Job[]>('/applications/closed-jobs')])
     if (!jobLoadGuard.current(ticket)) return
     const oldKeys = new Map(entries.value.map(entry => [entry.job.id, snapshotKey(entry)]))
     versions.value = latestVersions
     for (const item of fresh) if (oldKeys.get(item.job.id) !== snapshotKey(item)) { delete analyses.value[item.job.id]; delete failedAnalyses.value[item.job.id] }
     entries.value = fresh
+    applications.value = tracked
+    closedJobs.value = closed
     void scan()
   } catch (e) { if (jobLoadGuard.current(ticket)) message.value = errorMessage(e) } finally { if (jobLoadGuard.current(ticket)) loading.value = false }
 }
-onMounted(() => { void loadHints(); void api<Options>('/jobs/personal-analysis/options').then(v => { analysisOptions.value = v; void scan() }).catch(() => {}); void api<Application[]>('/applications').then(v => applications.value = v).catch(e => message.value = errorMessage(e)); void load(); timer = setInterval(() => void load(), 15000) })
+onMounted(() => { void loadHints(); void api<Options>('/jobs/personal-analysis/options').then(v => { analysisOptions.value = v; void scan() }).catch(() => {}); void load(); timer = setInterval(() => void load(), 15000) })
 onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
 </script>
 <template>
@@ -315,6 +325,11 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
       <label>投递进度 <select :value="applications.find(a => a.jobId === job.id)?.status ?? ''" @change="progress(job.id, $event)"><option value="">未记录</option><option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option></select></label>
       <a :href="job.sourceUrl" target="_blank" rel="noopener noreferrer">查看来源并投递</a>
     </article>
+    <section v-if="closedJobs.length" class="surface"><h2>已关闭岗位的投递记录</h2><p>这些岗位已不再招聘，你仍可以更新已记录的投递进度。</p>
+      <article v-for="job in closedJobs" :key="job.id"><h3>{{ job.title }}</h3>
+        <label>投递进度 <select :value="applications.find(a => a.jobId === job.id)?.status ?? ''" @change="progress(job.id, $event)"><option value="">未记录</option><option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option></select></label>
+      </article>
+    </section>
     <section class="surface"><h2>我的质疑与核验</h2><p>岗位下架或更新后，原判断仍保留在这里。</p>
       <details v-if="diagnoses.length"><summary>质疑诊断报告</summary>
         <form @submit.prevent="submitDiagnosisChallenge">

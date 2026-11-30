@@ -10,6 +10,22 @@ import static org.assertj.core.api.Assertions.*;
 class ApplicationStoreTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired ApplicationStore store;
+    @Autowired JobMapper jobs;
+    @Test @Transactional void closedTrackedJobsRespectOwnershipSourceAndRemoval() {
+        long a = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('closed-a@test','a','x','STUDENT') RETURNING id",Long.class);
+        long b = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('closed-b@test','b','x','STUDENT') RETURNING id",Long.class);
+        db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('closed-test','test',true)");
+        long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id,status) VALUES ('closed-test','a','SOURCE_CLOSED') RETURNING id",Long.class);
+        db.update("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?, '岗位', '要求', 'https://example.com')", job);
+        store.updateProgress(a,job,"APPLIED","one");
+        assertThat(jobs.listTrackedClosed(a)).singleElement().satisfies(v -> assertThat(v.id()).isEqualTo(job));
+        assertThat(jobs.listTrackedClosed(b)).isEmpty();
+        db.update("UPDATE job_sources SET authorized=false WHERE id='closed-test'");
+        assertThat(jobs.listTrackedClosed(a)).isEmpty();
+        db.update("UPDATE job_sources SET authorized=true WHERE id='closed-test'");
+        db.update("UPDATE jobs SET status='REMOVED' WHERE id=?",job);
+        assertThat(jobs.listTrackedClosed(a)).isEmpty();
+    }
     @Test @Transactional void retriesDoNotOverwriteNewerProgressAndAccountsAreIsolated() {
         long a = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('application-a@test','a','x','STUDENT') RETURNING id",Long.class);
         long b = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('application-b@test','b','x','STUDENT') RETURNING id",Long.class);

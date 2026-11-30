@@ -72,6 +72,15 @@ class JobMapper {
           WHERE j.status='ACTIVE' AND EXISTS (SELECT 1 FROM job_sources s WHERE s.id=j.source_id AND s.authorized) ORDER BY j.id DESC
           """, (rs, n) -> new JobView(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getObject(8, java.time.OffsetDateTime.class), rs.getBoolean(9)));
     }
+    List<JobView> listTrackedClosed(long account) {
+        return db.query("""
+          SELECT j.id,j.source_id,j.source_job_id,j.status,v.title,v.requirements,v.source_url,v.verified_at,true
+          FROM job_applications a JOIN jobs j ON j.id=a.job_id
+          JOIN job_sources s ON s.id=j.source_id AND s.authorized
+          JOIN LATERAL (SELECT * FROM job_versions WHERE job_id=j.id ORDER BY id DESC LIMIT 1) v ON true
+          WHERE a.account_id=? AND j.status='SOURCE_CLOSED' ORDER BY a.updated_at DESC
+          """, (rs,n) -> new JobView(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7),rs.getObject(8,java.time.OffsetDateTime.class),rs.getBoolean(9)),account);
+    }
     List<VersionedJob> listActiveVersioned() {
         return db.query("""
           SELECT j.id,j.source_id,j.source_job_id,j.status,v.title,v.requirements,v.source_url,v.verified_at,v.id,(j.needs_verification OR v.verified_at < now() - interval '2 hours')

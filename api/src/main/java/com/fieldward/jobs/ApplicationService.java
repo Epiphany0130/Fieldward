@@ -18,11 +18,20 @@ public class ApplicationService {
         if (jobs.listActive().stream().noneMatch(job -> job.id() == jobId && sources.stream().anyMatch(source -> source.id().equals(job.sourceId()) && JobSourcePolicy.permits(source, job.sourceUrl()))))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到可用岗位");
     }
+    private boolean permitted(JobMapper.JobView job) {
+        return sources.stream().anyMatch(source -> source.id().equals(job.sourceId()) && JobSourcePolicy.permits(source, job.sourceUrl()));
+    }
+    List<JobMapper.JobView> trackedClosedJobs(long accountId) {
+        return jobs.listTrackedClosed(accountId).stream().filter(this::permitted).toList();
+    }
+    private List<JobMapper.JobView> availableForProgress(long accountId) {
+        return java.util.stream.Stream.concat(jobs.listActive().stream().filter(this::permitted), trackedClosedJobs(accountId).stream()).toList();
+    }
     @Transactional public void favorite(long accountId, long jobId, boolean enabled) { requireJob(jobId); store.favorite(accountId, jobId, enabled); }
     @Transactional public ApplicationStore.View updateProgress(long accountId, long jobId, String status, String requestId) {
         if (!STATUSES.contains(status) || requestId == null || requestId.isBlank() || requestId.length() > 200 || requestId.indexOf(0) >= 0)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无效的进度或请求编号");
-        requireJob(jobId);
+        if (trackedClosedJobs(accountId).stream().noneMatch(job -> job.id() == jobId)) requireJob(jobId);
         return store.updateProgress(accountId, jobId, status, requestId);
     }
     static String conditionHint(String userValue, String jobText, boolean stale) {
@@ -58,7 +67,7 @@ public class ApplicationService {
     public boolean isApplicationMessage(String message) { return ApplicationMessage.isProgressStatement(message); }
     @Transactional public String updateFromMessage(long accountId, String message, String requestId) {
         if (!ApplicationMessage.isProgressStatement(message)) return null;
-        var available = jobs.listActive().stream().filter(job -> sources.stream().anyMatch(source -> source.id().equals(job.sourceId()) && JobSourcePolicy.permits(source,job.sourceUrl()))).toList();
+        var available = availableForProgress(accountId);
         var intent = ApplicationMessage.parse(message, available);
         if (intent == null) return "请明确要更新进度的岗位名称；如有同名岗位，请在岗位页面更新。";
         updateProgress(accountId, intent.jobId(), intent.status(), requestId);
@@ -68,7 +77,7 @@ public class ApplicationService {
     public boolean mayDescribeProgress(String message) { return ApplicationMessage.mayDescribeProgress(message); }
 
     @Transactional public String updateFromInterpretation(long accountId, String message, String requestId, String title, String status) {
-        var available = jobs.listActive().stream().filter(job -> sources.stream().anyMatch(source -> source.id().equals(job.sourceId()) && JobSourcePolicy.permits(source, job.sourceUrl()))).toList();
+        var available = availableForProgress(accountId);
         var intent = ApplicationMessage.grounded(message, available, title, status);
         if (intent == null) return "请明确说明岗位名称和已经发生的投递进度；如有同名岗位，请在岗位页面更新。";
         updateProgress(accountId, intent.jobId(), intent.status(), requestId);
@@ -76,6 +85,7 @@ public class ApplicationService {
     }
     List<ApplicationStore.View> list(long accountId) {
         var available = jobs.listActive().stream().filter(job -> sources.stream().anyMatch(source -> source.id().equals(job.sourceId()) && JobSourcePolicy.permits(source,job.sourceUrl()))).map(JobMapper.JobView::id).collect(java.util.stream.Collectors.toSet());
+        trackedClosedJobs(accountId).forEach(job -> available.add(job.id()));
         return store.list(accountId).stream().filter(entry -> available.contains(entry.jobId())).toList();
     }
 }
