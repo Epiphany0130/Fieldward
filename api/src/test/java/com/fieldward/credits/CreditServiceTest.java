@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.*;
 class CreditServiceTest extends PostgresIntegrationTest {
     @Autowired CreditService credits;
     @Autowired JdbcTemplate db;
+    @Autowired ExpiredCreditCleanup cleanup;
 
     long account(String email) {
         db.update("UPDATE credit_allocation_config SET initial_points = 0 WHERE id = true");
@@ -17,6 +18,19 @@ class CreditServiceTest extends PostgresIntegrationTest {
         db.update("UPDATE credit_allocation_config SET initial_points = 50 WHERE id = true");
         db.update("DELETE FROM credit_stage_reserves WHERE account_id = ?", id);
         return id;
+    }
+
+    @Test void expiredChallengeReassessmentReleasesHeldCredit() {
+        long id=account("expired-reassessment@example.test");
+        credits.adjust(id,id,100,"allocation","expired-reassessment-grant");
+        long evidence=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','original','PASSED') RETURNING id",Long.class,id);
+        long challenge=db.queryForObject("INSERT INTO capability_challenges(account_id,request_id,original_evidence_id,capability_id,explanation) VALUES (?,'expired',?,'sql','wrong') RETURNING id",Long.class,id,evidence);
+        var token=java.util.UUID.randomUUID();
+        credits.reserveAi(id,"challenge-reassessment:"+token,"FREE");
+        db.update("INSERT INTO challenge_reassessments(challenge_id,account_id,evidence_id,claim_id,lease_until) VALUES (?,?,?,?,now()-interval '1 minute')",challenge,id,evidence,token);
+        cleanup.recover(id);
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?",String.class,"challenge-reassessment:"+token)).isEqualTo("RELEASED");
+        assertThat(db.queryForObject("SELECT count(*) FROM challenge_reassessments WHERE challenge_id=?",Integer.class,challenge)).isZero();
     }
 
     @Test void concurrencyIdempotenceAndProtectedStages() throws Exception {

@@ -15,7 +15,8 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/mentor/challenges")
 class CapabilityChallengeController {
     private final CapabilityChallenges challenges;
-    CapabilityChallengeController(CapabilityChallenges challenges) { this.challenges=challenges; }
+    private final ChallengeReassessment reassessments;
+    CapabilityChallengeController(CapabilityChallenges challenges, ChallengeReassessment reassessments) { this.challenges=challenges; this.reassessments=reassessments; }
     @GetMapping List<CapabilityChallenges.Challenge> list(@AuthenticationPrincipal AccountPrincipal account) { return challenges.list(account.accountId()); }
     @PostMapping CapabilityChallenges.Challenge create(@AuthenticationPrincipal AccountPrincipal account,@Valid @RequestBody Create input) {
         check(account,input.accountId()); return challenges.create(account.accountId(),input.requestId(),input.evidenceId(),input.explanation());
@@ -36,6 +37,17 @@ class CapabilityChallengeController {
     @PostMapping("/{id}/resolve") CapabilityChallenges.Challenge resolve(@AuthenticationPrincipal AccountPrincipal account,@PathVariable @Positive long id,@Valid @RequestBody Resolve input) {
         check(account,input.accountId()); return challenges.resolve(account.accountId(),id,input.evidenceId());
     }
+    @PostMapping("/{id}/followup") CapabilityChallenges.Challenge followup(@AuthenticationPrincipal AccountPrincipal account,@PathVariable @Positive long id,@Valid @RequestBody Followup input) {
+        check(account,input.accountId()); return challenges.followup(account.accountId(),id,input.requestId());
+    }
+    record Followup(@NotBlank String accountId,@NotBlank @Size(max=128) String requestId) {}
+    @GetMapping("/{id}/reassessment") ChallengeReassessment.Revision reassessment(@AuthenticationPrincipal AccountPrincipal account,@PathVariable @Positive long id) {
+        challenges.get(account.accountId(),id); return reassessments.get(account.accountId(),id);
+    }
+    @PostMapping("/{id}/reassessment") ChallengeReassessment.Revision reassess(@AuthenticationPrincipal AccountPrincipal account,@PathVariable @Positive long id,@Valid @RequestBody Reassess input) {
+        check(account,input.accountId()); return reassessments.revise(account.accountId(),id);
+    }
+    record Reassess(@NotBlank String accountId) {}
     private void check(AccountPrincipal account,String expected) { if (!Long.toString(account.accountId()).equals(expected)) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"当前登录账号已变更"); }
     record Create(@NotBlank String accountId,@NotBlank @Size(max=128) String requestId,@Positive long evidenceId,@NotBlank @Size(max=4000) String explanation) {}
     record JobCreate(@NotBlank String accountId,@NotBlank @Size(max=128) String requestId,@Positive long jobVersion,@NotBlank @Size(max=200) String title,@NotBlank @Size(max=1000) String sourceText,@Size(max=200) String capabilityId,@NotBlank @Size(max=4000) String explanation) {}

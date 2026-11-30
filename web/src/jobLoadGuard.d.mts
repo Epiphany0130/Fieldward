@@ -1,0 +1,1 @@
+export function createJobLoadGuard(currentOwner: () => string | undefined): { begin(): {owner: string | undefined, generation: number}, invalidate(): void, current(token: {owner: string | undefined, generation: number}): boolean }

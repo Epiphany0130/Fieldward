@@ -98,5 +98,32 @@ class CapabilityChallengeTest extends PostgresIntegrationTest {
         assertThat(challenges.selectCapability(owner,item.id(),"sql").capabilityId()).isEqualTo("sql");
         assertThat(challenges.createDiagnosis(owner,"x",session,"缺少项目经验","有项目").id()).isEqualTo(item.id());
     }
+    @Test @Transactional void reportVerificationDisclosesOwnedGroundedOutcomeAndPreservesOriginal() {
+        long owner=account(), other=account();
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')",owner);
+        long assessment=db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt,report) VALUES (?,1,'java-backend',?,'READY',1,CAST(? AS jsonb)) RETURNING id",Long.class,owner,"b".repeat(64),"{\"summary\":\"项目经验不足\"}");
+        var challenge=challenges.createReport(owner,"revision",assessment,"项目经验不足","有异议");
+        challenges.selectCapability(owner,challenge.id(),"sql");
+        long verification=db.queryForObject("INSERT INTO learning_verifications(account_id,capability_id,request_id,created_at) VALUES (?,'sql','revision',clock_timestamp()) RETURNING id",Long.class,owner);
+        challenges.bindVerification(owner,challenge.id(),verification);
+        var evidence=capabilities.recordEvidence(owner,"sql",new CapabilityService.EvidenceInput("LEARNING",Long.toString(verification),"NEEDS_PRACTICE"));
+        db.update("UPDATE learning_verifications SET question='q',answer='a',outcome='NEEDS_PRACTICE',feedback='索引解释不完整',evidence_id=? WHERE id=?",evidence.id(),verification);
+        var revised=challenges.resolve(owner,challenge.id(),evidence.id());
+        assertThat(revised.verificationOutcome()).isEqualTo("NEEDS_PRACTICE");
+        assertThat(revised.verificationFeedback()).isEqualTo("索引解释不完整");
+        assertThat(revised.verificationQuestion()).isEqualTo("q");
+        assertThat(revised.status()).isEqualTo("CAPABILITY_VERIFIED");
+        assertThat(challenges.resolve(owner,challenge.id(),evidence.id())).isEqualTo(revised);
+        var followup=challenges.followup(owner,challenge.id(),"followup");
+        assertThat(followup.status()).isEqualTo("PENDING");
+        assertThat(followup.reportExcerpt()).isEqualTo("项目经验不足");
+        assertThat(followup.capabilityId()).isEqualTo("sql");
+        assertThat(challenges.followup(owner,challenge.id(),"followup")).isEqualTo(followup);
+        assertThatThrownBy(() -> challenges.followup(other,challenge.id(),"foreign")).isInstanceOf(ResponseStatusException.class);
+        assertThat(challenges.get(owner,challenge.id())).isEqualTo(revised);
+
+        assertThatThrownBy(() -> challenges.get(other,challenge.id())).isInstanceOf(ResponseStatusException.class);
+        assertThat(db.queryForObject("SELECT report->>'summary' FROM career_assessments WHERE id=?",String.class,assessment)).isEqualTo("项目经验不足");
+    }
     private long account() { return db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?, 'test','x','STUDENT') RETURNING id", Long.class,UUID.randomUUID()+"@test.invalid"); }
 }

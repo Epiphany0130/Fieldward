@@ -41,6 +41,11 @@ public class ExpiredCreditCleanup {
             SELECT claim_id FROM learning_verifications WHERE account_id=? AND claim_id IS NOT NULL AND lease_until<=now() FOR UPDATE
             """, (rs, n) -> rs.getString(1), accountId);
         db.update("UPDATE learning_verifications SET claim_id=NULL, lease_until=NULL WHERE account_id=? AND claim_id IS NOT NULL AND lease_until<=now()", accountId);
+        var revisions = db.query("""
+            DELETE FROM challenge_reassessments WHERE account_id=? AND relation IS NULL AND claim_id IS NOT NULL AND lease_until<=now()
+            RETURNING claim_id::text
+            """, (rs,n) -> rs.getString(1), accountId);
+        for (var claim : revisions) credits.releaseIfPresent("challenge-reassessment:" + claim);
         for (var claim : learning) credits.releaseIfPresent("learning:" + claim);
         for (var request : turns) credits.releaseIfPresent(request);
         for (var request : assessments) credits.releaseIfPresent(request);

@@ -53,7 +53,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
         long second = db.queryForObject("INSERT INTO capability_challenges(account_id,request_id,original_evidence_id,capability_id,explanation) VALUES (?,'second',?,'sql','连接判断有误') RETURNING id",Long.class,owner,evidence);
         org.mockito.Mockito.when(model.available()).thenReturn(true);
         org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
-            .thenAnswer(invocation -> { assertThat(invocation.getArgument(1).toString()).contains("索引判断有误"); return json.readTree("{\"question\":\"如何选择索引？\"}"); })
+            .thenAnswer(invocation -> { assertThat(invocation.getArgument(1).toString()).contains("索引判断有误", "DIAGNOSIS", "NEEDS_PRACTICE", "old"); return json.readTree("{\"question\":\"如何选择索引？\"}"); })
             .thenReturn(json.readTree("{\"outcome\":\"PASSED\",\"feedback\":\"通过\"}"));
         var question = service.startVerification(owner,"sql","dedicated",first);
         assertThat(service.startVerification(owner,"sql","dedicated",first).id()).isEqualTo(question.id());
@@ -62,6 +62,20 @@ class LearningServiceTest extends PostgresIntegrationTest {
         service.submitVerification(owner,question.id(),"回答");
         assertThat(db.queryForObject("SELECT status FROM capability_challenges WHERE id=?",String.class,first)).isEqualTo("RESOLVED");
         assertThat(db.queryForObject("SELECT status FROM capability_challenges WHERE id=?",String.class,second)).isEqualTo("PENDING");
+    }
+
+    @Test @Transactional
+    void challengeQuestionIncludesOwnedOriginalVerificationContent() throws Exception {
+        long owner=account("challenge-source"); conversation(owner); service.openTopic(owner,"sql");
+        db.update("UPDATE credit_accounts SET balance=1000 WHERE account_id=?",owner);
+        long prior=db.queryForObject("INSERT INTO learning_verifications(account_id,capability_id,request_id,question) VALUES (?,'sql','prior','旧问题：如何建索引') RETURNING id",Long.class,owner);
+        long evidence=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING',?,'NEEDS_PRACTICE') RETURNING id",Long.class,owner,Long.toString(prior));
+        db.update("UPDATE learning_verifications SET answer='旧回答',outcome='NEEDS_PRACTICE',feedback='原反馈：没有解释选择性',evidence_id=? WHERE id=?",evidence,prior);
+        long challenge=db.queryForObject("INSERT INTO capability_challenges(account_id,request_id,original_evidence_id,capability_id,explanation) VALUES (?,'source',?,'sql','旧反馈有误') RETURNING id",Long.class,owner,evidence);
+        org.mockito.Mockito.when(model.available()).thenReturn(true);
+        org.mockito.Mockito.when(model.completeJson(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyInt(),org.mockito.ArgumentMatchers.any()))
+            .thenAnswer(invocation -> { assertThat(invocation.getArgument(1).toString()).contains("旧问题：如何建索引","原反馈：没有解释选择性"); return json.readTree("{\"question\":\"如何分析索引选择性？\"}"); });
+        service.startVerification(owner,"sql","fresh",challenge);
     }
 
     @Test @Transactional

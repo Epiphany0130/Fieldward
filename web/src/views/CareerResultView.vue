@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError, api, errorMessage } from '../api'
+import { reportReassessments, reassessmentLabel, orderedReassessments, reassessmentTime } from '../challengeDisplay.mjs'
 import type { CareerAssessment, CareerSkill, SkillSession } from '../career'
 import SkillRoadmap from '../components/SkillRoadmap.vue'
 import { account, forgetSession } from '../session'
@@ -16,6 +17,9 @@ const labels: Record<CareerSkill['level'], string> = {
 
 const route = useRoute()
 const router = useRouter()
+interface ReportChallenge { reassessedAt: string | null; verificationQuestion: string | null; verificationFeedback: string | null; id: number; assessmentId: number | null; reportExcerpt: string | null; reassessmentRelation: string | null; verificationOutcome: string | null; verificationEvidenceId: number | null }
+const revisions = ref<ReportChallenge[]>([])
+const revisionWarning = ref('')
 const assessment = ref<CareerAssessment>()
 const session = ref<SkillSession>()
 const report = computed(() => assessment.value?.report)
@@ -41,7 +45,7 @@ async function submitReportChallenge() {
   } catch(e) { if(account.value?.id === owner && generation === request) challengeMessage.value=errorMessage(e) }
   finally { if(generation === request) challengeBusy.value=false }
 }
-watch(() => account.value?.id, () => { request++; assessment.value=undefined; session.value=undefined; challengeExcerpt.value=''; challengeReason.value=''; challengeMessage.value=''; challengeRequest=''; challengeBusy.value=false; if(account.value) void load() }, { flush: 'sync' })
+watch(() => account.value?.id, () => { request++; revisions.value=[]; assessment.value=undefined; session.value=undefined; challengeExcerpt.value=''; challengeReason.value=''; challengeMessage.value=''; challengeRequest=''; challengeBusy.value=false; if(account.value) void load() }, { flush: 'sync' })
 
 async function load() {
   const id = route.params.id
@@ -50,6 +54,8 @@ async function load() {
   message.value = ''
   assessment.value = undefined
   session.value = undefined
+  revisions.value = []
+  revisionWarning.value = ''
   try {
     if (typeof id !== 'string' || !/^[1-9][0-9]*$/.test(id)) throw new ApiError(400, '分析编号无效。')
     const result = await api<CareerAssessment>(`/career/assessment/${encodeURIComponent(id)}`)
@@ -63,6 +69,11 @@ async function load() {
       if (generation !== request) return
       session.value = saved
     }
+    try {
+      const items = await api<ReportChallenge[]>('/mentor/challenges')
+      if (generation !== request) return
+      revisions.value = items
+    } catch { if (generation !== request) return; revisionWarning.value = '后续核验结果暂时无法加载，请刷新重试。' }
     assessment.value = result
   } catch (error) {
     if (generation !== request) return
@@ -91,6 +102,15 @@ onBeforeUnmount(() => { request++ })
     </div>
 
     <template v-else-if="assessment && report">
+      <p v-if="revisionWarning" role="status">{{ revisionWarning }}</p>
+      <section v-if="reportReassessments(revisions, Number(assessment.id)).length" aria-label="报告判断的后续核验">
+        <h2>报告判断的后续核验</h2>
+        <div v-for="revision in orderedReassessments(reportReassessments(revisions, Number(assessment.id)), revisions)" :key="revision.id">
+          <p>{{ revision.latest ? '最新核验' : '历史核验' }} · {{ reassessmentTime(revision.reassessedAt) }} · 原报告：「{{ revision.reportExcerpt }}」</p>
+          <p>{{ reassessmentLabel(revision.reassessmentRelation!, revision.verificationOutcome) }} 依据核验题「{{ revision.verificationQuestion }}」及反馈「{{ revision.verificationFeedback }}」。 <a v-if="revision.verificationEvidenceId" :href="`/api/jobs/personal-analysis/evidence/${revision.verificationEvidenceId}`" target="_blank" rel="noopener noreferrer">查看核验证据</a></p>
+        </div>
+        <p>以下为当时的原报告，保留以便对照。</p>
+      </section>
       <header class="career-result-heading">
         <div>
           <p>{{ assessment.directionTitle }}</p>

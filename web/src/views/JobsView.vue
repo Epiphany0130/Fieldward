@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, errorMessage } from '../api'
+import { reassessmentLabel, jobReassessments, diagnosisReassessments, orderedReassessments, reassessmentTime } from '../challengeDisplay.mjs'
+import { createJobLoadGuard } from '../jobLoadGuard.mjs'
 import { account } from '../session'
 import { scanForOwner } from '../jobScan.mjs'
 import { syncHintDrafts, isHintDirty } from '../hintDrafts.mjs'
@@ -41,8 +43,10 @@ const challengeDraft = ref<Record<string, string>>({})
 const challengeStatus = ref<Record<string, string>>({})
 const challengeIds = new Map<string, string>()
 const challengeBusy = ref<Record<string, boolean>>({})
-interface JobChallenge { diagnosisSessionId: string | null; verificationId: number | null; assessmentId: number | null; reportExcerpt: string | null; id: number; jobVersionId: number | null; capabilityId: string | null; requirementTitle: string | null; requirementText: string | null; explanation: string; status: string; originalRequirementCapabilityId: string | null }
+interface JobChallenge { reassessedAt: string | null; verificationQuestion: string | null; parentChallengeId: number | null; reassessmentRelation: string | null; verificationOutcome: string | null; verificationFeedback: string | null; verificationEvidenceId: number | null; diagnosisSessionId: string | null; verificationId: number | null; assessmentId: number | null; reportExcerpt: string | null; id: number; jobVersionId: number | null; capabilityId: string | null; requirementTitle: string | null; requirementText: string | null; explanation: string; status: string; originalRequirementCapabilityId: string | null }
 const jobChallenges = ref<JobChallenge[]>([])
+const allChallenges = ref<JobChallenge[]>([])
+const challengeLoadError = ref('')
 interface DiagnosisReport { sessionId: string; directionId: string; summary: string; findings: { highlight: string; capabilityId: string }[] }
 const diagnoses = ref<DiagnosisReport[]>([])
 const diagnosisSession = ref('')
@@ -76,8 +80,8 @@ const verification = ref<{ challengeId: number; questionId: number; question: st
 const verificationAnswer = ref('')
 const verificationResult = ref('')
 async function loadJobChallenges(owner: string, epoch: number) {
-  try { const items = await api<JobChallenge[]>('/mentor/challenges'); if (account.value?.id === owner && challengeOwnerEpoch === epoch) jobChallenges.value = items.filter(c => c.jobVersionId !== null || c.assessmentId !== null || c.diagnosisSessionId !== null) }
-  catch { /* The form reports errors when submitting; the list can be retried on reload. */ }
+  try { const items = await api<JobChallenge[]>('/mentor/challenges'); if (account.value?.id === owner && challengeOwnerEpoch === epoch) { allChallenges.value = items; jobChallenges.value = items.filter(c => c.jobVersionId !== null || c.assessmentId !== null || c.diagnosisSessionId !== null); challengeLoadError.value = '' } }
+  catch { if (account.value?.id === owner && challengeOwnerEpoch === epoch) challengeLoadError.value = '后续核验结果加载失败，显示的结果可能不是最新。' }
 }
 async function verifyChallenge(c: JobChallenge) {
   if (!account.value || !c.capabilityId || challengeBusy.value[String(c.id)]) return
@@ -92,6 +96,30 @@ async function verifyChallenge(c: JobChallenge) {
   } catch(e) { if (account.value?.id === owner && epoch === challengeOwnerEpoch) verificationResult.value=errorMessage(e) }
   finally { if(epoch === challengeOwnerEpoch) challengeBusy.value[String(c.id)] = false }
 }
+async function reassessChallenge(c: JobChallenge) {
+  if (!account.value || challengeBusy.value[String(c.id)]) return
+  const owner=account.value.id, epoch=challengeOwnerEpoch
+  challengeBusy.value[String(c.id)]=true
+  try {
+    await api(`/mentor/challenges/${c.id}/reassessment`, 'POST', { accountId: owner })
+    if (account.value?.id === owner && epoch === challengeOwnerEpoch) await loadJobChallenges(owner,epoch)
+  } catch(e) { if (account.value?.id === owner && epoch === challengeOwnerEpoch) challengeStatus.value[`revision:${c.id}`]=errorMessage(e) }
+  finally { if (epoch === challengeOwnerEpoch) challengeBusy.value[String(c.id)]=false }
+}
+async function followupChallenge(c: JobChallenge) {
+  if (!account.value || challengeBusy.value[String(c.id)]) return
+  const owner=account.value.id, epoch=challengeOwnerEpoch, key=`challenge-followup:${owner}:${c.id}`
+  const requestId=sessionStorage.getItem(key) || crypto.randomUUID()
+  sessionStorage.setItem(key, requestId); challengeBusy.value[String(c.id)]=true
+  let child: JobChallenge | undefined
+  try {
+    child=await api<JobChallenge>(`/mentor/challenges/${c.id}/followup`, 'POST', {accountId:owner,requestId})
+    if (account.value?.id !== owner || epoch !== challengeOwnerEpoch) return
+    sessionStorage.removeItem(key); await loadJobChallenges(owner,epoch)
+  } catch(e) { if (account.value?.id === owner && epoch === challengeOwnerEpoch) challengeStatus.value[`revision:${c.id}`]=errorMessage(e) }
+  finally { if (epoch === challengeOwnerEpoch) challengeBusy.value[String(c.id)]=false }
+  if (child && account.value?.id === owner && epoch === challengeOwnerEpoch) await verifyChallenge(child)
+}
 async function answerChallenge() {
   if (!account.value || !verification.value || !verificationAnswer.value.trim()) return
   const owner=account.value.id, epoch=challengeOwnerEpoch, current=verification.value
@@ -101,11 +129,12 @@ async function answerChallenge() {
     if (account.value?.id !== owner || epoch !== challengeOwnerEpoch) return
     verificationResult.value=(result.outcome === 'PASSED' ? '核验通过。' : '建议继续练习。') + result.feedback
     await loadJobChallenges(owner,epoch)
+    if (account.value?.id === owner && epoch === challengeOwnerEpoch) await load()
   } catch(e) { if(account.value?.id === owner && epoch === challengeOwnerEpoch) verificationResult.value=errorMessage(e) }
   finally { if(epoch === challengeOwnerEpoch) challengeBusy.value[String(current.challengeId)]=false }
 }
 let challengeOwnerEpoch = 0
-watch(() => account.value?.id, () => { challengeOwnerEpoch++; challengeDraft.value = {}; challengeStatus.value = {}; challengeBusy.value = {}; challengeIds.clear(); jobChallenges.value = []; diagnoses.value = []; diagnosisSession.value=''; diagnosisExcerpt.value=''; diagnosisReason.value=''; diagnosisMessage.value=''; diagnosisRequest=''; catalog.value = []; chosenCapabilities.value = {}; verification.value = undefined; verificationResult.value = ''; verificationAnswer.value = ''; if (account.value) { const owner=account.value.id, epoch=challengeOwnerEpoch; void loadJobChallenges(owner,epoch); void api<DiagnosisReport[]>('/mentor/diagnosis-reports').then(items => { if(account.value?.id === owner && challengeOwnerEpoch === epoch) diagnoses.value=items }).catch(() => {}); void api<{id:string; title:string}[]>('/mentor/challenges/capabilities').then(items => { if(account.value?.id === owner && challengeOwnerEpoch === epoch) catalog.value=items }).catch(() => {}) } }, { flush: 'sync', immediate: true })
+watch(() => account.value?.id, () => { challengeOwnerEpoch++; challengeLoadError.value = ''; challengeDraft.value = {}; challengeStatus.value = {}; challengeBusy.value = {}; challengeIds.clear(); jobChallenges.value = []; allChallenges.value = []; diagnoses.value = []; diagnosisSession.value=''; diagnosisExcerpt.value=''; diagnosisReason.value=''; diagnosisMessage.value=''; diagnosisRequest=''; catalog.value = []; chosenCapabilities.value = {}; verification.value = undefined; verificationResult.value = ''; verificationAnswer.value = ''; if (account.value) { const owner=account.value.id, epoch=challengeOwnerEpoch; void loadJobChallenges(owner,epoch); void api<DiagnosisReport[]>('/mentor/diagnosis-reports').then(items => { if(account.value?.id === owner && challengeOwnerEpoch === epoch) diagnoses.value=items }).catch(() => {}); void api<{id:string; title:string}[]>('/mentor/challenges/capabilities').then(items => { if(account.value?.id === owner && challengeOwnerEpoch === epoch) catalog.value=items }).catch(() => {}) } }, { flush: 'sync', immediate: true })
 function challengeKey(version: number, requirement: Requirement) { return `${version}:${requirement.sourceText}` }
 async function challengeRequirement(version: number, requirement: Requirement) {
   if (!account.value) return
@@ -191,15 +220,23 @@ async function progress(jobId: number, event: Event) {
 const loading = ref(true)
 const message = ref('')
 let timer: ReturnType<typeof setInterval> | undefined
+const jobLoadGuard = createJobLoadGuard(() => account.value?.id)
+watch(() => account.value?.id, () => {
+  jobLoadGuard.invalidate(); entries.value = []; analyses.value = {}; failedAnalyses.value = {}; versions.value = []; attempted.clear(); message.value = ''
+  if (account.value) void load()
+}, { flush: 'sync' })
 async function load() {
+  const ticket = jobLoadGuard.begin()
+  if (!ticket.owner) return
   try {
     const [fresh, latestVersions] = await Promise.all([api<Entry[]>('/jobs/matches'), api<ResumeVersion[]>('/resume/versions')])
+    if (!jobLoadGuard.current(ticket)) return
     const oldKeys = new Map(entries.value.map(entry => [entry.job.id, snapshotKey(entry)]))
     versions.value = latestVersions
     for (const item of fresh) if (oldKeys.get(item.job.id) !== snapshotKey(item)) { delete analyses.value[item.job.id]; delete failedAnalyses.value[item.job.id] }
     entries.value = fresh
     void scan()
-  } catch (e) { message.value = errorMessage(e) } finally { loading.value = false }
+  } catch (e) { if (jobLoadGuard.current(ticket)) message.value = errorMessage(e) } finally { if (jobLoadGuard.current(ticket)) loading.value = false }
 }
 onMounted(() => { void loadHints(); void api<Options>('/jobs/personal-analysis/options').then(v => { analysisOptions.value = v; void scan() }).catch(() => {}); void api<Application[]>('/applications').then(v => applications.value = v).catch(e => message.value = errorMessage(e)); void load(); timer = setInterval(() => void load(), 15000) })
 onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
@@ -212,9 +249,14 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
     <label>选择简历版本 <select v-model="selectedVersion"><option :value="undefined">请选择</option><option v-for="v in versions" :key="v.version" :value="v.version">版本 {{ v.version }}</option></select></label>
     <RouterLink v-if="selectedVersion" :to="{ name: 'resume-final', query: { version: selectedVersion } }">查看或导出所选简历</RouterLink>
     <p v-if="message" role="alert">{{ message }}</p>
+    <p v-if="challengeLoadError" role="alert">{{ challengeLoadError }} <button type="button" @click="account && loadJobChallenges(account.id, challengeOwnerEpoch)">重试加载核验结果</button></p>
     <p v-if="loading">正在加载岗位…</p>
     <p v-else-if="!entries.length && !message">暂无已收录岗位。</p>
     <article v-for="{ job, match } in sortedEntries" :key="job.id">
+      <section v-if="jobReassessments(jobChallenges, match.jobVersion).length" aria-label="岗位判断的后续核验">
+        <h3>岗位判断的后续核验</h3>
+        <p v-for="revision in orderedReassessments(jobReassessments(jobChallenges, match.jobVersion), allChallenges)" :key="revision.id">{{ revision.latest ? '最新核验' : '历史核验' }} · {{ reassessmentTime(revision.reassessedAt) }} · 原要求「{{ revision.requirementText }}」：{{ reassessmentLabel(revision.reassessmentRelation!, revision.verificationOutcome) }} 依据核验题「{{ revision.verificationQuestion }}」及反馈「{{ revision.verificationFeedback }}」。</p>
+      </section>
       <h2>{{ job.title }}</h2>
       <p>来源：{{ job.sourceId }} · 核验于 {{ new Date(job.verifiedAt).toLocaleString('zh-CN') }}</p>
       <p v-if="match.status === 'DIAGNOSIS_REQUIRED'">完成首次诊断后查看能力证据覆盖率。</p>
@@ -271,13 +313,21 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
       <details v-if="diagnoses.length"><summary>质疑诊断报告</summary>
         <form @submit.prevent="submitDiagnosisChallenge">
           <label>诊断报告<select v-model="diagnosisSession" @change="diagnosisExcerpt=''" required><option value="">请选择</option><option v-for="d in diagnoses" :key="d.sessionId" :value="d.sessionId">{{ d.directionId }} · {{ d.sessionId }}</option></select></label>
-          <div v-for="d in diagnoses.filter(d => d.sessionId === diagnosisSession)" :key="d.sessionId"><p>{{ d.summary }}</p><p v-for="f in d.findings" :key="f.capabilityId">{{ f.highlight }}</p></div>
+          <div v-for="d in diagnoses.filter(d => d.sessionId === diagnosisSession)" :key="d.sessionId"><p>{{ d.summary }}</p><p v-for="f in d.findings" :key="f.capabilityId">{{ f.highlight }}</p>
+            <p v-for="revision in orderedReassessments(diagnosisReassessments(jobChallenges, d.sessionId), allChallenges)" :key="revision.id">{{ revision.latest ? '最新核验' : '历史核验' }} · {{ reassessmentTime(revision.reassessedAt) }} · 原报告「{{ revision.reportExcerpt }}」：{{ reassessmentLabel(revision.reassessmentRelation!, revision.verificationOutcome) }} 依据核验题「{{ revision.verificationQuestion }}」及反馈「{{ revision.verificationFeedback }}」。</p>
+          </div>
           <label>复制需要核对的报告原文（最多 1000 字）<textarea v-model="diagnosisExcerpt" required maxlength="1000" /></label>
           <label>你的说明<textarea v-model="diagnosisReason" required maxlength="4000" /></label><button type="submit">提交质疑</button>
         </form><p v-if="diagnosisMessage" role="status">{{ diagnosisMessage }}</p>
       </details>
         <div v-for="c in jobChallenges" :key="c.id">
-          <p>质疑「{{ c.requirementTitle || c.reportExcerpt }}」：{{ c.explanation }} · {{ c.status === 'PENDING' ? '待核实' : c.status === 'CAPABILITY_VERIFIED' ? ((c.assessmentId || c.diagnosisSessionId) ? '能力已核验，报告判断仍待核实' : '能力已核验，岗位关联仍待核实') : '已核实' }}</p>
+          <p>{{ c.parentChallengeId ? '后续核验 · ' : '' }}质疑「{{ c.requirementTitle || c.reportExcerpt }}」：{{ c.explanation }} · {{ c.status === 'PENDING' ? '待核实' : c.status === 'CAPABILITY_VERIFIED' ? (c.reassessmentRelation ? '已重新评估' : (c.assessmentId || c.diagnosisSessionId) ? '能力已核验，报告判断仍待核实' : '能力已核验，岗位关联仍待核实') : '已核实' }}</p>
+          <p v-if="c.verificationOutcome">{{ c.capabilityId }} 核验结果：{{ c.verificationOutcome === 'PASSED' ? '通过' : '需要继续练习' }}。{{ c.verificationFeedback }} <a v-if="c.verificationEvidenceId" :href="`/api/jobs/personal-analysis/evidence/${c.verificationEvidenceId}`" target="_blank" rel="noopener noreferrer">查看证据</a></p>
+          <p v-if="c.reassessmentRelation">{{ reassessmentLabel(c.reassessmentRelation, c.verificationOutcome) }} 依据核验题「{{ c.verificationQuestion }}」及反馈「{{ c.verificationFeedback }}」。</p>
+          <button v-if="c.status === 'CAPABILITY_VERIFIED' && !c.reassessmentRelation" type="button" :disabled="challengeBusy[String(c.id)]" @click="reassessChallenge(c)">重新评估原判断与核验证据（按 AI 费率消耗积分）</button>
+          <p v-if="c.reassessmentRelation || (c.status === 'PENDING' && c.capabilityId)">生成核验题和提交回答后的 AI 评分分别按 AI 费率消耗积分。</p>
+          <button v-if="c.reassessmentRelation" type="button" :disabled="challengeBusy[String(c.id)]" @click="followupChallenge(c)">使用新题继续核验（保留本次结果）</button>
+          <p v-if="challengeStatus[`revision:${c.id}`]" role="alert">{{ challengeStatus[`revision:${c.id}`] }}</p>
           <button v-if="c.status === 'PENDING' && c.capabilityId" type="button" :disabled="challengeBusy[String(c.id)]" @click="verifyChallenge(c)">核实这项质疑</button>
           <div v-if="c.status === 'PENDING' && !c.originalRequirementCapabilityId && !c.verificationId">
             <p>选择你想核验的现有能力，开始核验前可以更改；该选择不会自动确认原判断。</p>
@@ -285,7 +335,7 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
             <button type="button" :disabled="!chosenCapabilities[c.id] || challengeBusy[String(c.id)]" @click="selectChallengeCapability(c)">确认核验能力</button>
             <p v-if="challengeStatus[`choice:${c.id}`]" role="alert">{{ challengeStatus[`choice:${c.id}`] }}</p>
           </div>
-          <p v-if="c.capabilityId && !c.originalRequirementCapabilityId">你选择的能力可单独核验；{{ (c.assessmentId || c.diagnosisSessionId) ? '原报告判断仍待核实。' : '岗位要求与该能力的关联仍待核实，匹配结果不会因此自动关联。' }}</p>
+          <p v-if="c.capabilityId && !c.originalRequirementCapabilityId && !c.reassessmentRelation">你选择的能力可单独核验；{{ (c.assessmentId || c.diagnosisSessionId) ? '原报告判断仍待核实。' : '岗位要求与该能力的关联仍待核实，匹配结果不会因此自动关联。' }}</p>
           <div v-if="verification?.challengeId === c.id">
             <p>{{ verification.question }}</p>
             <form v-if="c.status === 'PENDING'" @submit.prevent="answerChallenge"><label>你的回答<textarea v-model="verificationAnswer" required maxlength="10000" /></label><button type="submit" :disabled="challengeBusy[String(c.id)]">提交核验</button></form>

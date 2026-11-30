@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { challengeLabel, reassessmentLabel } from '../challengeDisplay.mjs'
 import { computed, reactive, ref, watch } from 'vue'
 import { createOwnerLoader } from '../learningOwnerLoader.mjs'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -7,7 +8,7 @@ import { account } from '../session'
 import type { SideChat } from '../mentor'
 
 interface Evidence { id: number; outcome: string; sourceType: string }
-interface Challenge { id: number; originalEvidenceId: number | null; capabilityId: string; explanation: string; status: string; verificationEvidenceId: number | null; jobVersionId: number | null; requirementTitle: string | null }
+interface Challenge { parentChallengeId: number | null; verificationQuestion: string | null; reassessmentRelation: string | null; requirementText: string | null; assessmentId: number | null; diagnosisSessionId: string | null; reportExcerpt: string | null; verificationOutcome: string | null; verificationFeedback: string | null; id: number; originalEvidenceId: number | null; capabilityId: string; explanation: string; status: string; verificationEvidenceId: number | null; jobVersionId: number | null; requirementTitle: string | null }
 interface Capability { capabilityId: string; title: string; objective: string; evidence: Evidence[] }
 interface RouteSnapshot { capabilities: Capability[] }
 const route = useRoute()
@@ -70,6 +71,30 @@ async function refresh(owner: string, epoch: number) {
   const [next, items] = await Promise.all([api<RouteSnapshot>(`/career/directions/${encodeURIComponent(String(route.params.directionId))}/route`), api<Challenge[]>('/mentor/challenges')])
   if (account.value?.id === owner && ownerEpoch === epoch) { snapshot.value = next; challenges.value = items }
 }
+async function reassessChallenge(id: number) {
+  if (!account.value || busy.value) return
+  const owner = account.value.id, epoch = ownerEpoch
+  busy.value = true; error.value = ''
+  try {
+    await api(`/mentor/challenges/${id}/reassessment`, 'POST', { accountId: owner })
+    if (account.value?.id === owner && epoch === ownerEpoch) await refresh(owner, epoch)
+  } catch (e) { if (account.value?.id === owner && epoch === ownerEpoch) error.value = errorMessage(e) }
+  finally { if (ownerEpoch === epoch) busy.value = false }
+}
+async function followupChallenge(c: Challenge) {
+  if (!account.value || busy.value) return
+  const owner=account.value.id, epoch=ownerEpoch, key=`challenge-followup:${owner}:${c.id}`
+  const requestId=sessionStorage.getItem(key) || crypto.randomUUID()
+  sessionStorage.setItem(key,requestId); busy.value=true; error.value=''
+  let child: Challenge | undefined
+  try {
+    child=await api<Challenge>(`/mentor/challenges/${c.id}/followup`, 'POST', {accountId:owner,requestId})
+    if (account.value?.id !== owner || epoch !== ownerEpoch) return
+    sessionStorage.removeItem(key); await refresh(owner,epoch)
+  } catch (e) { if (account.value?.id === owner && epoch === ownerEpoch) error.value=errorMessage(e) }
+  finally { if (ownerEpoch === epoch) busy.value=false }
+  if (child && account.value?.id === owner && epoch === ownerEpoch) await startVerification(child.capabilityId,child.id)
+}
 async function challenge(evidenceId: number) {
   if (!account.value || busy.value || !explanations.value[evidenceId]?.trim()) return
   const owner = account.value.id
@@ -122,10 +147,16 @@ async function open(capabilityId: string) {
           <p>提交后请使用下方独立核验；完成核验前原有判断保持不变。</p>
         </details>
         <div v-for="c in challenges.filter(c => c.originalEvidenceId === null && c.capabilityId === item.capabilityId)" :key="c.id">
-          <p>岗位要求「{{ c.requirementTitle }}」：{{ c.explanation }} — {{ c.status === 'PENDING' ? '等待核验' : c.status === 'CAPABILITY_VERIFIED' ? '能力已核验，岗位关联仍待核实' : '已完成核验' }}</p>
-          <button v-if="c.status === 'PENDING'" class="button" type="button" :disabled="busy" @click="startVerification(item.capabilityId, c.id)">核实这项岗位质疑</button>
+          <p>{{ challengeLabel(c) }}：{{ c.explanation }} — {{ c.status === 'PENDING' ? '等待核验' : c.status === 'CAPABILITY_VERIFIED' ? (c.reassessmentRelation ? '已重新评估' : c.jobVersionId ? '能力已核验，岗位关联仍待核实' : '能力已核验，报告判断仍待核实') : '已完成核验' }}</p>
+          <p v-if="c.verificationOutcome">核验结果：{{ c.verificationOutcome === 'PASSED' ? '通过' : '需要继续练习' }}。{{ c.verificationFeedback }}</p>
+          <p v-if="c.reassessmentRelation">{{ reassessmentLabel(c.reassessmentRelation, c.verificationOutcome) }} 依据核验题「{{ c.verificationQuestion }}」及反馈「{{ c.verificationFeedback }}」。</p>
+          <button v-if="c.status === 'CAPABILITY_VERIFIED' && !c.reassessmentRelation" class="button" type="button" :disabled="busy" @click="reassessChallenge(c.id)">重新评估原判断与核验证据（按 AI 费率消耗积分）</button>
+          <p v-if="c.reassessmentRelation || c.status === 'PENDING'">生成核验题和提交回答后的 AI 评分分别按 AI 费率消耗积分。</p>
+          <button v-if="c.reassessmentRelation" class="button" type="button" :disabled="busy" @click="followupChallenge(c)">使用新题继续核验（保留本次结果）</button>
+          <button v-if="c.status === 'PENDING'" class="button" type="button" :disabled="busy" @click="startVerification(item.capabilityId, c.id)">核实这项质疑</button>
         </div>
         <button class="button button-primary" type="button" :disabled="busy" @click="open(item.capabilityId)">学习这个知识点</button>
+        <p>生成核验题和提交回答后的 AI 评分分别按 AI 费率消耗积分。</p>
         <button class="button" type="button" :disabled="busy" @click="startVerification(item.capabilityId)">独立核验</button>
         <section v-if="verifying === item.capabilityId" aria-label="独立核验">
           <p v-if="busy" role="status">正在处理，请稍候…</p>
