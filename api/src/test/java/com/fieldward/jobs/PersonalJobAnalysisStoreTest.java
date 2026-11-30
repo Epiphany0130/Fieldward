@@ -45,7 +45,9 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         assertThat(cached.findings().get(1).resumeQuote()).isEqualTo("隐私项目描述");
         assertThat(db.queryForObject("SELECT result::text FROM personal_job_analyses WHERE account_id=?",String.class,account)).doesNotContain("隐私项目描述");
         var context = org.mockito.ArgumentCaptor.forClass(MentorModel.UsageContext.class);
-        verify(model,times(1)).completeJson(anyString(),any(),anyInt(),any(),context.capture());
+        var prompt = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(model,times(1)).completeJson(prompt.capture(),any(),anyInt(),any(),context.capture());
+        assertThat(prompt.getValue()).contains("不要把标点或换行单独列入 clauses", "整个片段标为 UNKNOWN");
         assertThat(context.getValue().accountId()).isEqualTo(account);
         assertThat(context.getValue().operation()).isEqualTo("personal_job_analysis");
         assertThat(context.getValue().reservationId()).isEqualTo(db.queryForObject("SELECT request_id FROM credit_reservations WHERE account_id=? AND status='SETTLED'", String.class, account));
