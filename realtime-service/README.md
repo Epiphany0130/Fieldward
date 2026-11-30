@@ -61,3 +61,11 @@ still finish later. The provider can return sensitive content even
 when prompted not to return a transcript; schema and length checks cannot prove
 otherwise. Provider retention is unverified, and sequential understanding and
 speech calls have no demonstrated realtime latency. Do not send real user data.
+
+### Experimental synthetic video harness
+
+`video_demo.py` exposes an isolated loopback WebSocket fake, and `browser-test/video-client.js` is a test-only client. It does not send audio: PHONE requests no device, while VIDEO requests video only. The fake accepts RGB frames up to 100 × 100 pixels, at least two seconds apart, with a ten-frame limit. After the final response the client closes its track and connection; interruption, disconnect, expiry and error paths also clean up. The fake returns fixed `presentationAdvice` about lighting and camera angle without inspecting pixels. This placeholder is not an assessment and is not connected to skill scoring or matching. Frames are not stored by the fake; callers remain responsible for their own buffers.
+
+From the repository root, `node realtime-service/browser-test/video-e2e.mjs` runs headless Chrome against the loopback fake using a generated canvas stream. In the recorded run, PHONE made no device request; VIDEO sent three 100 × 100 frames roughly 2.1 seconds apart, received three fixed responses, and stopped its track on interruption without sending further frames. This demonstrates only synthetic browser capture and local transport behavior. Actual camera and microphone devices, real permission denial, and network loss remain unverified. The harness has no real provider or production route; provider retention and consent must be verified before real media is used.
+
+The short-lived grant binds account and session, and the shared replay authority is process-local. Replay protection does not survive restart or coordinate processes, and localhost origin checks are not an authentication boundary against other local pages. Run only in a trusted local environment; do not expose or deploy this harness.
