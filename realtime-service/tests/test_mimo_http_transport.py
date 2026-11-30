@@ -142,4 +142,52 @@ class TransportTest(unittest.TestCase):
     def test_rejects_insecure_remote(self):
         with self.assertRaises(ValueError): MimoHttpTransport('secret', endpoint='http://example.com')
 
+class WorkerCapacityTest(unittest.TestCase):
+    def test_stalled_cancelled_worker_keeps_global_capacity_until_it_exits(self):
+        entered, release, closed = threading.Event(), threading.Event(), threading.Event()
+        class DelayedConnection:
+            sock = None
+            def __init__(self, *args, **kwargs): pass
+            def connect(self):
+                entered.set()
+                release.wait(2)
+            def close(self): closed.set()
+        cancelled = threading.Event()
+        failures = []
+        first = MimoHttpTransport('secret')
+        second = MimoHttpTransport('secret')
+        def invoke():
+            try: first({'media': 'sensitive'}, 2, cancelled)
+            except Exception as exc: failures.append(exc)
+        with patch.object(MimoHttpTransport, '_worker_slots', threading.BoundedSemaphore(1), create=True), \
+             patch('mimo_http_transport.http.client.HTTPSConnection', DelayedConnection):
+            worker = threading.Thread(target=invoke)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(1))
+                cancelled.set()
+                worker.join(1)
+                self.assertFalse(worker.is_alive())
+                self.assertIsInstance(failures[0], InterruptedError)
+                with self.assertRaisesRegex(ValueError, 'busy'):
+                    second({}, .2, threading.Event())
+            finally:
+                release.set()
+                self.assertTrue(closed.wait(1))
+            deadline = time.monotonic() + 1
+            while not MimoHttpTransport._worker_slots.acquire(blocking=False):
+                self.assertLess(time.monotonic(), deadline, 'worker slot was not released')
+                time.sleep(.01)
+            MimoHttpTransport._worker_slots.release()
+
+    def test_thread_start_failure_releases_capacity(self):
+        slots = threading.BoundedSemaphore(1)
+        with patch.object(MimoHttpTransport, '_worker_slots', slots), \
+             patch('mimo_http_transport.threading.Thread.start', side_effect=RuntimeError('cannot start')):
+            with self.assertRaises(RuntimeError):
+                MimoHttpTransport('secret')({}, 1, threading.Event())
+        self.assertTrue(slots.acquire(blocking=False))
+        slots.release()
+
+
 if __name__ == '__main__': unittest.main()

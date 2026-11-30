@@ -17,6 +17,9 @@ from urllib.parse import urlsplit
 
 class MimoHttpTransport:
     DEFAULT_ENDPOINT = 'https://api.xiaomimimo.com/v1/chat/completions'
+    # A timed-out DNS/connect worker can outlive its caller. Limit all transport
+    # instances together, and retain the slot until that worker actually exits.
+    _worker_slots = threading.BoundedSemaphore(4)
 
     def __init__(self, api_key, endpoint=DEFAULT_ENDPOINT, max_response_bytes=4 * 1024 * 1024, *, allow_insecure_localhost=False):
         if not isinstance(api_key, str) or not api_key or '\r' in api_key or '\n' in api_key:
@@ -43,6 +46,9 @@ class MimoHttpTransport:
         if cancelled.is_set():
             raise InterruptedError('request cancelled')
         payload = json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        slots = self._worker_slots
+        if not slots.acquire(blocking=False):
+            raise ValueError('provider busy')
         result = queue.Queue(maxsize=1)
         deadline = time.monotonic() + timeout
         connection = [None]
@@ -88,8 +94,15 @@ class MimoHttpTransport:
             except Exception:
                 result.put((False, ValueError('provider request failed')))
             finally:
-                if conn: conn.close()
-        threading.Thread(target=run, daemon=True).start()
+                try:
+                    if conn: conn.close()
+                finally:
+                    slots.release()
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except BaseException:
+            slots.release()
+            raise
         while True:
             remaining = deadline - time.monotonic()
             if cancelled.is_set() or remaining <= 0:
