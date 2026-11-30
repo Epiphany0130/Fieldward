@@ -53,7 +53,8 @@ class CareerController {
     }
 
     @PostMapping("/exploration")
-    CareerPlans.ExplorationState explore(@AuthenticationPrincipal AccountPrincipal student) {
+    CareerPlans.ExplorationState explore(@AuthenticationPrincipal AccountPrincipal student, @Valid @RequestBody AccountInput input) {
+        requireOwner(student, input.accountId());
         return plans.beginExploration(student.accountId());
     }
 
@@ -65,6 +66,12 @@ class CareerController {
         return plans.start(student.accountId(), input.resumeVersion(), input.directionId());
     }
 
+    static void requireOwner(AccountPrincipal student, String expected) {
+        if (student == null || !Long.toString(student.accountId()).equals(expected))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前登录账号已变更，请重新登录后继续");
+    }
+
+    record AccountInput(@NotBlank @Pattern(regexp = "[0-9]{1,19}") String accountId) {}
     record Input(@NotBlank @Pattern(regexp = "[0-9]{1,19}") String accountId,
                  @NotNull @Positive Long resumeVersion, @NotBlank @Pattern(regexp = "[a-z][a-z0-9-]{0,39}") String directionId) {}
 }

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError, api, errorMessage } from '../api'
 import type { CareerAssessment, CareerState } from '../career'
 import { account, forgetSession } from '../session'
+import { createCareerRequestGuard } from '../careerRequestGuard.mjs'
 
 const route = useRoute()
 const router = useRouter()
@@ -22,9 +23,10 @@ watch(selected, () => { proposal.value = undefined })
 let timer: number | undefined
 let active = true
 let reanalysisRequested = false
+const ownerGuard = createCareerRequestGuard(() => account.value?.id)
 
-async function showError(error: unknown) {
-  if (!active) return
+async function showError(error: unknown, token: ReturnType<typeof ownerGuard.begin>) {
+  if (!active || !ownerGuard.current(token)) return
   if (error instanceof ApiError && error.status === 401) {
     forgetSession()
     await router.replace({ name: 'login' })
@@ -40,11 +42,13 @@ async function openResult(assessment: CareerAssessment) {
 async function refresh(followResult: boolean) {
   window.clearTimeout(timer)
   if (!active) return
+  const token = ownerGuard.beginLoad()
+  if (!token.owner) return
   loading.value = true
   message.value = ''
   try {
     const snapshot = await api<CareerState>('/career')
-    if (!active) return
+    if (!active || !ownerGuard.current(token)) return
     if (snapshot.accountId !== account.value?.id) throw new ApiError(403, '当前登录账号已变更，请刷新页面。')
     if (snapshot.resumeVersion === null) {
       await router.replace({ name: 'resume-draft' })
@@ -72,50 +76,61 @@ async function refresh(followResult: boolean) {
       timer = window.setTimeout(() => void refresh(true), 1800)
     }
   } catch (error) {
-    await showError(error)
+    await showError(error, token)
   } finally {
-    if (active) loading.value = false
+    if (active && ownerGuard.current(token)) loading.value = false
   }
 }
 
 async function explore() {
   if (submitting.value) return
+  const token = ownerGuard.begin()
+  if (!token.owner) return
   submitting.value = true
   message.value = ''
   try {
-    await api('/career/exploration', 'POST')
+    await api('/career/exploration', 'POST', { accountId: token.owner })
+    if (!ownerGuard.current(token)) return
     await router.push({ name: 'workspace' })
   } catch (error) {
-    await showError(error)
+    await showError(error, token)
   } finally {
-    if (active) submitting.value = false
+    if (active && ownerGuard.current(token)) submitting.value = false
   }
 }
 
 async function choose(directionId: string) {
   if (current.value && current.value.directionId !== directionId) {
+    const token = ownerGuard.begin()
+    if (!token.owner || submitting.value) return
     submitting.value = true
     message.value = ''
-    try { proposal.value = await api('/career/direction-changes', 'POST', { directionId }) }
-    catch (error) { await showError(error) }
-    finally { submitting.value = false }
+    try {
+      const result = await api<NonNullable<typeof proposal.value>>('/career/direction-changes', 'POST', { accountId: token.owner, directionId })
+      if (ownerGuard.current(token)) proposal.value = result
+    } catch (error) { await showError(error, token) }
+    finally { if (ownerGuard.current(token)) submitting.value = false }
   } else await start(directionId)
 }
 
 async function confirmChange() {
   if (!proposal.value || submitting.value) return
+  const token = ownerGuard.begin()
+  if (!token.owner) return
   submitting.value = true
   try {
-    await api(`/career/direction-changes/${proposal.value.id}/confirm`, 'POST')
+    await api(`/career/direction-changes/${proposal.value.id}/confirm`, 'POST', { accountId: token.owner })
+    if (!ownerGuard.current(token)) return
     proposal.value = undefined
     submitting.value = false
     await refresh(true)
-  } catch (error) { await showError(error) }
-  finally { submitting.value = false }
+  } catch (error) { await showError(error, token) }
+  finally { if (ownerGuard.current(token)) submitting.value = false }
 }
 
 async function start(directionId: string) {
-  const accountId = account.value?.id
+  const token = ownerGuard.begin()
+  const accountId = token.owner
   const resumeVersion = state.value?.resumeVersion
   if (!accountId || !resumeVersion || !directionId || submitting.value) return
   window.clearTimeout(timer)
@@ -123,21 +138,32 @@ async function start(directionId: string) {
   message.value = ''
   try {
     const result = await api<CareerAssessment>('/career/assessment', 'POST', { accountId, resumeVersion, directionId })
-    if (!active) return
+    if (!active || !ownerGuard.current(token)) return
     if (result.status === 'READY') {
       await openResult(result)
     } else {
       await refresh(true)
     }
   } catch (error) {
-    await showError(error)
+    await showError(error, token)
   } finally {
-    if (active) submitting.value = false
+    if (active && ownerGuard.current(token)) submitting.value = false
   }
 }
 
-onMounted(() => void refresh(false))
-onBeforeUnmount(() => { active = false; window.clearTimeout(timer) })
+watch(() => account.value?.id, () => {
+  ownerGuard.invalidate()
+  window.clearTimeout(timer)
+  state.value = undefined
+  selected.value = ''
+  proposal.value = undefined
+  message.value = ''
+  submitting.value = false
+  loading.value = false
+  reanalysisRequested = false
+  if (account.value?.id) void refresh(false)
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => { active = false; ownerGuard.invalidate(); window.clearTimeout(timer) })
 </script>
 
 <template>

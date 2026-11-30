@@ -12,13 +12,15 @@ import org.springframework.web.bind.annotation.*;
 class DirectionChangeController {
     private final DirectionChangeService changes;
     DirectionChangeController(DirectionChangeService changes) { this.changes = changes; }
-    record Request(@NotBlank String directionId) {}
+    record Request(@NotBlank @jakarta.validation.constraints.Pattern(regexp = "[0-9]{1,19}") String accountId, @NotBlank String directionId) {}
     @PostMapping
     DirectionChangeService.Proposal propose(@AuthenticationPrincipal AccountPrincipal account, @Valid @RequestBody Request request) {
+        CareerController.requireOwner(account, request.accountId());
         return changes.propose(account.accountId(), request.directionId());
     }
     @PostMapping("/{id}/confirm")
-    DirectionChangeService.DirectionView confirm(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id) {
+    DirectionChangeService.DirectionView confirm(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody CareerController.AccountInput input) {
+        CareerController.requireOwner(account, input.accountId());
         return changes.confirmDirectionChange(account.accountId(), id);
     }
 }
