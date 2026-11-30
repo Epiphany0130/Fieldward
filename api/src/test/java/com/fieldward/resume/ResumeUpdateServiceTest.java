@@ -13,6 +13,7 @@ class ResumeUpdateServiceTest extends PostgresIntegrationTest {
     @Autowired ResumeEvidenceWorker worker;
     @Autowired ResumeDraftController controller;
     @Autowired org.springframework.transaction.support.TransactionTemplate transaction;
+    @Autowired com.fieldward.mentor.CapabilityService capabilities;
 
     @Test @Transactional
     void passedLearningAddsSkillToLatestVersionWithoutInventingProjectAndIsIdempotent() {
@@ -157,6 +158,65 @@ class ResumeUpdateServiceTest extends PostgresIntegrationTest {
         long evidence = db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','verified','PASSED') RETURNING id", Long.class, owner);
         assertThatThrownBy(() -> service.applyEvidence(owner,1,evidence,"80000000-0000-0000-0000-000000000001")).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         assertThat(db.queryForObject("SELECT count(*) FROM resume_evidence_updates WHERE account_id=?", Integer.class, owner)).isZero();
+    }
+    @Test
+    void workerSkipsSupersededPassingEvidenceWithoutChangingResume() {
+        long owner = account("resume-obsolete-evidence");
+        try {
+            String content = "{\"profile\":{\"name\":\"A\",\"email\":\"\",\"phone\":\"\"},\"education\":{\"school\":\"School\",\"major\":\"\",\"degree\":\"\",\"graduation\":\"\"},\"experiences\":[],\"skills\":[]}";
+            db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,?::jsonb)", owner, content);
+            db.update("INSERT INTO mentor_main_conversations(account_id,first_resume_version) VALUES (?,1)", owner);
+            long evidence = db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','old-pass','PASSED') RETURNING id", Long.class, owner);
+            db.update("INSERT INTO resume_evidence_outbox(account_id,evidence_id) VALUES (?,?)", owner, evidence);
+            db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','INTERVIEW','new-fail','NEEDS_PRACTICE')", owner);
+            worker.process();
+            assertThat(db.queryForObject("SELECT count(*) FROM resume_versions WHERE account_id=?", Integer.class, owner)).isEqualTo(1);
+            assertThat(db.queryForObject("SELECT completed_at IS NOT NULL FROM resume_evidence_outbox WHERE account_id=?", Boolean.class, owner)).isTrue();
+            assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=?", Integer.class, owner)).isEqualTo(2);
+            assertThat(db.queryForObject("SELECT count(*) FROM mentor_turns WHERE conversation_id=(SELECT id FROM mentor_main_conversations WHERE account_id=?) AND mentor_reply LIKE '%更新简历技能%'", Integer.class, owner)).isZero();
+        } finally { db.update("DELETE FROM accounts WHERE id=?", owner); }
+    }
+    @Test @Transactional
+    void selfReportDoesNotSupersedePassingEvidenceButNewTrustedResultDoes() {
+        long owner = account("resume-current-evidence");
+        String content = "{\"profile\":{\"name\":\"A\",\"email\":\"\",\"phone\":\"\"},\"education\":{\"school\":\"School\",\"major\":\"\",\"degree\":\"\",\"graduation\":\"\"},\"experiences\":[],\"skills\":[]}";
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,?::jsonb)", owner, content);
+        long evidence = db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','pass','PASSED') RETURNING id", Long.class, owner);
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','self','PENDING')", owner);
+        assertThat(service.applyEvidence(owner,1,evidence,"a0000000-0000-0000-0000-000000000001").version()).isEqualTo(2);
+    }
+    @Test @Transactional
+    void newerPassingEvidenceStillAllowsUpdateEvenWithUnrelatedFailure() {
+        long owner = account("resume-newer-passed");
+        String content = "{\"profile\":{\"name\":\"A\",\"email\":\"\",\"phone\":\"\"},\"education\":{\"school\":\"School\",\"major\":\"\",\"degree\":\"\",\"graduation\":\"\"},\"experiences\":[],\"skills\":[]}";
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,?::jsonb)", owner, content);
+        long evidence = db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','old','PASSED') RETURNING id", Long.class, owner);
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','INTERVIEW','new','PASSED')", owner);
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'java-backend:java','INTERVIEW','other','NEEDS_PRACTICE')", owner);
+        assertThat(service.applyEvidence(owner,1,evidence,"a0000000-0000-0000-0000-000000000002").version()).isEqualTo(2);
+    }
+    @Test
+    void evidenceWriterWaitsUntilResumeDecisionCommits() throws Exception {
+        long owner = account("resume-evidence-lock");
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            long evidence = db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','old','PASSED') RETURNING id", Long.class, owner);
+            var started = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Future<?>[] result = new java.util.concurrent.Future<?>[1];
+            transaction.executeWithoutResult(status -> {
+                db.queryForList("SELECT id FROM accounts WHERE id=? FOR NO KEY UPDATE", owner);
+                assertThat(service.evidenceStillPassed(owner, evidence)).isTrue();
+                result[0] = pool.submit(() -> {
+                    started.countDown();
+                    capabilities.recordEvidence(owner, "sql", new com.fieldward.mentor.CapabilityService.EvidenceInput("INTERVIEW", "later", "NEEDS_PRACTICE"));
+                });
+                try {
+                    assertThat(started.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                    assertThatThrownBy(() -> result[0].get(500, java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+                } catch (InterruptedException e) { throw new RuntimeException(e); }
+            });
+            result[0].get(5, java.util.concurrent.TimeUnit.SECONDS);
+        } finally { pool.shutdownNow(); db.update("DELETE FROM accounts WHERE id=?", owner); }
     }
     @Test
     void workerRetriesBlockedUploadAndAppliesEvidenceOnceAfterConversion() {

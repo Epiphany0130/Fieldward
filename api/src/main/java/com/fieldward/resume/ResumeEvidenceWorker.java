@@ -51,6 +51,11 @@ class ResumeEvidenceWorker {
                 if (job == null) return;
                 claimed[0] = job;
                 db.queryForList("SELECT id FROM accounts WHERE id=? FOR NO KEY UPDATE", job.account());
+                if (!updates.evidenceStillPassed(job.account(), job.evidence())) {
+                    // Keep historical evidence, but never retry an obsolete passing result.
+                    db.update("UPDATE resume_evidence_outbox SET completed_at=now() WHERE account_id=? AND evidence_id=?", job.account(), job.evidence());
+                    return;
+                }
                 Long latest = db.query("SELECT max(version) FROM resume_versions WHERE account_id=?", rs -> rs.next() ? (Long) rs.getObject(1) : null, job.account());
                 if (latest == null) throw new ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "请先创建简历");
                 Boolean alreadyApplied = db.queryForObject("SELECT EXISTS(SELECT 1 FROM resume_evidence_updates WHERE account_id=? AND evidence_id=?)", Boolean.class, job.account(), job.evidence());

@@ -24,6 +24,22 @@ public class ResumeUpdateService {
 
     public record ConversionResult(long version, boolean needsSupplement) {}
 
+    // Evidence writers use this same transaction-scoped lock before inserting. The
+    // caller holds the account lock first, matching the analysis settlement order.
+    boolean evidenceStillPassed(long accountId, long evidenceId) {
+        db.queryForObject("SELECT pg_advisory_xact_lock(3198064,hashint8(?))", Object.class, accountId);
+        return Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM capability_evidence original
+                    WHERE original.id=? AND original.account_id=? AND original.outcome='PASSED'
+                      AND original.source_type IN ('LEARNING','INTERVIEW','DIAGNOSIS')
+                      AND (SELECT current.outcome FROM capability_evidence current
+                           WHERE current.account_id=original.account_id AND current.capability_id=original.capability_id
+                             AND current.source_type IN ('LEARNING','INTERVIEW','DIAGNOSIS')
+                           ORDER BY current.id DESC LIMIT 1)='PASSED')
+                """, Boolean.class, evidenceId, accountId));
+    }
+
     @Transactional
     public ConversionResult convertUpload(long accountId, long sourceVersion, long expectedLatest, long expectedRevision) {
         sourceBarrier.lock(accountId);
@@ -107,6 +123,8 @@ public class ResumeUpdateService {
         }
         var existing = db.query("SELECT version FROM resume_evidence_updates WHERE account_id=? AND evidence_id=?", (rs,n) -> rs.getLong(1), accountId, evidenceId);
         if (!existing.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "该证据已更新简历");
+        if (!evidenceStillPassed(accountId, evidenceId))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "该能力的最新验证未通过，暂不能更新简历");
         var titles = db.query("SELECT c.title FROM capability_evidence e JOIN career_capabilities c ON c.id=e.capability_id WHERE e.id=? AND e.account_id=? AND e.outcome='PASSED' AND e.source_type IN ('LEARNING','INTERVIEW','DIAGNOSIS')", (rs,n) -> rs.getString(1), evidenceId, accountId);
         if (titles.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到可用于简历的有效证据");
         var latest = versions.latestDocument(accountId);
