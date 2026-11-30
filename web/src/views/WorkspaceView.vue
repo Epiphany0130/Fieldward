@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError, api, errorMessage } from '../api'
 import { account, forgetSession } from '../session'
 import MentorChat from '../components/MentorChat.vue'
 import type { SideChat } from '../mentor'
 import type { CareerAssessment } from '../career'
+import { createWorkspaceOwnerGuard } from '../workspaceOwnerGuard.mjs'
 
 interface Workspace {
   conversationId: string
@@ -31,7 +32,8 @@ const sideError = ref('')
 const creatingSide = ref(false)
 const selectedSide = computed(() => sides.value.find(side => side.id === route.query.side && !side.verificationId))
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' })
-let active = true
+const ownerGuard = createWorkspaceOwnerGuard(() => account.value?.id)
+const chatExpired = shallowRef<() => void>(() => {})
 
 async function expireSession() {
   forgetSession()
@@ -39,11 +41,13 @@ async function expireSession() {
 }
 
 async function loadWorkspace() {
+  const token = ownerGuard.beginLoad()
+  if (!token.owner) return
   loading.value = true
   message.value = ''
   try {
     const state = await api<{ accountId: string; workspace: Workspace | null; career: CareerAssessment | null; nextStep: string | null }>('/workspace')
-    if (!active) return
+    if (!ownerGuard.current(token)) return
     if (state.accountId !== account.value?.id) throw new ApiError(403, '登录账号已变更，请刷新页面。')
     if (!state.workspace) {
       await router.replace({ name: 'resume-draft' })
@@ -53,45 +57,59 @@ async function loadWorkspace() {
       await router.replace({ name: 'career-direction' })
       return
     }
+    const channels = await api<{ accountId: string; sides: SideChat[] }>('/mentor/side-chats')
+    if (!ownerGuard.current(token)) return
+    if (channels.accountId !== account.value?.id) throw new ApiError(403, '登录账号已变更，请刷新页面。')
     workspace.value = state.workspace
     career.value = state.career
     nextStep.value = state.nextStep ?? ''
-    const channels = await api<{ accountId: string; sides: SideChat[] }>('/mentor/side-chats')
-    if (!active) return
-    if (channels.accountId !== account.value?.id) throw new ApiError(403, '登录账号已变更，请刷新页面。')
     sides.value = channels.sides
   } catch (error) {
-    if (!active) return
+    if (!ownerGuard.current(token)) return
     if (error instanceof ApiError && error.status === 401) {
       await expireSession()
     } else {
       message.value = errorMessage(error)
     }
   } finally {
-    if (active) loading.value = false
+    if (ownerGuard.current(token)) loading.value = false
   }
 }
 
 async function createSide() {
   if (!account.value || creatingSide.value || !sideTitle.value.trim()) return
+  const token = ownerGuard.begin()
   creatingSide.value = true
   sideError.value = ''
   try {
-    const result = await api<SideChat>('/mentor/side-chats', 'POST', { accountId: account.value.id, title: sideTitle.value.trim() })
-    if (!active) return
+    const result = await api<SideChat>('/mentor/side-chats', 'POST', { accountId: token.owner, title: sideTitle.value.trim() })
+    if (!ownerGuard.current(token)) return
     if (!sides.value.some(({ id }) => id === result.id)) sides.value.unshift(result)
     sideTitle.value = ''
     await router.push({ name: 'workspace', query: { side: result.id } })
   } catch (error) {
-    if (active && error instanceof ApiError && error.status === 401) await expireSession()
-    else if (active) sideError.value = errorMessage(error)
+    if (ownerGuard.current(token) && error instanceof ApiError && error.status === 401) await expireSession()
+    else if (ownerGuard.current(token)) sideError.value = errorMessage(error)
   } finally {
-    if (active) creatingSide.value = false
+    if (ownerGuard.current(token)) creatingSide.value = false
   }
 }
 
-onMounted(loadWorkspace)
-onBeforeUnmount(() => { active = false })
+watch(() => account.value?.id, () => {
+  ownerGuard.invalidate()
+  chatExpired.value = ownerGuard.guardChild(() => { void expireSession() })
+  workspace.value = undefined
+  career.value = null
+  nextStep.value = ''
+  sides.value = []
+  sideTitle.value = ''
+  sideError.value = ''
+  creatingSide.value = false
+  message.value = ''
+  loading.value = true
+  void loadWorkspace()
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => ownerGuard.invalidate())
 </script>
 
 <template>
@@ -153,7 +171,7 @@ onBeforeUnmount(() => { active = false })
           </header>
           <KeepAlive :max="8">
             <MentorChat v-if="account" :key="`${workspace.conversationId}:${selectedSide?.id ?? 'main'}`"
-                        :account-id="account.id" :side-id="selectedSide?.id ?? null" @expired="expireSession" />
+                        :account-id="account.id" :side-id="selectedSide?.id ?? null" @expired="chatExpired" />
           </KeepAlive>
         </section>
 

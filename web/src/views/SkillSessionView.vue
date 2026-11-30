@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError, api, errorMessage } from '../api'
 import { testedMarkLabels, type SkillSession } from '../career'
 import MentorChat from '../components/MentorChat.vue'
 import { account, forgetSession } from '../session'
+import { createWorkspaceOwnerGuard } from '../workspaceOwnerGuard.mjs'
 
 const route = useRoute()
 const router = useRouter()
@@ -27,6 +28,8 @@ const counts = computed(() => {
   }
 })
 let generation = 0
+const ownerGuard = createWorkspaceOwnerGuard(() => account.value?.id)
+const chatExpired = shallowRef<() => void>(() => {})
 
 async function failure(error: unknown) {
   if (error instanceof ApiError && error.status === 401) {
@@ -89,12 +92,18 @@ function onEnter(event: KeyboardEvent) {
   if (!event.repeat) void step(answer.value)
 }
 
-watch(id, () => {
+watch([id, () => account.value?.id], () => {
+  generation++
+  ownerGuard.invalidate()
+  chatExpired.value = ownerGuard.guardChild(() => { void expireSession() })
   session.value = undefined
   answer.value = ''
-  void load()
-}, { immediate: true })
-onBeforeUnmount(() => { generation++ })
+  message.value = ''
+  busy.value = false
+  loading.value = false
+  if (account.value) void load()
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => { generation++; ownerGuard.invalidate() })
 </script>
 
 <template>
@@ -142,7 +151,7 @@ onBeforeUnmount(() => { generation++ })
 
       <section v-if="session.phase !== 'PREPARING'" class="surface chat">
         <MentorChat :key="`${id}:${session.revision}`" :account-id="account.id"
-                    :side-id="session.sideId" :read-only="readOnly" @expired="expireSession" />
+                    :side-id="session.sideId" :read-only="readOnly" @expired="chatExpired" />
         <form v-if="testing" class="answer-form" @submit.prevent="step(answer)">
           <label class="field">
             <span>你的回答</span>
