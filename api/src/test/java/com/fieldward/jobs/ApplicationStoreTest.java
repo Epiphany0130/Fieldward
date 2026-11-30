@@ -25,4 +25,22 @@ class ApplicationStoreTest extends PostgresIntegrationTest {
         assertThat(store.list(b)).singleElement().satisfies(v -> assertThat(v.status()).isEqualTo("APPLIED"));
         assertThatThrownBy(() -> store.updateProgress(a,job,"REJECTED","one")).isInstanceOf(RuntimeException.class);
     }
+    @Test @Transactional void conditionHintsAreIsolatedByAccountAndJob() {
+        long a = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('hints-a@test','a','x','STUDENT') RETURNING id",Long.class);
+        long b = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('hints-b@test','b','x','STUDENT') RETURNING id",Long.class);
+        db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('hints-test','test',true)");
+        long first = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('hints-test','a') RETURNING id",Long.class);
+        long second = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('hints-test','b') RETURNING id",Long.class);
+        long version = db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?, '岗位', '2026届', 'https://example.com') RETURNING id",Long.class,first);
+        long version2 = db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?, '岗位', '要求', 'https://example.com') RETURNING id",Long.class,second);
+        store.saveHint(a,first,"graduation",version,"2026","2027",0);
+        assertThat(store.hints(a)).singleElement().satisfies(h -> assertThat(h.userValue()).isEqualTo("2027"));
+        assertThat(store.hints(b)).isEmpty();
+        store.saveHint(b,second,"location",version2,"","上海",0);
+        store.saveHint(a,first,"location",version,"","北京",0);
+        assertThat(store.hints(a)).hasSize(2);
+        assertThatThrownBy(() -> store.saveHint(a,first,"graduation",version,"2026","2028",0)).isInstanceOf(RuntimeException.class);
+        store.saveHint(a,first,"graduation",version,"2026","2028",1);
+        assertThatThrownBy(() -> store.saveHint(a,first,"graduation",version,"2026","2029",1)).isInstanceOf(RuntimeException.class);
+    }
 }

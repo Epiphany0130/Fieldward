@@ -22,6 +22,20 @@ class ApplicationStore {
         return list(account).stream().filter(view -> view.jobId()==job).findFirst().orElseThrow();
     }
     List<View> list(long account) { return db.query("SELECT job_id,favorite,status,updated_at FROM job_applications WHERE account_id=? ORDER BY updated_at DESC",(rs,n)->new View(rs.getLong(1),rs.getBoolean(2),rs.getString(3),rs.getObject(4,OffsetDateTime.class)),account); }
+    void saveHint(long account, long job, String field, long jobVersion, String jobText, String userValue, long revision) {
+        int changed;
+        if (revision == 0) {
+            changed = db.update("INSERT INTO job_condition_hints(account_id,job_id,field,job_version,job_text,user_value) VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING", account,job,field,jobVersion,jobText,userValue);
+        } else {
+            changed = db.update("UPDATE job_condition_hints SET job_version=?,job_text=?,user_value=?,revision=revision+1 WHERE account_id=? AND job_id=? AND field=? AND revision=?",jobVersion,jobText,userValue,account,job,field,revision);
+        }
+        if (changed == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "条件已在其他页面修改，请重新加载");
+    }
+    List<Hint> hints(long account) {
+        return db.query("SELECT job_id,field,job_version,job_text,user_value,revision FROM job_condition_hints WHERE account_id=?",
+            (rs,n) -> new Hint(rs.getLong(1),rs.getString(2),rs.getLong(3),rs.getString(4),rs.getString(5),rs.getLong(6)),account);
+    }
+    public record Hint(long jobId, String field, long jobVersion, String jobText, String userValue, long revision) {}
     record Request(long job,String status) {}
     public record View(long jobId,boolean favorite,String status,OffsetDateTime updatedAt) {}
 }

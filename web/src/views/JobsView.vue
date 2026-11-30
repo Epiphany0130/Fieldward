@@ -1,10 +1,40 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, errorMessage } from '../api'
+import { syncHintDrafts, isHintDirty } from '../hintDrafts.mjs'
 interface Job { id: number; sourceId: string; title: string; requirements: string; sourceUrl: string; verifiedAt: string }
 interface Requirement { capabilityId: string | null; title: string; sourceText: string }
 interface Match { status: string; jobVersion: number; evidenceVersion: number; evidenceDigest: string | null; updatedAt: string | null; result: { percent: number | null; matched: { requirement: Requirement; evidenceId: number; sourceType: string; sourceId: string }[]; pending: Requirement[]; missing: Requirement[] } }
 interface Entry { job: Job; match: Match }
+type HintKey = 'graduation' | 'location' | 'startTime' | 'duration'
+interface Hint { jobId: number; field: HintKey; jobVersion: number; jobText: string; userValue: string; revision: number; result: string }
+const hintFields: { key: HintKey; label: string }[] = [{ key: 'graduation', label: '毕业届别（四位年份）' }, { key: 'location', label: '地点' }, { key: 'startTime', label: '到岗时间' }, { key: 'duration', label: '实习时长' }]
+const hints = ref<Hint[]>([])
+const hintsLoading = ref(true)
+const hintError = ref('')
+const savingHints = ref<Record<string, boolean>>({})
+const hintDrafts = ref<Record<string, string>>({})
+const hintBaseline = ref<Record<string, string>>({})
+function hintKey(jobId: number, field: HintKey) { return `${jobId}:${field}` }
+function hintFor(jobId: number, field: HintKey) { return hints.value.find(h => h.jobId === jobId && h.field === field) }
+async function loadHints() {
+  hintsLoading.value = true
+  try { hints.value = await api<Hint[]>('/applications/condition-hints'); const synced = syncHintDrafts(hints.value, hintDrafts.value, hintBaseline.value); hintDrafts.value = synced.drafts; hintBaseline.value = synced.baseline; hintError.value = '' }
+  catch (e) { hintError.value = errorMessage(e) }
+  finally { hintsLoading.value = false }
+}
+async function saveHint(jobId: number, jobVersion: number, field: HintKey) {
+  const key = hintKey(jobId, field)
+  savingHints.value[key] = true
+  try {
+    await api(`/applications/${jobId}/condition-hints/${field}`, 'PUT', { jobVersion, revision: hintFor(jobId, field)?.revision ?? 0, userValue: hintDrafts.value[key] ?? '' })
+    hintBaseline.value[key] = hintDrafts.value[key] ?? ''
+    const previous = hintFor(jobId, field)
+    if (previous) previous.result = 'UNKNOWN'
+    await loadHints()
+  } catch (e) { hintError.value = errorMessage(e) }
+  finally { savingHints.value[key] = false }
+}
 interface Application { jobId: number; favorite: boolean; status: string | null }
 interface ResumeVersion { version: number; submittedAt: string }
 interface Analysis { percent: number | null; findings: { requirement: string; status: string; evidenceIds: number[]; resumeQuote: string }[] }
@@ -78,7 +108,7 @@ async function load() {
     void scan()
   } catch (e) { message.value = errorMessage(e) } finally { loading.value = false }
 }
-onMounted(() => { void api<Options>('/jobs/personal-analysis/options').then(v => { analysisOptions.value = v; void scan() }).catch(() => {}); void api<Application[]>('/applications').then(v => applications.value = v).catch(e => message.value = errorMessage(e)); void load(); timer = setInterval(() => void load(), 15000) })
+onMounted(() => { void loadHints(); void api<Options>('/jobs/personal-analysis/options').then(v => { analysisOptions.value = v; void scan() }).catch(() => {}); void api<Application[]>('/applications').then(v => applications.value = v).catch(e => message.value = errorMessage(e)); void load(); timer = setInterval(() => void load(), 15000) })
 onUnmounted(() => { if (timer) clearInterval(timer) })
 </script>
 <template>
@@ -120,7 +150,20 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
         </div>
       </template>
       <p style="white-space: pre-wrap">{{ job.requirements }}</p>
-      <p>地点、毕业届别、到岗时间和实习时长请以岗位原文为准。</p>
+      <fieldset :disabled="hintsLoading || !!hintError || Object.values(savingHints).some(Boolean)">
+        <legend>条件提示</legend>
+        <p>填写你的条件，与上方岗位原文对照。毕业年份仅在明确提取到单一年份时比较，其他情况待确认；提示不计入匹配度，也不阻止投递。</p>
+        <div v-for="field in hintFields" :key="field.key">
+          <label>{{ field.label }} <input v-model="hintDrafts[hintKey(job.id, field.key)]" maxlength="200" /></label>
+          <button type="button" :disabled="savingHints[hintKey(job.id, field.key)]" @click="saveHint(job.id, match.jobVersion, field.key)">保存</button>
+          <span v-if="isHintDirty(hintKey(job.id, field.key), hintDrafts, hintBaseline)">未保存，请保存后查看提示</span>
+          <span v-else-if="hintFor(job.id, field.key)?.jobVersion !== match.jobVersion">待确认</span>
+          <span v-else-if="hintFor(job.id, field.key)?.result === 'DIFFERENT'">与岗位毕业年份 {{ hintFor(job.id, field.key)?.jobText }} 不同，请核对原文</span>
+          <span v-else-if="hintFor(job.id, field.key)?.result === 'MATCH'">与岗位毕业年份相同</span>
+          <span v-else>待确认，请核对岗位原文</span>
+        </div>
+      </fieldset>
+      <p v-if="hintError" role="alert">{{ hintError }} <button type="button" @click="loadHints()">重新加载条件提示</button></p>
       <button type="button" @click="favorite(job.id)">{{ applications.find(a => a.jobId === job.id)?.favorite ? '取消收藏' : '收藏' }}</button>
       <label>投递进度 <select :value="applications.find(a => a.jobId === job.id)?.status ?? ''" @change="progress(job.id, $event)"><option value="">未记录</option><option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option></select></label>
       <a :href="job.sourceUrl" target="_blank" rel="noopener noreferrer">查看来源并投递</a>

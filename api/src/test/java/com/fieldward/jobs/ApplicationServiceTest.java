@@ -45,6 +45,24 @@ class ApplicationServiceTest {
         assertThatThrownBy(() -> service.updateProgress(7, 1, "INVALID", "request-2")).isInstanceOf(RuntimeException.class);
         verifyNoMoreInteractions(store);
     }
+    @Test void conditionHintsCompareSelectedValuesAndDoNotPreventApplication() {
+        assertThat(ApplicationService.graduationRequirement("招聘2026届毕业生")).isEqualTo("2026");
+        assertThat(ApplicationService.graduationRequirement("2026-2027届毕业生")).isEmpty();
+        assertThat(ApplicationService.graduationRequirement("毕业时间不限")).isEmpty();
+        assertThat(ApplicationService.graduationRequirement("2026届及往届")).isEmpty();
+        assertThat(ApplicationService.graduationRequirement("2026届或往届")).isEmpty();
+        assertThat(ApplicationService.graduationRequirement("2026届优先")).isEmpty();
+        assertThat(ApplicationService.graduationRequirement("不招2026届")).isEmpty();
+        assertThat(ApplicationService.graduationRequirement("2026届除外")).isEmpty();
+        assertThat(ApplicationService.graduationRequirement("2026届，其他届别也可")).isEmpty();
+        assertThat(ApplicationService.conditionHint("2026", "2027", false)).isEqualTo("DIFFERENT");
+        assertThat(ApplicationService.conditionHint("2026", "2026", false)).isEqualTo("MATCH");
+        assertThat(ApplicationService.conditionHint("2026", "2026", true)).isEqualTo("UNKNOWN");
+        assertThat(ApplicationService.conditionHint("", "2026", false)).isEqualTo("UNKNOWN");
+        when(jobs.listActive()).thenReturn(List.of(job("https://example.com/job")));
+        service.updateProgress(7, 1, "APPLIED", "request-hints");
+        verify(store).updateProgress(7, 1, "APPLIED", "request-hints");
+    }
     @Test void modelSuggestionsMustBeGroundedAndUseTheCurrentAccountAndTurnKey() {
         when(jobs.listActive()).thenReturn(List.of(job("https://example.com/job")));
         assertThat(service.updateFromInterpretation(7, "我昨天投了岗位", "mentor-turn:5", "岗位", "APPLIED")).contains("已更新");
