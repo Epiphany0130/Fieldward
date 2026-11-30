@@ -1,0 +1,272 @@
+import asyncio
+import os
+import tempfile
+import unittest
+import uuid
+
+from diagnosis_recovery import DiagnosisRecovery
+from test_diagnosis_session import Api, Planner
+from test_pcm_diagnosis import FakeTurn
+from test_websocket_transport import WebSocketTransportTest
+from test_transport import SECRET
+
+
+class RecoveryApi(Api):
+    def __init__(self):
+        super().__init__()
+        self.cancelled = []
+        self.fail = False
+    def finish_diagnosis(self, *args):
+        pass
+    def register_diagnosis_operation(self, account, session, grant, operation):
+        self.registered = (account, session, operation)
+        return {'epoch': 0}
+    def cancel_diagnosis_operation(self, account, session, operation):
+        self.cancelled.append((account, session, operation))
+        if self.fail:
+            raise OSError('unavailable')
+        return {'cancelled': True}
+
+
+class StartupTest(unittest.IsolatedAsyncioTestCase):
+    async def test_inherited_operation_is_cancelled_before_listen_and_failure_is_closed(self):
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            op, session = str(uuid.uuid4()), str(uuid.uuid4())
+            store = DiagnosisRecovery(path)
+            store.remember(42, session, op)
+            store.close()
+            api = RecoveryApi()
+            api.fail = True
+            service = LocalPcmDiagnosisService(SECRET, api, FakeTurn, Planner, path, clock=lambda: 100, test_only=True)
+            with self.assertRaises(RuntimeError):
+                await service.start()
+            self.assertIsNone(service.transport.server)
+            api.fail = False
+            await service.start()
+            self.assertEqual(api.cancelled, [(42, session, op)] * 2)
+            self.assertIsNotNone(service.transport.server)
+            self.assertIs(service.transport.authority, service.authority)
+            diagnosis = service.transport.diagnosis_factory()
+            self.assertIs(diagnosis.authority, service.authority)
+            self.assertIs(diagnosis.recovery, service.recovery)
+            diagnosis.close()
+            await service.close()
+
+    async def test_timeout_never_listens_and_retains_lock_until_call_returns(self):
+        import threading
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            store = DiagnosisRecovery(path)
+            store.remember(42, str(uuid.uuid4()), str(uuid.uuid4()))
+            store.close()
+            entered, release = threading.Event(), threading.Event()
+            class Slow(RecoveryApi):
+                def cancel_diagnosis_operation(self, *args):
+                    entered.set()
+                    release.wait(2)
+                    return {'cancelled': True}
+            service = LocalPcmDiagnosisService(SECRET, Slow(), FakeTurn, Planner, path,
+                                               clock=lambda: 100, test_only=True, startup_timeout=.05)
+            with self.assertRaises(asyncio.TimeoutError):
+                await service.start()
+            self.assertTrue(entered.is_set())
+            self.assertIsNone(service.transport.server)
+            with self.assertRaises(BlockingIOError):
+                DiagnosisRecovery(path)
+            release.set()
+            for _ in range(100):
+                await asyncio.sleep(.01)
+                try:
+                    store = DiagnosisRecovery(path)
+                except BlockingIOError:
+                    continue
+                store.close()
+                break
+            else:
+                self.fail('recovery owner was not released')
+
+    async def test_close_during_recovery_prevents_late_listener(self):
+        import threading
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            store = DiagnosisRecovery(path)
+            store.remember(42, str(uuid.uuid4()), str(uuid.uuid4()))
+            store.close()
+            entered, release = threading.Event(), threading.Event()
+            class Slow(RecoveryApi):
+                def cancel_diagnosis_operation(self, *args):
+                    entered.set()
+                    release.wait(2)
+                    return {'cancelled': True}
+            service = LocalPcmDiagnosisService(SECRET, Slow(), FakeTurn, Planner, path,
+                                               clock=lambda: 100, test_only=True)
+            task = asyncio.create_task(service.start())
+            self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+            await asyncio.wait_for(service.close(), 1)
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.sleep(.05)
+            self.assertIsNone(service.transport.server)
+            with self.assertRaises(RuntimeError):
+                await service.start()
+
+    async def test_close_during_bind_cancels_start(self):
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        with tempfile.TemporaryDirectory() as directory:
+            service = LocalPcmDiagnosisService(SECRET, RecoveryApi(), FakeTurn, Planner,
+                                               os.path.join(directory, 'outbox'), test_only=True)
+            entered = asyncio.Event()
+            async def bind():
+                entered.set()
+                await asyncio.Event().wait()
+            service.transport.start = bind
+            task = asyncio.create_task(service.start())
+            await asyncio.wait_for(entered.wait(), 1)
+            await asyncio.wait_for(service.close(), 1)
+            await asyncio.gather(task, return_exceptions=True)
+            self.assertIsNone(service.transport.server)
+            store = DiagnosisRecovery(service.path)
+            store.close()
+
+    async def test_failed_bind_keeps_store_owned_for_inflight_connection(self):
+        import threading
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        from test_websocket_transport import WebSocketTransportTest
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            entered, release = threading.Event(), threading.Event()
+            class Slow(RecoveryApi):
+                def register_diagnosis_operation(self, *args):
+                    entered.set()
+                    release.wait(3)
+                    return super().register_diagnosis_operation(*args)
+            service = LocalPcmDiagnosisService(SECRET, Slow(), FakeTurn, EvidencePlanner, path,
+                                               clock=lambda: 100, test_only=True)
+            original = service.transport.start
+            self.writers = []
+            self.send = WebSocketTransportTest.send.__get__(self)
+            async def bind_then_fail():
+                server = await original()
+                self.port = server.sockets[0].getsockname()[1]
+                await WebSocketTransportTest.connect(self)
+                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                raise RuntimeError('startup failed after accept')
+            service.transport.start = bind_then_fail
+            try:
+                with self.assertRaises(RuntimeError):
+                    await service.start()
+                with self.assertRaises(BlockingIOError):
+                    DiagnosisRecovery(path)
+            finally:
+                release.set()
+                for writer in self.writers:
+                    writer.close()
+                    await writer.wait_closed()
+                for _ in range(100):
+                    await asyncio.sleep(.01)
+                    await service.close()
+                    if service.recovery is None:
+                        break
+            self.assertIsNone(service.recovery)
+            store = DiagnosisRecovery(path)
+            store.close()
+
+    async def test_requires_explicit_test_opt_in(self):
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        with self.assertRaises(ValueError):
+            LocalPcmDiagnosisService(SECRET, RecoveryApi(), FakeTurn, Planner, '/tmp/not-used')
+
+
+class EvidencePlanner(Planner):
+    def observe(self, evidence):
+        self.evidence = evidence
+
+
+class LifecycleTest(unittest.IsolatedAsyncioTestCase):
+    connect = WebSocketTransportTest.connect
+    send = WebSocketTransportTest.send
+    receive = WebSocketTransportTest.receive
+
+    async def test_normal_close_cancels_and_releases_outbox(self):
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            api = RecoveryApi()
+            service = LocalPcmDiagnosisService(SECRET, api, FakeTurn, EvidencePlanner, path,
+                                               clock=lambda: 100, test_only=True)
+            server = await service.start()
+            self.port, self.writers = server.sockets[0].getsockname()[1], []
+            reader, writer, _ = await self.connect()
+            self.assertEqual((await self.receive(reader))['type'], 'opened')
+            await self.send(writer, {'type': 'close'})
+            self.assertEqual((await self.receive(reader))['type'], 'closed')
+            self.assertEqual(api.cancelled, [api.registered])
+            await service.close()
+            store = DiagnosisRecovery(path)
+            self.assertTrue(store.retry_pending(api))
+            self.assertEqual(api.cancelled, [api.registered])
+            store.close()
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_child_exit_after_pcm_is_recovered_on_restart(self):
+        import sqlite3
+        import sys
+        from contextlib import closing
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            script = """
+import asyncio, sys
+sys.path.insert(0, 'tests')
+from pcm_recovery_service import LocalPcmDiagnosisService
+from test_pcm_recovery_service import RecoveryApi, FakeTurn, EvidencePlanner, SECRET
+async def main():
+    service = LocalPcmDiagnosisService(SECRET, RecoveryApi(), FakeTurn, EvidencePlanner,
+                                       sys.argv[1], clock=lambda: 100, test_only=True)
+    server = await service.start()
+    print(server.sockets[0].getsockname()[1], flush=True)
+    await asyncio.Event().wait()
+asyncio.run(main())
+"""
+            child = await asyncio.create_subprocess_exec(sys.executable, '-c', script, path,
+                                                          stdout=asyncio.subprocess.PIPE,
+                                                          stderr=asyncio.subprocess.PIPE)
+            self.writers = []
+            try:
+                line = await asyncio.wait_for(child.stdout.readline(), 3)
+                self.assertTrue(line, (await child.stderr.read()).decode() if child.returncode is not None else 'no port')
+                self.port = int(line)
+                reader, writer, _ = await self.connect()
+                self.assertEqual((await self.receive(reader))['type'], 'opened')
+                await self.send(writer, {'type': 'pcm_start', 'encoding': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1})
+                await self.send(writer, {'type': 'pcm_chunk', 'sequence': 0, 'data': 'AQI='})
+                await self.send(writer, {'type': 'pcm_end'})
+                self.assertEqual((await self.receive(reader))['type'], 'audio_chunk')
+                self.assertEqual((await self.receive(reader))['type'], 'turn_complete')
+            finally:
+                if child.returncode is None:
+                    child.kill()
+                await child.wait()
+                for writer in self.writers:
+                    writer.close()
+                    await writer.wait_closed()
+            with closing(sqlite3.connect(path)) as db:
+                rows = db.execute('SELECT account, session, operation FROM pending').fetchall()
+            self.assertEqual(len(rows), 1)
+            with open(path, 'rb') as file:
+                data = file.read()
+            for value in (b'private', b'Synthetic observation', b'synthetic-audio', b'AQI='):
+                self.assertNotIn(value, data)
+            api = RecoveryApi()
+            restarted = LocalPcmDiagnosisService(SECRET, api, FakeTurn, Planner, path, clock=lambda: 100, test_only=True)
+            await restarted.start()
+            self.assertEqual(api.cancelled, rows)
+            await restarted.close()
+            store = DiagnosisRecovery(path)
+            self.assertTrue(store.retry_pending(api))
+            store.close()
