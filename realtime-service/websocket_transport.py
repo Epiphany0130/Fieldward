@@ -62,7 +62,12 @@ class WebSocketTransport(RealtimeTransport):
     async def _send(self, writer, data):
         payload = json.dumps(data, separators=(',', ':')).encode()
         length = len(payload)
-        header = bytes([0x81, length]) if length < 126 else bytes([0x81, 126]) + length.to_bytes(2, 'big')
+        if length < 126:
+            header = bytes([0x81, length])
+        elif length <= 65535:
+            header = bytes([0x81, 126]) + length.to_bytes(2, 'big')
+        else:
+            header = bytes([0x81, 127]) + length.to_bytes(8, 'big')
         writer.write(header + payload)
         await writer.drain()
 

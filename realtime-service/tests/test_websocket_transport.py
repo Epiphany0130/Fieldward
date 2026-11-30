@@ -75,3 +75,17 @@ class WebSocketTransportTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(b' 101 ', headers)
         self.assertEqual(await reader.read(), b'')
         self.assertEqual(self.provider.sessions, {})
+
+class WebSocketFrameEncodingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_send_uses_websocket_64_bit_length_for_large_messages(self):
+        class Writer:
+            def __init__(self): self.data = b""
+            def write(self, data): self.data += data
+            async def drain(self): pass
+        writer = Writer()
+        message = {"type": "message", "text": "x" * 65536}
+        await WebSocketTransport(SECRET, FakeProvider())._send(writer, message)
+        self.assertEqual(writer.data[:2], bytes([0x81, 127]))
+        length = int.from_bytes(writer.data[2:10], "big")
+        self.assertEqual(length, len(writer.data) - 10)
+        self.assertEqual(json.loads(writer.data[10:]), message)
