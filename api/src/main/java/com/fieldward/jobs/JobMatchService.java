@@ -12,7 +12,9 @@ import org.springframework.stereotype.Service;
 class JobMatchService {
     Match calculate(boolean diagnosed, List<Requirement> requirements, List<Evidence> evidence) {
         if (!diagnosed || requirements.isEmpty()) return new Match(null, List.of(), List.of(), List.of());
-        Map<String, Evidence> latest = evidence.stream().collect(Collectors.toMap(Evidence::capabilityId,
+        Map<String, Evidence> latest = evidence.stream()
+                .filter(item -> java.util.Set.of("DIAGNOSIS", "LEARNING", "INTERVIEW").contains(item.sourceType()))
+                .collect(Collectors.toMap(Evidence::capabilityId,
                 Function.identity(), (a, b) -> a.id() > b.id() ? a : b));
         var matched = new ArrayList<Matched>();
         var pending = new ArrayList<Requirement>();
@@ -20,7 +22,7 @@ class JobMatchService {
         for (var requirement : requirements) {
             if (requirement.capabilityId() == null) { pending.add(requirement); continue; }
             var item = latest.get(requirement.capabilityId());
-            if (item == null || !java.util.Set.of("DIAGNOSIS", "LEARNING", "INTERVIEW").contains(item.sourceType())) pending.add(requirement);
+            if (item == null) pending.add(requirement);
             else if ("NEEDS_PRACTICE".equals(item.outcome())) missing.add(requirement);
             else if ("PASSED".equals(item.outcome()))
                 matched.add(new Matched(requirement, item.id(), item.sourceType(), item.sourceId()));

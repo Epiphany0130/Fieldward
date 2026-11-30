@@ -34,6 +34,14 @@ class JobMatchServiceTest {
         assertThat(result.missing()).extracting(JobMatchService.Requirement::capabilityId).containsExactly("sql");
         assertThat(result.pending()).extracting(JobMatchService.Requirement::capabilityId).containsExactly("java");
     }
+    @Test void newerSelfReportDoesNotOverrideVerifiedEvidenceBeforeReassessment() {
+        var evidence = List.of(new JobMatchService.Evidence(1, "sql", "LEARNING", "lesson", "PASSED"),
+                new JobMatchService.Evidence(2, "sql", "SELF_REPORT", "resume", "PENDING"),
+                new JobMatchService.Evidence(3, "sql", "LEGACY_VERIFICATION", "legacy", "NEEDS_PRACTICE"));
+        var result = service.calculate(true, requirements, evidence);
+        assertThat(result.matched()).extracting(JobMatchService.Matched::evidenceId).containsExactly(1L);
+        assertThat(result.pending()).extracting(JobMatchService.Requirement::capabilityId).containsExactly("java");
+    }
     @Test void absentOrUntrustedEvidenceIsUnknownAndCannotInventAZeroScore() {
         var unknown = service.calculate(true, requirements, List.of());
         assertThat(unknown.percent()).isNull();
