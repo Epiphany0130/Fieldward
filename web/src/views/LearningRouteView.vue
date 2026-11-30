@@ -2,6 +2,7 @@
 import { challengeLabel, reassessmentLabel } from '../challengeDisplay.mjs'
 import { computed, reactive, ref, watch } from 'vue'
 import { createOwnerLoader } from '../learningOwnerLoader.mjs'
+import { finishVerification } from '../learningVerificationRequest.mjs'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, errorMessage } from '../api'
 import { account } from '../session'
@@ -20,19 +21,20 @@ const busy = ref(false)
 const verifying = ref('')
 const question = ref<{ id: number; question: string }>()
 const answer = ref('')
+const verificationRequest = ref<{ key: string; id: string }>()
 const result = ref<{ evidenceId: number; outcome: string; feedback: string }>()
 const challenges = computed({ get: () => loaded.challenges, set: value => { loaded.challenges = value } })
 const explanations = ref<Record<number, string>>({})
 const challengeRequests = new Map<number, string>()
 let ownerEpoch = 0
 const loadOwner = createOwnerLoader(loaded, async (_owner: string, direction: string) => Promise.all([api<RouteSnapshot>(`/career/directions/${encodeURIComponent(direction)}/route`), api<Challenge[]>('/mentor/challenges')]))
-watch(() => [account.value?.id, String(route.params.directionId)] as const, ([owner, direction]) => { ownerEpoch++; busy.value = false; verifying.value = ''; question.value = undefined; result.value = undefined; answer.value = ''; explanations.value = {}; challengeRequests.clear(); void loadOwner(owner, direction) }, { immediate: true, flush: 'sync' })
+watch(() => [account.value?.id, String(route.params.directionId)] as const, ([owner, direction]) => { ownerEpoch++; busy.value = false; verifying.value = ''; question.value = undefined; verificationRequest.value = undefined; result.value = undefined; answer.value = ''; explanations.value = {}; challengeRequests.clear(); void loadOwner(owner, direction) }, { immediate: true, flush: 'sync' })
 function requestKey(owner: string, capability: string) { return `learning-verification:${owner}:${capability}` }
 async function startVerification(capability: string, challengeId?: number) {
   if (!account.value || busy.value) return
   const owner = account.value.id
   const epoch = ownerEpoch
-  busy.value = true; error.value = ''; verifying.value = capability; question.value = undefined; result.value = undefined; answer.value = ''
+  busy.value = true; error.value = ''; verifying.value = capability; question.value = undefined; verificationRequest.value = undefined; result.value = undefined; answer.value = ''
   const key = requestKey(owner, capability) + (challengeId ? `:challenge:${challengeId}` : '')
   const requestId = sessionStorage.getItem(key) || crypto.randomUUID()
   sessionStorage.setItem(key, requestId)
@@ -40,17 +42,18 @@ async function startVerification(capability: string, challengeId?: number) {
     await api<SideChat>(`/learning/topics/${encodeURIComponent(capability)}`, 'POST', { accountId: owner })
     if (account.value?.id !== owner || ownerEpoch !== epoch) return
     const value = await api<{ id: number; question: string }>(`/learning/topics/${encodeURIComponent(capability)}/verifications`, 'POST', { accountId: owner, requestId, challengeId })
-    if (account.value?.id === owner && ownerEpoch === epoch) question.value = value
+    if (account.value?.id === owner && ownerEpoch === epoch) { question.value = value; verificationRequest.value = { key, id: requestId } }
   } catch (e) { if (account.value?.id === owner && ownerEpoch === epoch) error.value = errorMessage(e) }
   finally { if (ownerEpoch === epoch) busy.value = false }
 }
 async function submitVerification() {
-  if (!account.value || !question.value || busy.value || !answer.value.trim()) return
+  if (!account.value || !question.value || !verificationRequest.value || busy.value || !answer.value.trim()) return
   const owner = account.value.id
   const epoch = ownerEpoch
   busy.value = true; error.value = ''
   try {
-    const value = await api<{ evidenceId: number; outcome: string; feedback: string }>(`/learning/verifications/${question.value.id}/answer`, 'POST', { accountId: owner, answer: answer.value })
+    const request = verificationRequest.value
+    const value = await finishVerification(sessionStorage, request.key, request.id, () => api<{ evidenceId: number; outcome: string; feedback: string }>(`/learning/verifications/${question.value!.id}/answer`, 'POST', { accountId: owner, answer: answer.value }))
     if (account.value?.id === owner && ownerEpoch === epoch) {
       result.value = value
       await refresh(owner, epoch)
