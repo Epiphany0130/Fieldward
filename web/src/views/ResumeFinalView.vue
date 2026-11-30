@@ -6,6 +6,7 @@ import ResumePreview from '../components/ResumePreview.vue'
 import type { ResumeDraft, ResumeFinal } from '../resumeDraft'
 import { account, forgetSession } from '../session'
 import { performVersionAction } from '../resumeVersionAction'
+import { createWorkspaceOwnerGuard } from '../workspaceOwnerGuard.mjs'
 
 const route = useRoute()
 const router = useRouter()
@@ -15,8 +16,10 @@ const converting = ref(false)
 const message = ref('')
 let requestId = 0
 let printMargins: HTMLStyleElement | undefined
+const ownerGuard = createWorkspaceOwnerGuard(() => account.value?.id)
 
 async function loadVersion() {
+  const token = ownerGuard.begin()
   const id = ++requestId
   resume.value = undefined
   printMargins?.remove()
@@ -30,7 +33,7 @@ async function loadVersion() {
     }
     const query = version ? `?version=${encodeURIComponent(version)}` : ''
     const result = await api<ResumeFinal>(`/resume/final${query}`)
-    if (id !== requestId) return
+    if (id !== requestId || !ownerGuard.current(token)) return
     if (result.accountId !== account.value?.id) throw new ApiError(403, '登录账号已变更，请刷新页面。')
     resume.value = result
     if (!result.content) return
@@ -39,7 +42,7 @@ async function loadVersion() {
     printMargins.textContent = `@page { size: A4; margin: ${topMargin}mm ${rightMargin}mm ${bottomMargin}mm ${leftMargin}mm; }`
     document.head.append(printMargins)
   } catch (error) {
-    if (id !== requestId) return
+    if (id !== requestId || !ownerGuard.current(token)) return
     if (error instanceof ApiError && error.status === 401) {
       forgetSession()
       await router.replace({ name: 'login' })
@@ -47,7 +50,7 @@ async function loadVersion() {
       message.value = errorMessage(error)
     }
   } finally {
-    if (id === requestId) loading.value = false
+    if (id === requestId && ownerGuard.current(token)) loading.value = false
   }
 }
 
@@ -59,6 +62,7 @@ async function loadBaseline() {
 
 async function convertUpload() {
   if (!resume.value?.upload || converting.value) return
+  const token = ownerGuard.begin()
   converting.value = true
   message.value = ''
   try {
@@ -66,18 +70,19 @@ async function convertUpload() {
       () => window.confirm('转换会替换当前已保存的简历草稿。原件和已提交版本会保留，是否继续？'),
       (version, draft) => api<{ version: number; needsSupplement: boolean }>('/resume/convert', 'POST', {
         accountId: draft.accountId, version, latestVersion: draft.submission!.version, draftRevision: draft.revision,
-      }))
-    if (!result) return
+      }), () => ownerGuard.current(token))
+    if (!result || !ownerGuard.current(token)) return
     await router.push({ name: 'resume-draft', query: { converted: result.needsSupplement ? 'empty' : 'review' } })
   } catch (error) {
-    message.value = errorMessage(error)
+    if (ownerGuard.current(token)) message.value = errorMessage(error)
   } finally {
-    converting.value = false
+    if (ownerGuard.current(token)) converting.value = false
   }
 }
 
 async function restoreVersion() {
   if (!resume.value || converting.value) return
+  const token = ownerGuard.begin()
   converting.value = true
   message.value = ''
   try {
@@ -88,13 +93,13 @@ async function restoreVersion() {
       },
       (version, draft) => api<{ version: number }>('/resume/restore', 'POST', {
         accountId: draft.accountId, version, latestVersion: draft.submission!.version, draftRevision: draft.revision,
-      }))
-    if (!result) return
+      }), () => ownerGuard.current(token))
+    if (!result || !ownerGuard.current(token)) return
     await router.push({ name: 'resume-final' })
   } catch (error) {
-    message.value = errorMessage(error)
+    if (ownerGuard.current(token)) message.value = errorMessage(error)
   } finally {
-    converting.value = false
+    if (ownerGuard.current(token)) converting.value = false
   }
 }
 
@@ -102,8 +107,12 @@ function printDocument() {
   if (resume.value) window.print()
 }
 
-watch(() => route.query.version, loadVersion, { immediate: true })
-onBeforeUnmount(() => { requestId++; printMargins?.remove() })
+watch(() => [account.value?.id, route.query.version] as const, ([owner], previous) => {
+  if (!previous || owner !== previous[0]) { ownerGuard.invalidate(); converting.value = false }
+  if (owner) void loadVersion()
+  else { requestId++; resume.value = undefined; loading.value = false; message.value = ''; printMargins?.remove(); printMargins = undefined }
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => { ownerGuard.invalidate(); requestId++; printMargins?.remove() })
 </script>
 
 <template>
