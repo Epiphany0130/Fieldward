@@ -43,3 +43,18 @@ The [evaluation](../docs/superpowers/plans/fieldward-realtime-cost-evaluation.md
 `python3 pcm_demo.py` starts a loopback-only WebSocket server with a synthetic, injected provider; press Enter for a single-use grant. Serve `browser-test/` over HTTP on localhost and open `pcm.html`. The browser requests 16 kHz mono audio, sends explicitly declared PCM16 in bounded chunks, and plays a synthetic silent WAV. Use start/end for one short turn, or interrupt to discard a turn. This is an isolated test harness, not a production route or a real MiMo call. It requires a browser that honors a 16 kHz AudioContext, and browser autoplay policy may prevent output playback. Capture uses 4096-sample callbacks (about 256 ms at 16 kHz), so the first and last chunks can include audio outside the button press interval; the 600 ms fallback may omit a delayed final callback. It is not a precise recording boundary. Only one turn can hold the test server’s worker slot; an uncooperative worker retains that slot until it returns, even after its client disconnects. The displayed token counts are synthetic. No raw media is written to disk.
 
 `pcm_recovery_service.py` provides an explicitly opted-in (`test_only=True`) loopback PCM diagnosis harness with injected test dependencies. It opens the private recovery outbox and retries inherited operations before binding a socket; an unresolved or timed-out retry prevents startup. One process-local grant authority is shared by the transport and every diagnosis session. Shutdown leaves the outbox owned if an uncooperative worker is still active, so process exit is needed before another owner can recover it. The harness is not wired to production, and the synthetic tests do not establish production readiness or provider privacy.
+
+### Experimental structured diagnosis turns
+
+`MimoDiagnosisTurn(post, test_only=True)` wraps the existing segment coordinator
+with a strict JSON response contract: a short follow-up question is synthesized,
+while one to four bounded keypoints are passed to the local diagnosis session.
+It is not wired into a production endpoint. The caller must supply its own
+account-scoped diagnosis planner and the existing recovery-enabled local service;
+this adapter alone does not generate plans or reports. Tests use synthetic audio and a loopback fake HTTP provider, including a
+process-exit recovery test. Interrupting an active diagnosis turn cancels the
+diagnosis; an evidence submission timeout also closes it, because the worker may
+still finish later. The provider can return sensitive content even
+when prompted not to return a transcript; schema and length checks cannot prove
+otherwise. Provider retention is unverified, and sequential understanding and
+speech calls have no demonstrated realtime latency. Do not send real user data.

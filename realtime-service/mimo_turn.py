@@ -30,6 +30,8 @@ class TurnResult:
     audio: bytes = field(repr=False)
     understanding_usage: dict | None
     tts_usage: dict | None
+    evidence: list = field(default_factory=list, repr=False)
+    question: str | None = field(default=None, repr=False)
 
 
 class TurnError(Exception):
@@ -57,6 +59,9 @@ class MimoTurnCoordinator:
             if self._active is not None:
                 self._active.close()
 
+    def _interpret(self, reply):
+        return reply, []
+
     def run(self, pcm, prompt):
         if not isinstance(pcm, bytes) or not pcm or len(pcm) % 2 or len(pcm) > self.MAX_PCM_BYTES:
             raise ValueError('invalid PCM segment')
@@ -80,12 +85,13 @@ class MimoTurnCoordinator:
             understanding_usage = _usage(usage)
             if not reply.strip():
                 raise ValueError('empty response')
+            reply, evidence = self._interpret(reply)
             stage = 'tts'
             # TTS validates text before its request resets the adapter's usage.
             with adapter.lock:
                 adapter.last_usage = None
             audio, usage = adapter.speak_with_usage(reply)
-            result = TurnResult(audio, understanding_usage, _usage(usage))
+            result = TurnResult(audio, understanding_usage, _usage(usage), evidence, reply)
             # Completion and interruption are ordered by the coordinator lock.
             with self._lock:
                 if adapter.cancelled.is_set():

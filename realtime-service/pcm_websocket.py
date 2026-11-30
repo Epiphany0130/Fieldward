@@ -18,6 +18,7 @@ class PcmWebSocketTransport(WebSocketTransport):
         self.diagnosis_factory = diagnosis_factory
         self.pending_diagnoses = []
         self._reserved = False
+        self.evidence_timeout = 5
 
     def _start_disconnect(self, diagnosis):
         task = asyncio.create_task(asyncio.to_thread(diagnosis.disconnect))
@@ -82,7 +83,7 @@ class PcmWebSocketTransport(WebSocketTransport):
             await self._send(writer, opened)
 
             async def finish(pcm, current, token, cancelled):
-                nonlocal generation
+                nonlocal generation, prompt, disconnect_started
                 try:
                     if token != generation:
                         return
@@ -107,14 +108,21 @@ class PcmWebSocketTransport(WebSocketTransport):
                         return
                     if diagnosis:
                         try:
-                            # Evidence must be explicitly supplied by the injected fake.
-                            await asyncio.wait_for(asyncio.to_thread(diagnosis.observe, result.evidence), 5)
+                            # Evidence is bounded and validated by the diagnosis session.
+                            await asyncio.wait_for(asyncio.to_thread(diagnosis.observe, result.evidence), self.evidence_timeout)
                         except Exception:
-                            if token == generation and self.clock() < expires:
-                                await self._send(writer, {'type': 'turn_error'})
+                            # A timed-out worker can still write evidence later. Invalidate
+                            # the diagnosis before accepting any completion or new turn.
+                            generation += 1
+                            if not disconnect_started:
+                                disconnect_started = True
+                                self._start_disconnect(diagnosis)
+                            writer.close()
                             return
                     if token != generation or self.clock() >= expires:
                         return
+                    if diagnosis and getattr(result, 'question', None):
+                        prompt = result.question
                     for offset in range(0, len(result.audio), 24000):
                         if token != generation or self.clock() >= expires:
                             return
@@ -144,7 +152,9 @@ class PcmWebSocketTransport(WebSocketTransport):
                 if remaining <= 0:
                     raise ValueError
                 message = await self._read(reader, min(remaining, self.idle_timeout))
-                if self.clock() >= expires:
+                # A read may already hold a buffered message when another task
+                # invalidates the diagnosis after evidence submission times out.
+                if disconnect_started or self.clock() >= expires:
                     raise ValueError
                 kind = message.get('type')
                 if kind == 'close' and set(message) == {'type'}:
@@ -193,6 +203,13 @@ class PcmWebSocketTransport(WebSocketTransport):
                         self._reserved = owns_slot = False
                     if coordinator:
                         coordinator.interrupt()
+                    if diagnosis and turn and not turn.done():
+                        # Evidence may already be in an external call. Cancel the
+                        # whole diagnosis and clean late writes before reuse.
+                        disconnect_started = True
+                        self._start_disconnect(diagnosis)
+                        await self._send(writer, {'type': 'cancel_pending'})
+                        break
                     if ack_task and not ack_task.done():
                         ack_task.cancel()
                     ack_pending = True

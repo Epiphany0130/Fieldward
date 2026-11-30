@@ -221,12 +221,35 @@ class LifecycleTest(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, 'outbox')
             script = """
-import asyncio, sys
+import asyncio, base64, json, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, 'tests')
+from mimo_diagnosis_turn import MimoDiagnosisTurn
+from mimo_http_transport import MimoHttpTransport
 from pcm_recovery_service import LocalPcmDiagnosisService
-from test_pcm_recovery_service import RecoveryApi, FakeTurn, EvidencePlanner, SECRET
+from test_mimo_turn import output_wav
+from test_pcm_recovery_service import RecoveryApi, EvidencePlanner, SECRET
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if body['model'] == 'mimo-v2.6-pro':
+            assert body['messages'][0]['content'][0]['type'] == 'input_audio'
+            message = {'content': json.dumps({'question': 'Next question?', 'evidence': ['Synthetic observation']})}
+        else:
+            assert body['messages'][0]['content'] == 'Next question?'
+            message = {'audio': {'data': base64.b64encode(output_wav()).decode()}}
+        payload = json.dumps({'choices': [{'message': message}]}).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 async def main():
-    service = LocalPcmDiagnosisService(SECRET, RecoveryApi(), FakeTurn, EvidencePlanner,
+    http = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    post = MimoHttpTransport('synthetic-key', 'http://127.0.0.1:%d/' % http.server_port,
+                             allow_insecure_localhost=True)
+    service = LocalPcmDiagnosisService(SECRET, RecoveryApi(), lambda: MimoDiagnosisTurn(post, test_only=True), EvidencePlanner,
                                        sys.argv[1], clock=lambda: 100, test_only=True)
     server = await service.start()
     print(server.sockets[0].getsockname()[1], flush=True)
@@ -260,7 +283,7 @@ asyncio.run(main())
             self.assertEqual(len(rows), 1)
             with open(path, 'rb') as file:
                 data = file.read()
-            for value in (b'private', b'Synthetic observation', b'synthetic-audio', b'AQI='):
+            for value in (b'private', b'Synthetic observation', b'Next question?', b'synthetic-key', b'AQI='):
                 self.assertNotIn(value, data)
             api = RecoveryApi()
             restarted = LocalPcmDiagnosisService(SECRET, api, FakeTurn, Planner, path, clock=lambda: 100, test_only=True)

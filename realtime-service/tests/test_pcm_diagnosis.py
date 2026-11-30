@@ -169,6 +169,107 @@ class PcmDiagnosisTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.transport.pending_diagnoses[0][0].cleanup_failed)
         self.assertFalse(await self.transport.retry_pending())
 
+    async def test_interrupt_during_evidence_cancels_diagnosis_and_clears_late_write(self):
+        import asyncio
+        import threading
+        entered, release = threading.Event(), threading.Event()
+        stored = []
+        def observe(points):
+            entered.set()
+            release.wait(2)
+            stored.extend(points)
+        self.planner.observe = observe
+        self.planner.clear = stored.clear
+        reader, writer, _ = await self.connect()
+        await self.receive(reader)
+        await self.send(writer, {'type': 'pcm_start', 'encoding': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1})
+        await self.send(writer, {'type': 'pcm_chunk', 'sequence': 0, 'data': 'AQI='})
+        await self.send(writer, {'type': 'pcm_end'})
+        self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+        await self.send(writer, {'type': 'interrupt'})
+        self.assertEqual((await self.receive(reader))['type'], 'cancel_pending')
+        release.set()
+        for _ in range(100):
+            if not self.transport.pending_diagnoses or self.transport.pending_diagnoses[0][0].is_settled():
+                break
+            await asyncio.sleep(.01)
+        self.assertEqual(stored, [])
+        self.assertEqual(self.finished, [])
+
+    async def test_evidence_timeout_closes_and_clears_late_write(self):
+        import asyncio
+        import threading
+        entered, release = threading.Event(), threading.Event()
+        stored = []
+        def observe(points):
+            entered.set()
+            release.wait(2)
+            stored.extend(points)
+        self.planner.observe, self.planner.clear = observe, stored.clear
+        self.transport.evidence_timeout = .05
+        reader, writer, _ = await self.connect()
+        await self.receive(reader)
+        await self.send(writer, {'type': 'pcm_start', 'encoding': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1})
+        await self.send(writer, {'type': 'pcm_chunk', 'sequence': 0, 'data': 'AQI='})
+        await self.send(writer, {'type': 'pcm_end'})
+        self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+        self.assertEqual(await asyncio.wait_for(reader.read(), 1), b'')
+        release.set()
+        for _ in range(100):
+            if not self.transport.pending_diagnoses or self.transport.pending_diagnoses[0][0].is_settled():
+                break
+            await asyncio.sleep(.01)
+        self.assertEqual(stored, [])
+        self.assertEqual(self.finished, [])
+        self.assertTrue(any(isinstance(call, tuple) and call[0] == 'cancel' for call in self.api.calls))
+
+    async def test_buffered_complete_after_evidence_timeout_never_reports(self):
+        import asyncio
+        import threading
+        entered, release = threading.Event(), threading.Event()
+        complete_read, allow_complete = asyncio.Event(), asyncio.Event()
+        allow_cancel = asyncio.Event()
+        cancel_tasks = []
+        original_disconnect = self.transport._start_disconnect
+        def delayed_disconnect(diagnosis):
+            async def start_later():
+                await allow_cancel.wait()
+                await original_disconnect(diagnosis)
+            task = asyncio.create_task(start_later())
+            cancel_tasks.append(task)
+            return task
+        self.transport._start_disconnect = delayed_disconnect
+        def observe(points):
+            entered.set()
+            release.wait(2)
+        self.planner.observe = observe
+        self.transport.evidence_timeout = .05
+        original_read = self.transport._read
+        async def gated_read(*args):
+            message = await original_read(*args)
+            if message.get('type') == 'complete':
+                complete_read.set()
+                await allow_complete.wait()
+            return message
+        self.transport._read = gated_read
+        reader, writer, _ = await self.connect()
+        await self.receive(reader)
+        await self.send(writer, {'type': 'pcm_start', 'encoding': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1})
+        await self.send(writer, {'type': 'pcm_chunk', 'sequence': 0, 'data': 'AQI='})
+        await self.send(writer, {'type': 'pcm_end'})
+        self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+        await self.send(writer, {'type': 'complete', 'finish_request': 'finish', 'report_event': 'event'})
+        await asyncio.wait_for(complete_read.wait(), 1)
+        self.assertEqual(await asyncio.wait_for(reader.read(), 1), b'')
+        release.set()
+        await asyncio.sleep(.05)
+        allow_complete.set()
+        await asyncio.sleep(.1)
+        allow_cancel.set()
+        await asyncio.gather(*cancel_tasks)
+        self.assertEqual(self.finished, [])
+        self.assertFalse(any(isinstance(call, tuple) and call[0] == 'report' for call in self.api.calls))
+
     async def test_audio_evidence_and_report_with_one_grant(self):
         reader, writer, _ = await self.connect()
         self.assertEqual((await self.receive(reader))['question'], 'Question?')
