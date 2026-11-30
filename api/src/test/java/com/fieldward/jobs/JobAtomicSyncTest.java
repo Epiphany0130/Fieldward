@@ -20,17 +20,22 @@ class JobAtomicSyncTest extends PostgresIntegrationTest {
     @TestConfiguration static class Config { @Bean Fake source() { return new Fake(); } }
     static class Fake implements JobSource {
         volatile boolean invalid;
+        volatile boolean databaseFailure;
         public String id() { return "atomic"; }
         public Set<String> allowedHosts() { return Set.of("example.com"); }
         public boolean authorized() { return true; }
         public SourceBatch fetchChanges(String cursor) {
             int next = cursor == null ? 1 : Integer.parseInt(cursor) + 1;
+            if (databaseFailure) return new SourceBatch(String.valueOf(next), List.of(
+                    new SourceJob("good", "Good", "raw", "https://example.com/good"),
+                    new SourceJob("fail", "Fail", "raw", "https://example.com/fail")));
             return new SourceBatch(String.valueOf(next), invalid
                     ? List.of(new SourceJob("good","Good","full original","https://example.com/good"), new SourceJob("bad","Bad","raw","https://evil.invalid/bad"))
                     : List.of(new SourceJob("good","Good","full original","https://example.com/good")));
         }
     }
     @Test void springTransactionRollsBackInvalidBatchAndSerializesConcurrentSyncs() throws Exception {
+        db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('atomic','atomic',true) ON CONFLICT (id) DO UPDATE SET authorized=true, cursor=null");
         assertThat(db.queryForObject("SELECT authorized FROM job_sources WHERE id='atomic'", Boolean.class)).isTrue();
         try {
             source.invalid = true;
@@ -49,6 +54,22 @@ class JobAtomicSyncTest extends PostgresIntegrationTest {
             source.invalid = false;
             db.update("DELETE FROM job_versions WHERE job_id IN (SELECT id FROM jobs WHERE source_id='atomic')");
             db.update("DELETE FROM jobs WHERE source_id='atomic'"); db.update("DELETE FROM job_sources WHERE id='atomic'");
+        }
+    }
+    @Test void springTransactionRollsBackWhenSecondDatabaseWriteFails() {
+        db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('atomic','atomic',true) ON CONFLICT (id) DO UPDATE SET authorized=true, cursor=null");
+        db.execute("CREATE FUNCTION test_fail_job_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.source_id = 'atomic' AND NEW.source_job_id = 'fail' THEN RAISE EXCEPTION 'injected failure'; END IF; RETURN NEW; END $$");
+        db.execute("CREATE TRIGGER test_fail_job_write BEFORE INSERT ON jobs FOR EACH ROW EXECUTE FUNCTION test_fail_job_write()");
+        try {
+            source.databaseFailure = true;
+            assertThatThrownBy(() -> service.sync("atomic")).isInstanceOf(RuntimeException.class);
+            assertThat(db.queryForObject("SELECT count(*) FROM jobs WHERE source_id='atomic'", Integer.class)).isZero();
+            assertThat(db.queryForObject("SELECT cursor FROM job_sources WHERE id='atomic'", String.class)).isNull();
+        } finally {
+            source.databaseFailure = false;
+            db.execute("DROP TRIGGER test_fail_job_write ON jobs");
+            db.execute("DROP FUNCTION test_fail_job_write()");
+            db.update("DELETE FROM job_sources WHERE id='atomic'");
         }
     }
 }

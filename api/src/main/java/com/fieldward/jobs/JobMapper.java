@@ -33,6 +33,11 @@ class JobMapper {
             """, id, job.title(), job.requirements(), job.sourceUrl(), id, job.title(), job.requirements(), job.sourceUrl());
         db.update("UPDATE job_versions SET verified_at=now() WHERE id=(SELECT id FROM job_versions WHERE job_id=? ORDER BY id DESC LIMIT 1)", id);
     }
+    void closeMissing(String sourceId, java.util.Set<String> seen) {
+        var existing = db.query("SELECT source_job_id FROM jobs WHERE source_id=? AND status='ACTIVE'", (rs, n) -> rs.getString(1), sourceId);
+        for (String id : existing) if (!seen.contains(id))
+            db.update("UPDATE jobs SET status='SOURCE_CLOSED' WHERE source_id=? AND source_job_id=? AND status='ACTIVE'", sourceId, id);
+    }
     void advance(String sourceId, String cursor) {
         db.update("UPDATE job_sources SET cursor=?, last_verified_at=now() WHERE id=?", cursor, sourceId);
     }

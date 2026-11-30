@@ -71,4 +71,26 @@ class JobSyncServiceTest extends PostgresIntegrationTest {
         };
         assertThatThrownBy(() -> new JobSyncService(mapper, List.of(source)).sync("unauthorized")).isInstanceOf(IllegalStateException.class);
     }
+    @Test @Transactional
+    void completeSnapshotsCloseMissingJobsButFailuresLeaveThemActive() {
+        db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('snapshot','Snapshot',true)");
+        class Fake implements JobSource {
+            int call;
+            public String id() { return "snapshot"; }
+            public boolean authorized() { return true; }
+            public boolean completeSnapshot() { return true; }
+            public java.util.Set<String> allowedHosts() { return java.util.Set.of("example.com"); }
+            public SourceBatch fetchChanges(String cursor) {
+                call++;
+                if (call == 2) throw new IllegalStateException("incomplete fetch");
+                return new SourceBatch(null, call == 1 ? List.of(new SourceJob("1", "Intern", "Work", "https://example.com/1")) : List.of());
+            }
+        }
+        var service = new JobSyncService(mapper, List.of(new Fake()));
+        service.sync("snapshot");
+        assertThatThrownBy(() -> service.sync("snapshot")).isInstanceOf(IllegalStateException.class);
+        assertThat(db.queryForObject("SELECT status FROM jobs WHERE source_id='snapshot'", String.class)).isEqualTo("ACTIVE");
+        service.sync("snapshot");
+        assertThat(db.queryForObject("SELECT status FROM jobs WHERE source_id='snapshot'", String.class)).isEqualTo("SOURCE_CLOSED");
+    }
 }

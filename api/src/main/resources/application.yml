@@ -38,6 +38,9 @@ springdoc:
     path: /api/openapi
 
 fieldward:
+  jobs:
+    lever-wing-enabled: ${FIELDWARD_LEVER_WING_ENABLED:false}
+
   admin:
     email: ${FIELDWARD_ADMIN_EMAIL:}
     password: ${FIELDWARD_ADMIN_PASSWORD:}

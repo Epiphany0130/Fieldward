@@ -27,6 +27,7 @@ public class JobSyncService {
                 throw new IllegalStateException("Job source URL is not allowed");
             mapper.save(sourceId, job);
         }
+        if (source.completeSnapshot() && batch.completeSnapshot()) mapper.closeMissing(sourceId, batch.jobs().stream().map(JobSource.SourceJob::sourceJobId).collect(java.util.stream.Collectors.toSet()));
         mapper.advance(sourceId, batch.cursor());
         return new SyncResult(batch.jobs().size(), batch.cursor());
     }
