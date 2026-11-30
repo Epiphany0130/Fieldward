@@ -48,6 +48,14 @@ class JavaApi:
     def completion_grant(self, account, session):
         return self._request('/completion-grant', payload={'accountId': account, 'sessionId': session})['token']
 
-    def report(self, account, session, grant, event, report):
+    def report(self, account, session, grant, event, report, epoch):
         return self._request('/diagnosis-report', grant, {'accountId': account, 'sessionId': session,
-                             'eventId': event, 'report': report})
+                             'eventId': event, 'report': report, 'epoch': epoch})
+
+    def finish_diagnosis(self, account, session, grant, request, epoch):
+        return self._request('/diagnosis-finish', grant, {'accountId': account, 'sessionId': session,
+                             'requestId': request, 'epoch': epoch})
+
+    def cancel_diagnosis(self, account, session, epoch):
+        return self._request('/diagnosis-cancel', None, {'accountId': account, 'sessionId': session,
+                             'epoch': epoch})

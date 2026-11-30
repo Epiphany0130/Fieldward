@@ -35,7 +35,7 @@ class RealtimeInternalControllerTest {
         var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
         UUID id = UUID.randomUUID();
         var input = new com.fieldward.mentor.DiagnosisReports.Input("java-backend", "summary", java.util.List.of(), null);
-        var event = new RealtimeInternalController.DiagnosisCompletion(42, id, "event", input);
+        var event = new RealtimeInternalController.DiagnosisCompletion(42, id, "event", input, 0L);
         var disabled = new RealtimeInternalController(sessions, auth, interviews, reports, false);
         assertThatThrownBy(() -> disabled.diagnosisReport(secret, auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
         var enabled = new RealtimeInternalController(sessions, auth, interviews, reports, true);
@@ -43,7 +43,7 @@ class RealtimeInternalControllerTest {
         assertThatThrownBy(() -> enabled.diagnosisReport("wrong", auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
         verifyNoInteractions(reports);
         enabled.diagnosisReport(secret, auth.issue(42,id), event);
-        verify(reports).complete(42,id,"event",input);
+        verify(reports).completeAtEpoch(42,id,"event",input,0L);
     }
     @Test void completedInterviewCanRenewGrantForReportRetries() {
         var sessions = mock(RealtimeSessionService.class);
@@ -64,6 +64,21 @@ class RealtimeInternalControllerTest {
         assertThat(auth.verify(controller.completionGrant(secret,event).token(),42,id)).isTrue();
         when(sessions.get(42,id)).thenReturn(new RealtimeSessionService.SessionView(id, "INTERVIEW", "PHONE", "ACTIVE", 1, ""));
         assertThatThrownBy(() -> controller.completionGrant(secret,event)).isInstanceOf(ResponseStatusException.class);
+    }
+    @Test void diagnosisCancellationUsesServiceCredentialAndScopedEpoch() {
+        var sessions = mock(RealtimeSessionService.class);
+        var reports = mock(com.fieldward.mentor.DiagnosisReports.class);
+        String secret = "01234567890123456789012345678901";
+        var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        var enabled = new RealtimeInternalController(sessions, auth, null, reports, true);
+        UUID id = UUID.randomUUID();
+        var event = new RealtimeInternalController.CancelDiagnosis(42, id, 9L);
+        assertThatThrownBy(() -> enabled.cancelDiagnosis("wrong", event)).isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(sessions);
+        assertThat(enabled.cancelDiagnosis(secret, event).cancelled()).isTrue();
+        verify(sessions).cancelDiagnosisEpoch(42, id, 9);
+        var disabled = new RealtimeInternalController(sessions, auth, null, reports, false);
+        assertThatThrownBy(() -> disabled.cancelDiagnosis(secret, event)).isInstanceOf(ResponseStatusException.class);
     }
     @Test void requiresServiceCredentialAndBoundGrant() {
         var service = mock(RealtimeSessionService.class);

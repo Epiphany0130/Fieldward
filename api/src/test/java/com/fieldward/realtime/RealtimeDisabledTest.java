@@ -33,7 +33,7 @@ class RealtimeDisabledTest {
                 .content("{\"accountId\":1,\"sessionId\":\"00000000-0000-0000-0000-000000000001\"}"))
                 .andExpect(status().isServiceUnavailable());
         mvc.perform(post("/api/internal/realtime/diagnosis-report").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"accountId\":1,\"sessionId\":\"00000000-0000-0000-0000-000000000001\",\"eventId\":\"event\",\"report\":{\"directionId\":\"java-backend\",\"summary\":\"summary\",\"findings\":[]}}"))
+                .content("{\"accountId\":1,\"sessionId\":\"00000000-0000-0000-0000-000000000001\",\"eventId\":\"event\",\"epoch\":0,\"report\":{\"directionId\":\"java-backend\",\"summary\":\"summary\",\"findings\":[]}}"))
                 .andExpect(status().isServiceUnavailable());
         verifyNoInteractions(sessions);
     }

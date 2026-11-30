@@ -35,13 +35,24 @@ class JavaApiTest(unittest.TestCase):
         self.api = JavaApi('http://127.0.0.1:9999', 'service-secret', opener=self.fake)
     def test_context_and_report_contract(self):
         self.api.context(3, '00000000-0000-0000-0000-000000000001', 'session-grant')
-        self.api.report(3, '00000000-0000-0000-0000-000000000001', 'completion-grant', 'event', {'summary': 'final'})
+        self.api.report(3, '00000000-0000-0000-0000-000000000001', 'completion-grant', 'event', {'summary': 'final'}, 9)
         first, second = [item[0] for item in self.fake.requests]
         self.assertTrue(first.full_url.endswith('/00000000-0000-0000-0000-000000000001/context?accountId=3'))
         self.assertEqual(first.get_header('X-realtime-service'), 'service-secret')
         self.assertEqual(first.get_header('X-realtime-grant'), 'session-grant')
         self.assertEqual(second.get_header('X-realtime-grant'), 'completion-grant')
         self.assertEqual(json.loads(second.data)['eventId'], 'event')
+        self.assertEqual(json.loads(second.data)['epoch'], 9)
+    def test_finish_and_cancel_send_epoch_and_bound_grant(self):
+        session = '00000000-0000-0000-0000-000000000001'
+        self.api.finish_diagnosis(3, session, 'grant', 'finish', 9)
+        self.api.cancel_diagnosis(3, session, 9)
+        first, second = [item[0] for item in self.fake.requests]
+        self.assertTrue(first.full_url.endswith('/diagnosis-finish'))
+        self.assertTrue(second.full_url.endswith('/diagnosis-cancel'))
+        self.assertEqual(json.loads(first.data)['epoch'], 9)
+        self.assertEqual(json.loads(second.data)['epoch'], 9)
+        self.assertIsNone(second.get_header('X-realtime-grant'))
     def test_disabled_error_is_propagated_without_retry(self):
         self.fake.fail = HTTPError('http://127.0.0.1', 503, 'disabled', {}, io.BytesIO())
         with self.assertRaises(HTTPError) as error: self.api.completion_grant(3, 's')

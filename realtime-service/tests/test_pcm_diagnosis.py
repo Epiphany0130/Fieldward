@@ -1,0 +1,186 @@
+import time
+import unittest
+from types import SimpleNamespace
+
+import test_websocket_transport as ws
+from authorization import GrantAuthority
+from diagnosis_session import DiagnosisSession
+from fake_provider import FakeProvider
+from pcm_websocket import PcmWebSocketTransport
+from test_diagnosis_session import Api, Planner
+from test_transport import SECRET
+
+
+class FakeTurn:
+    def run(self, pcm, prompt):
+        assert pcm == b'\x01\x02'
+        assert prompt == 'Question?'
+        return SimpleNamespace(audio=b'synthetic-audio', evidence=['Synthetic observation'],
+                               understanding_usage=None, tts_usage=None)
+    def interrupt(self): pass
+
+
+class PcmDiagnosisTest(unittest.IsolatedAsyncioTestCase):
+    connect = ws.WebSocketTransportTest.connect
+    send = ws.WebSocketTransportTest.send
+    receive = ws.WebSocketTransportTest.receive
+
+    async def asyncSetUp(self):
+        self.api, self.planner, self.finished = Api(), Planner(), []
+        self.planner.observe = lambda evidence: setattr(self.planner, 'evidence', evidence)
+        self.authority = GrantAuthority(SECRET, clock=lambda: 100)
+        def create():
+            return DiagnosisSession(SECRET, self.api, FakeProvider(), self.planner,
+                                    lambda account, session, grant, request, epoch: self.finished.append(request),
+                                    clock=lambda: 100, authority=self.authority)
+        self.transport = PcmWebSocketTransport(SECRET, FakeTurn, clock=lambda: 100,
+                                               authority=self.authority, diagnosis_factory=create)
+        self.server = await self.transport.start()
+        self.port = self.server.sockets[0].getsockname()[1]
+        self.writers = []
+
+    async def asyncTearDown(self):
+        await self.transport.close()
+        for writer in self.writers:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_disconnect_cancels_server_epoch_before_late_audio(self):
+        import asyncio
+        import threading
+        started, release, cancelled = threading.Event(), threading.Event(), threading.Event()
+        original_cancel = self.api.cancel_diagnosis
+        def cancel(*args):
+            result = original_cancel(*args)
+            cancelled.set()
+            return result
+        self.api.cancel_diagnosis = cancel
+        class Slow(FakeTurn):
+            def run(self, pcm, prompt):
+                started.set()
+                release.wait(2)
+                return super().run(pcm, prompt)
+        self.transport.factory = Slow
+        reader, writer, _ = await self.connect()
+        await self.receive(reader)
+        await self.send(writer, {'type': 'pcm_start', 'encoding': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1})
+        await self.send(writer, {'type': 'pcm_chunk', 'sequence': 0, 'data': 'AQI='})
+        await self.send(writer, {'type': 'pcm_end'})
+        self.assertTrue(await asyncio.to_thread(started.wait, 1))
+        writer.close()
+        await writer.wait_closed()
+        self.assertTrue(await asyncio.to_thread(cancelled.wait, 1))
+        release.set()
+        await asyncio.sleep(.05)
+        self.assertFalse(hasattr(self.planner, 'evidence'))
+        self.assertEqual(self.finished, [])
+        self.assertEqual(await reader.read(), b'')
+
+    async def test_expired_connection_starts_server_cancellation(self):
+        import asyncio
+        import threading
+        cancelled = threading.Event()
+        original_cancel = self.api.cancel_diagnosis
+        def cancel(*args):
+            result = original_cancel(*args)
+            cancelled.set()
+            return result
+        self.api.cancel_diagnosis = cancel
+        now = [100]
+        self.transport.clock = lambda: now[0]
+        reader, writer, _ = await self.connect()
+        await self.receive(reader)
+        now[0] = 300
+        await self.send(writer, {'type': 'close'})
+        self.assertEqual((await self.receive(reader))['type'], 'error')
+        self.assertTrue(await asyncio.to_thread(cancelled.wait, 1))
+        self.assertEqual(self.finished, [])
+
+    async def test_disconnect_cancel_failure_remains_retryable_in_memory(self):
+        import asyncio
+        import threading
+        attempted = threading.Event()
+        original = self.api.cancel_diagnosis
+        def unavailable(*args):
+            attempted.set()
+            raise OSError('offline')
+        self.api.cancel_diagnosis = unavailable
+        reader, writer, _ = await self.connect()
+        await self.receive(reader)
+        writer.close()
+        await writer.wait_closed()
+        self.assertTrue(await asyncio.to_thread(attempted.wait, 1))
+        await asyncio.sleep(.05)
+        self.assertEqual(len(self.transport.pending_diagnoses), 1)
+        self.assertEqual(self.transport.pending_diagnoses[0][0].state, 'pending_cancel')
+        self.api.cancel_diagnosis = original
+        self.assertTrue(await self.transport.retry_pending())
+        self.assertEqual(self.transport.pending_diagnoses, [])
+
+    async def test_retry_keeps_entry_when_server_cancel_succeeds_but_cleanup_failed(self):
+        import asyncio
+        import threading
+        attempted = threading.Event()
+        original = self.api.cancel_diagnosis
+        def unavailable(*args):
+            attempted.set()
+            raise OSError('offline')
+        self.api.cancel_diagnosis = unavailable
+        reader, writer, _ = await self.connect()
+        await self.receive(reader)
+        writer.close()
+        await writer.wait_closed()
+        self.assertTrue(await asyncio.to_thread(attempted.wait, 1))
+        await asyncio.sleep(.05)
+        diagnosis = self.transport.pending_diagnoses[0][0]
+        diagnosis.cleanup_failed = True
+        self.api.cancel_diagnosis = original
+        self.assertFalse(await self.transport.retry_pending())
+        self.assertEqual(len(self.transport.pending_diagnoses), 1)
+
+    async def test_pending_retained_until_late_provider_cleanup_finishes(self):
+        import asyncio
+        import threading
+        entered, release, completed = threading.Event(), threading.Event(), threading.Event()
+        stored = []
+        def observe(points):
+            entered.set()
+            release.wait(2)
+            stored.extend(points)
+            completed.set()
+        def clear():
+            if stored:
+                raise OSError('late clear failed')
+        self.planner.observe, self.planner.clear = observe, clear
+        reader, writer, _ = await self.connect()
+        await self.receive(reader)
+        await self.send(writer, {'type': 'pcm_start', 'encoding': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1})
+        await self.send(writer, {'type': 'pcm_chunk', 'sequence': 0, 'data': 'AQI='})
+        await self.send(writer, {'type': 'pcm_end'})
+        self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+        await self.send(writer, {'type': 'close'})
+        self.assertEqual((await self.receive(reader))['type'], 'cancel_pending')
+        self.assertEqual(len(self.transport.pending_diagnoses), 1)
+        self.assertFalse(await self.transport.retry_pending())
+        release.set()
+        self.assertTrue(await asyncio.to_thread(completed.wait, 1))
+        await asyncio.sleep(.05)
+        self.assertEqual(len(self.transport.pending_diagnoses), 1)
+        self.assertTrue(self.transport.pending_diagnoses[0][0].cleanup_failed)
+        self.assertFalse(await self.transport.retry_pending())
+
+    async def test_audio_evidence_and_report_with_one_grant(self):
+        reader, writer, _ = await self.connect()
+        self.assertEqual((await self.receive(reader))['question'], 'Question?')
+        await self.send(writer, {'type': 'pcm_start', 'encoding': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1})
+        await self.send(writer, {'type': 'pcm_chunk', 'sequence': 0, 'data': 'AQI='})
+        await self.send(writer, {'type': 'pcm_end'})
+        self.assertEqual((await self.receive(reader))['type'], 'audio_chunk')
+        self.assertEqual((await self.receive(reader))['type'], 'turn_complete')
+        self.assertEqual(self.planner.evidence, ['Synthetic observation'])
+        await self.send(writer, {'type': 'complete', 'finish_request': 'finish', 'report_event': 'event'})
+        self.assertEqual((await self.receive(reader))['type'], 'completed')
+        self.assertEqual(self.finished, ['finish'])
+        self.assertEqual(self.api.calls[-1][0:2], ('report', 'event'))
+        reader, _, _ = await self.connect()
+        self.assertEqual((await self.receive(reader))['type'], 'error')

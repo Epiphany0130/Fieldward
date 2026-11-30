@@ -10,13 +10,53 @@ from websocket_transport import WebSocketTransport
 
 
 class PcmWebSocketTransport(WebSocketTransport):
-    def __init__(self, secret, coordinator_factory, clock):
-        super().__init__(secret, None, clock)
+    def __init__(self, secret, coordinator_factory, clock, authority=None, diagnosis_factory=None):
+        super().__init__(secret, None, clock, authority=authority)
         self.factory = coordinator_factory
+        if diagnosis_factory is not None and authority is None:
+            raise ValueError('diagnosis requires shared authority')
+        self.diagnosis_factory = diagnosis_factory
+        self.pending_diagnoses = []
         self._reserved = False
 
+    def _start_disconnect(self, diagnosis):
+        task = asyncio.create_task(asyncio.to_thread(diagnosis.disconnect))
+        entry = (diagnosis, task)
+        self.pending_diagnoses.append(entry)
+        def completed(done):
+            try:
+                confirmed = done.result()
+            except Exception:
+                confirmed = False
+            if confirmed and diagnosis.is_settled() and entry in self.pending_diagnoses:
+                self.pending_diagnoses.remove(entry)
+        task.add_done_callback(completed)
+        return task
+
+    async def retry_pending(self):
+        for diagnosis, previous in list(self.pending_diagnoses):
+            if previous.done() and diagnosis.is_settled():
+                self.pending_diagnoses.remove((diagnosis, previous))
+                continue
+            if not previous.done() or diagnosis.state != 'pending_cancel':
+                continue
+            task = asyncio.create_task(asyncio.to_thread(diagnosis.retry_cancel))
+            entry = (diagnosis, task)
+            self.pending_diagnoses.remove((diagnosis, previous))
+            self.pending_diagnoses.append(entry)
+            try:
+                confirmed = await asyncio.wait_for(asyncio.shield(task), 5)
+            except Exception:
+                confirmed = False
+            if confirmed and diagnosis.is_settled() and entry in self.pending_diagnoses:
+                self.pending_diagnoses.remove(entry)
+        return not self.pending_diagnoses
+
     async def _session(self, reader, writer):
-        segment = coordinator = turn = cancellation = ack_task = None
+        segment = coordinator = turn = cancellation = ack_task = diagnosis = None
+        prompt = 'Respond briefly'
+        completed = False
+        disconnect_started = False
         generation = 0
         owns_slot = False
         ack_pending = False
@@ -25,9 +65,21 @@ class PcmWebSocketTransport(WebSocketTransport):
             message = await self._read(reader, 5)
             if message.get('type') != 'open' or message.get('mode') != 'PHONE':
                 raise ValueError
-            _, digest, expires = self._authorize(message)
-            self.used[digest] = expires
-            await self._send(writer, {'type': 'opened', 'capabilities': {'audio': True, 'video': False}})
+            opened = {'type': 'opened', 'capabilities': {'audio': True, 'video': False}}
+            if self.diagnosis_factory:
+                account, session, grant = message.get('account_id'), message.get('session_id'), message.get('grant')
+                ticket = self.authority.issue(account, session, grant)
+                diagnosis = self.diagnosis_factory()
+                if diagnosis.authority is not self.authority:
+                    raise ValueError('mismatched authority')
+                started = await asyncio.wait_for(asyncio.to_thread(diagnosis.begin, account, session, grant, 'PHONE', ticket), 5)
+                expires = diagnosis.grant_deadline
+                prompt = started['plan']['question']
+                opened['question'] = prompt
+            else:
+                _, digest, expires = self._authorize(message)
+                self.used[digest] = expires
+            await self._send(writer, opened)
 
             async def finish(pcm, current, token, cancelled):
                 nonlocal generation
@@ -38,7 +90,7 @@ class PcmWebSocketTransport(WebSocketTransport):
                         def run_if_active():
                             if cancelled.is_set():
                                 return None
-                            return current.run(pcm, 'Respond briefly')
+                            return current.run(pcm, prompt)
                         result = await asyncio.to_thread(run_if_active)
                         if result is None:
                             return
@@ -51,6 +103,16 @@ class PcmWebSocketTransport(WebSocketTransport):
                         if token == generation and self.clock() < expires:
                             await self._send(writer, {'type': 'turn_error'})
                         return
+                    if token != generation or self.clock() >= expires:
+                        return
+                    if diagnosis:
+                        try:
+                            # Evidence must be explicitly supplied by the injected fake.
+                            await asyncio.wait_for(asyncio.to_thread(diagnosis.observe, result.evidence), 5)
+                        except Exception:
+                            if token == generation and self.clock() < expires:
+                                await self._send(writer, {'type': 'turn_error'})
+                            return
                     if token != generation or self.clock() >= expires:
                         return
                     for offset in range(0, len(result.audio), 24000):
@@ -89,7 +151,21 @@ class PcmWebSocketTransport(WebSocketTransport):
                     generation += 1
                     if coordinator:
                         coordinator.interrupt()
-                    await self._send(writer, {'type': 'closed'})
+                    if diagnosis:
+                        disconnect_started = True
+                        task = self._start_disconnect(diagnosis)
+                        try:
+                            confirmed = await asyncio.wait_for(asyncio.shield(task), 5)
+                        except asyncio.TimeoutError:
+                            confirmed = False
+                        await self._send(writer, {'type': 'closed' if confirmed else 'cancel_pending'})
+                    else:
+                        await self._send(writer, {'type': 'closed'})
+                    break
+                if kind == 'complete' and diagnosis and set(message) == {'type', 'finish_request', 'report_event'} and segment is None and (turn is None or turn.done()) and not ack_pending:
+                    await asyncio.wait_for(asyncio.to_thread(diagnosis.complete, message['finish_request'], message['report_event']), 5)
+                    completed = True
+                    await self._send(writer, {'type': 'completed'})
                     break
                 if kind == 'pcm_start' and set(message) == {'type', 'encoding', 'sample_rate', 'channels'} and segment is None and (turn is None or turn.done()) and not ack_pending:
                     if self._reserved:
@@ -130,6 +206,11 @@ class PcmWebSocketTransport(WebSocketTransport):
                 pass
         except EOFError:
             pass
+        except Exception:
+            try:
+                await self._send(writer, {'type': 'error'})
+            except ConnectionError:
+                pass
         finally:
             generation += 1
             if cancellation:
@@ -140,6 +221,8 @@ class PcmWebSocketTransport(WebSocketTransport):
                 segment.clear()
             if coordinator:
                 coordinator.interrupt()
+            if diagnosis and not completed and not disconnect_started:
+                self._start_disconnect(diagnosis)
             if owns_slot:
                 self._reserved = False
             # Let a cooperative fake finish without cancelling the executor future.

@@ -17,10 +17,11 @@ MAX_GRANT_LIFETIME = 300
 
 
 class RealtimeTransport:
-    def __init__(self, secret, provider, clock=time.time):
+    def __init__(self, secret, provider, clock=time.time, authority=None):
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise ValueError('a secret of at least 32 bytes is required')
         self.secret, self.provider, self.clock = secret, provider, clock
+        self.authority = authority
         self.used = {}  # grant digests and expiry only; process-local replay protection
         self.idle_timeout = 30
         self.server = None
@@ -62,6 +63,11 @@ class RealtimeTransport:
 
     def _authorize(self, message):
         account, session, token = message.get('account_id'), message.get('session_id'), message.get('grant')
+        if self.authority is not None:
+            ticket = self.authority.issue(account, session, token)
+            expires = self.authority.consume(ticket, account, session, token)
+            body = base64.urlsafe_b64decode(token.split('.')[0] + '===')
+            return str(uuid.UUID(session)), hashlib.sha256(body).digest(), expires
         if type(account) is not int or account <= 0 or not isinstance(session, str) or not isinstance(token, str):
             raise ValueError
         session = str(uuid.UUID(session))

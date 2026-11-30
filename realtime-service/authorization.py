@@ -19,3 +19,57 @@ def verify_grant(secret, grant, account_id, session_id, now=None):
         return int(account) == account_id and uuid.UUID(session) == uuid.UUID(session_id) and int(expires) > (time.time() if now is None else now)
     except (ValueError, TypeError, UnicodeError):
         return False
+
+
+class GrantAuthority:
+    """Process-local, injected grant replay authority; not a distributed store."""
+    def __init__(self, secret, clock=time.time):
+        import threading
+        if not isinstance(secret, bytes) or len(secret) < 32:
+            raise ValueError('invalid secret')
+        self.secret, self.clock = secret, clock
+        self.lock = threading.Lock()
+        self.used, self.tickets = {}, {}
+
+    def issue(self, account, session, grant):
+        if type(account) is not int or account <= 0 or not isinstance(session, str) or not isinstance(grant, str):
+            raise ValueError('invalid grant')
+        try:
+            session = str(uuid.UUID(session))
+            now = self.clock()
+            if not verify_grant(self.secret, grant, account, session, now):
+                raise ValueError('invalid grant')
+            body = base64.urlsafe_b64decode(grant.split('.')[0] + '===')
+            expires = int(body.decode('ascii').split(':')[2])
+            if expires - now > 300:
+                raise ValueError('invalid grant lifetime')
+            digest = hashlib.sha256(body).digest()
+        except (ValueError, TypeError, UnicodeError, IndexError):
+            raise ValueError('invalid grant') from None
+        with self.lock:
+            self.used = {key: deadline for key, deadline in self.used.items() if deadline > now}
+            self.tickets = {key: value for key, value in self.tickets.items() if value[2] > now}
+            if digest in self.used:
+                raise ValueError('grant already used')
+            self.used[digest] = expires
+            ticket = object()
+            self.tickets[ticket] = (account, session, expires, hashlib.sha256(grant.encode('ascii')).digest())
+            return ticket
+
+    def consume(self, ticket, account, session, grant):
+        try:
+            session = str(uuid.UUID(session))
+        except (TypeError, ValueError, AttributeError):
+            raise ValueError('invalid ticket') from None
+        try:
+            digest = hashlib.sha256(grant.encode('ascii')).digest()
+        except (ValueError, TypeError, AttributeError, IndexError, UnicodeError):
+            raise ValueError('invalid ticket') from None
+        with self.lock:
+            try:
+                bound = self.tickets.pop(ticket, None)
+            except TypeError:
+                bound = None
+            if bound is None or bound[:2] != (account, session) or type(account) is not int or self.clock() >= bound[2] or not hmac.compare_digest(digest, bound[3]):
+                raise ValueError('invalid ticket')
+            return bound[2]

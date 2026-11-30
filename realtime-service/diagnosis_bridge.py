@@ -12,8 +12,14 @@ class DiagnosisBridge:
 
     def begin(self, account, session, grant):
         context = self.api.context(account, session, grant)
+        return self.plan(context)
+
+    def plan(self, context):
         if context.get('purpose') != 'DIAGNOSIS' or not context.get('directionId') or not isinstance(context.get('resume'), str):
             raise ValueError('invalid diagnosis context')
+        epoch = context.get('epoch')
+        if type(epoch) is not int or epoch < 0:
+            raise ValueError('invalid diagnosis epoch')
         route = [item['capabilityId'] for item in context['route']]
         if not route or len(set(route)) != len(route):
             raise ValueError('invalid route')
@@ -22,10 +28,10 @@ class DiagnosisBridge:
         if (not isinstance(modules, list) or not modules or len(set(modules)) != len(modules)
                 or any(module not in route for module in modules) or not plan.get('question')):
             raise ValueError('invalid diagnosis plan')
-        return {'directionId': context['directionId'], 'modules': list(modules), 'question': plan['question']}
+        return {'directionId': context['directionId'], 'modules': list(modules), 'question': plan['question'], 'epoch': epoch}
 
     def complete(self, account, session, grant, event, plan):
         result = self.provider.finish(list(plan['modules']))
         report = {'directionId': plan['directionId'], 'summary': result['summary'],
                   'findings': result['findings'], 'presentationAdvice': result.get('presentationAdvice')}
-        return self.api.report(account, session, grant, event, report)
+        return self.api.report(account, session, grant, event, report, plan['epoch'])

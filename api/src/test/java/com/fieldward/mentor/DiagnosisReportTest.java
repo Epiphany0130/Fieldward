@@ -159,5 +159,53 @@ class DiagnosisReportTest extends PostgresIntegrationTest {
             executor.shutdownNow();
         }
     }
+    @Test
+    void cancellationCommittedBeforeReportRejectsStaleEpoch() throws Exception {
+        long owner = account("diagnosis-epoch-" + UUID.randomUUID());
+        UUID session = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status,finish_request) VALUES (?,?,?,'DIAGNOSIS','PHONE','COMPLETED','finish')", session, owner, session.toString());
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var cancelled = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var cancel = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                realtimeSessions.cancelDiagnosisEpoch(owner, session, 0);
+                cancelled.countDown();
+                try { if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timed out"); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
+            }));
+            assertThat(cancelled.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var report = executor.submit(() -> reports.completeAtEpoch(owner, session, "event", new DiagnosisReports.Input("java-backend", "summary", List.of(), null), 0));
+            assertThatThrownBy(() -> report.get(300, java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+            release.countDown();
+            cancel.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThatThrownBy(() -> report.get(5, java.util.concurrent.TimeUnit.SECONDS)).isInstanceOf(java.util.concurrent.ExecutionException.class).hasCauseInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+            assertThat(db.queryForObject("SELECT count(*) FROM diagnosis_reports WHERE session_id=?", Integer.class, session)).isZero();
+        } finally { release.countDown(); executor.shutdownNow(); }
+    }
+    @Test
+    void cancelledEpochCannotFinishSession() throws Exception {
+        long owner = account("diagnosis-finish-epoch-" + UUID.randomUUID());
+        UUID session = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','PAUSED')", session, owner, session.toString());
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var cancelled = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var cancel = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                realtimeSessions.cancelDiagnosisEpoch(owner, session, 0);
+                cancelled.countDown();
+                try { if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("timed out"); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
+            }));
+            assertThat(cancelled.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var finish = executor.submit(() -> realtimeSessions.finishDiagnosisAtEpoch(owner, session, "finish", 0));
+            assertThatThrownBy(() -> finish.get(300, java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+            release.countDown();
+            cancel.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThatThrownBy(() -> finish.get(5, java.util.concurrent.TimeUnit.SECONDS)).isInstanceOf(java.util.concurrent.ExecutionException.class).hasCauseInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+            assertThat(db.queryForObject("SELECT status FROM realtime_sessions WHERE id=?", String.class, session)).isEqualTo("PAUSED");
+        } finally { release.countDown(); executor.shutdownNow(); }
+    }
     private long account(String name) { return db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,?, 'fixture','STUDENT') RETURNING id", Long.class, name+"@test.invalid", name); }
 }

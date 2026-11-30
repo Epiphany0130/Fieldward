@@ -10,33 +10,95 @@ import hashlib
 import threading
 import time
 import uuid
+import weakref
 
 from authorization import verify_grant
 from diagnosis_bridge import DiagnosisBridge
 
 _replay_lock = threading.Lock()
 _used_grants = {}
+_provider_lock = threading.Lock()
+_claimed_providers = weakref.WeakSet()
 
 
 def _locked(method):
     @functools.wraps(method)
     def wrapped(self, *args, **kwargs):
-        with self.lock:
-            return method(self, *args, **kwargs)
+        local = self._local
+        depth = getattr(local, 'depth', 0)
+        if depth == 0:
+            local.cleanup = []
+            local.cancel_after = False
+            local.clear_provider = False
+            local.outstanding = 0
+        local.depth = depth + 1
+        try:
+            with self.lock:
+                try:
+                    return method(self, *args, **kwargs)
+                finally:
+                    if local.depth == 1:
+                        self.cleanup_inflight += len(local.cleanup) + int(local.clear_provider)
+        finally:
+            local.depth -= 1
+            if local.depth == 0:
+                cleanup, local.cleanup = local.cleanup, []
+                for session in cleanup:
+                    try:
+                        self.media_provider.close(session)
+                    except Exception:
+                        self.cleanup_failed = True
+                    finally:
+                        with self.lock:
+                            self.cleanup_inflight -= 1
+                if local.clear_provider:
+                    local.clear_provider = False
+                    try:
+                        self.bridge.provider.clear()
+                    except Exception:
+                        self.cleanup_failed = True
+                    finally:
+                        with self.lock:
+                            self.cleanup_inflight -= 1
+                with self.lock:
+                    self.inflight -= local.outstanding
+                    local.outstanding = 0
+                if local.cancel_after:
+                    local.cancel_after = False
+                    self.retry_cancel()
     return wrapped
 
 
 class DiagnosisSession:
-    def __init__(self, secret, api, media_provider, diagnosis_provider, finish_session, clock=time.time):
+    def __init__(self, secret, api, media_provider, diagnosis_provider, finish_session, clock=time.time, authority=None):
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise ValueError('invalid secret')
+        if not callable(getattr(diagnosis_provider, 'clear', None)):
+            raise ValueError('provider must implement clear')
+        try:
+            with _provider_lock:
+                if diagnosis_provider in _claimed_providers:
+                    raise ValueError('provider already claimed')
+                _claimed_providers.add(diagnosis_provider)
+        except TypeError:
+            raise ValueError('provider must be independently owned') from None
+        self.cleanup_failed = False
         self.secret, self.api, self.media_provider = secret, api, media_provider
+        self.authority = authority
         self.bridge = DiagnosisBridge(api, diagnosis_provider)
         self.finish_session, self.clock = finish_session, clock
         self.state = 'new'
         self.lock = threading.RLock()
+        self._local = threading.local()
         self.timer = None
         self.generation = 0
+        self.busy = False
+        self.inflight = 0
+        self.cleanup_inflight = 0
+
+    def is_settled(self):
+        with self.lock:
+            return self.state == 'closed' and self.inflight == 0 and self.cleanup_inflight == 0 and not self.cleanup_failed
 
     def _arm(self, deadline):
         if self.timer:
@@ -45,20 +107,42 @@ class DiagnosisSession:
         generation = self.generation
         self.deadline = deadline
         def expire():
-            with self.lock:
-                if self.generation == generation:
-                    self.close()
+            self.disconnect(expected_generation=generation)
         self.timer = threading.Timer(max(0, deadline - self.clock()), expire)
         self.timer.daemon = True
         self.timer.start()
 
     def _check_deadline(self):
         if self.clock() >= self.deadline:
-            self.close()
+            if self._prepare_disconnect(None) and self.state == 'pending_cancel':
+                self._local.cancel_after = True
             raise ValueError('session expired')
 
+    def _external(self, function, *args):
+        # Callers hold the lock exactly once. A close or timeout invalidates the
+        # result while external work is in flight.
+        if self.busy:
+            raise ValueError('operation in progress')
+        self.busy = True
+        self.inflight += 1
+        self._local.outstanding += 1
+        generation = self.generation
+        self.lock.release()
+        try:
+            result = function(*args)
+        finally:
+            self.lock.acquire()
+            self.busy = False
+            if self.generation != generation or self.state in ('closed', 'pending_cancel', 'pending_beginning', 'pending_unknown'):
+                self._local.clear_provider = True
+        if self.generation != generation or self.state == 'closed':
+            raise ValueError('session closed')
+        if hasattr(self, 'deadline'):
+            self._check_deadline()
+        return result
+
     @_locked
-    def begin(self, account, session, grant, mode):
+    def begin(self, account, session, grant, mode, ticket=None):
         if self.state != 'new' or type(account) is not int or account <= 0:
             raise ValueError('invalid session')
         try:
@@ -72,23 +156,76 @@ class DiagnosisSession:
         expires = int(body.decode('ascii').split(':')[2])
         if expires - now > 300:
             raise ValueError('invalid grant lifetime')
-        digest = hashlib.sha256(body).digest()
-        with _replay_lock:
-            for key, deadline in list(_used_grants.items()):
-                if deadline <= now:
-                    del _used_grants[key]
-            if digest in _used_grants:
-                raise ValueError('grant already used')
-            _used_grants[digest] = expires
-        plan = self.bridge.begin(account, session, grant)
+        if self.authority is not None:
+            if ticket is None:
+                ticket = self.authority.issue(account, session, grant)
+            expires = self.authority.consume(ticket, account, session, grant)
+        elif ticket is not None:
+            raise ValueError('ticket requires shared authority')
+        else:
+            digest = hashlib.sha256(body).digest()
+            with _replay_lock:
+                for key, deadline in list(_used_grants.items()):
+                    if deadline <= now:
+                        del _used_grants[key]
+                if digest in _used_grants:
+                    raise ValueError('grant already used')
+                _used_grants[digest] = expires
+        self.state = 'beginning'
+        self.begin_identity = (account, session)
+        def fetch_context():
+            try:
+                context = self.api.context(account, session, grant)
+            except Exception:
+                with self.lock:
+                    if self.state in ('beginning', 'pending_beginning'):
+                        self.pending_unknown = self.begin_identity
+                        del self.begin_identity
+                        self.state = 'pending_unknown'
+                raise
+            late = False
+            with self.lock:
+                if self.state == 'beginning' and (not isinstance(context, dict) or type(context.get('epoch')) is not int or context['epoch'] < 0):
+                    self.pending_unknown = self.begin_identity
+                    del self.begin_identity
+                    self.state = 'pending_unknown'
+                if self.state == 'pending_beginning':
+                    epoch = context.get('epoch') if isinstance(context, dict) else None
+                    if type(epoch) is int and epoch >= 0:
+                        self.pending_cancel = (account, session, epoch)
+                        del self.begin_identity
+                        self.state = 'pending_cancel'
+                        late = True
+                    else:
+                        self.pending_unknown = self.begin_identity
+                        del self.begin_identity
+                        self.state = 'pending_unknown'
+            if late:
+                self.retry_cancel()
+            return context
+        try:
+            context = self._external(fetch_context)
+            self.begin_epoch = context.get('epoch')
+            plan = self._external(self.bridge.plan, context)
+        except Exception:
+            if self._prepare_disconnect(None) and self.state == 'pending_cancel':
+                self._local.cancel_after = True
+            raise
         if self.clock() >= expires:
+            if self._prepare_disconnect(None) and self.state == 'pending_cancel':
+                self._local.cancel_after = True
             raise ValueError('session expired')
         try:
-            capabilities = self.media_provider.open(session, mode)
+            capabilities = self._external(self.media_provider.open, session, mode)
+            if self.clock() >= expires:
+                raise ValueError('session expired')
         except Exception:
-            self.media_provider.close(session)
+            self._local.cleanup.append(session)
+            if self._prepare_disconnect(None) and self.state == 'pending_cancel':
+                self._local.cancel_after = True
             raise
-        self.account, self.session, self.plan = account, session, plan
+        self.account, self.session, self.plan, self.grant = account, session, plan, grant
+        del self.begin_identity, self.begin_epoch
         self.grant_deadline = expires
         self.state = 'active'
         self._arm(min(expires, now + 30))
@@ -99,11 +236,24 @@ class DiagnosisSession:
         if self.state != 'active':
             raise ValueError('session is not active')
         self._check_deadline()
+        session = self.session
         try:
-            self.media_provider.cache(self.session, data, None)
+            self._external(self.media_provider.cache, session, data, None)
         except Exception:
+            self._local.cleanup.append(session)
             self.close()
             raise
+        self._arm(min(self.grant_deadline, self.clock() + 30))
+
+    @_locked
+    def observe(self, points):
+        if self.state != 'active':
+            raise ValueError('session is not active')
+        self._check_deadline()
+        if (not isinstance(points, list) or not 1 <= len(points) <= 4
+                or any(not isinstance(point, str) or not point.strip() or len(point) > 500 for point in points)):
+            raise ValueError('invalid evidence')
+        self._external(self.bridge.provider.observe, list(points))
         self._arm(min(self.grant_deadline, self.clock() + 30))
 
     @_locked
@@ -116,11 +266,12 @@ class DiagnosisSession:
         self._check_deadline()
         if self.state == 'active':
             try:
-                result = self.bridge.provider.finish(list(self.plan['modules']))
+                result = self._external(self.bridge.provider.finish, list(self.plan['modules']))
                 self.report = {'directionId': self.plan['directionId'], 'summary': result['summary'],
                                'findings': result['findings'], 'presentationAdvice': result.get('presentationAdvice')}
                 self.finish_request, self.report_event = finish_request, report_event
-                self.media_provider.close(self.session)
+                self.epoch = self.plan['epoch']
+                self._external(self.media_provider.close, self.session)
                 del self.plan
                 del self.grant_deadline
                 self.state = 'pending_finish'
@@ -131,26 +282,93 @@ class DiagnosisSession:
         if (finish_request, report_event) != (self.finish_request, self.report_event):
             raise ValueError('invalid completion')
         if self.state == 'pending_finish':
-            self.finish_session(self.account, self.session, finish_request)
+            self._external(self.finish_session, self.account, self.session, self.grant, finish_request, self.epoch)
             self._check_deadline()
             self.state = 'pending_report'
-        grant = self.api.completion_grant(self.account, self.session)
+        grant = self._external(self.api.completion_grant, self.account, self.session)
         self._check_deadline()
-        result = self.api.report(self.account, self.session, grant, report_event, self.report)
+        result = self._external(self.api.report, self.account, self.session, grant, report_event, self.report, self.epoch)
         self.close()
         return result
 
     @_locked
-    def close(self):
+    def cancel(self):
+        if self.state not in ('active', 'pending_finish', 'pending_report'):
+            raise ValueError('invalid cancellation')
+        self._check_deadline()
+        epoch = self.plan['epoch'] if self.state == 'active' else self.epoch
+        result = self._external(self.api.cancel_diagnosis, self.account, self.session, epoch)
+        if not isinstance(result, dict) or result.get('cancelled') is not True:
+            raise ValueError('cancellation unconfirmed')
+        self.close()
+
+    def disconnect(self, expected_generation=None):
+        if not self._prepare_disconnect(expected_generation):
+            return False
+        return self.retry_cancel() and self.is_settled()
+
+    @_locked
+    def _prepare_disconnect(self, expected_generation):
+        if expected_generation is not None and expected_generation != self.generation:
+            return False
+        if self.state == 'pending_cancel':
+            return True
+        if self.state == 'beginning':
+            self.generation += 1
+            self._local.clear_provider = True
+            self.state = 'pending_beginning'
+            epoch = getattr(self, 'begin_epoch', None)
+            if type(epoch) is int and epoch >= 0:
+                self.pending_cancel = (*self.begin_identity, epoch)
+                del self.begin_identity, self.begin_epoch
+                self.state = 'pending_cancel'
+                return True
+            return False
+        if self.state == 'pending_beginning':
+            return False
+        if self.state not in ('active', 'pending_finish', 'pending_report'):
+            self.close()
+            return False
+        identity = (self.account, self.session, self.plan['epoch'] if self.state == 'active' else self.epoch)
+        self.close()
+        self.pending_cancel = identity
+        self.state = 'pending_cancel'
+        return True
+
+    @_locked
+    def retry_cancel(self):
+        if self.state != 'pending_cancel':
+            raise ValueError('no cancellation pending')
+        generation, identity = self.generation, self.pending_cancel
+        self.lock.release()
+        try:
+            result = self.api.cancel_diagnosis(*identity)
+        except Exception:
+            result = None
+        finally:
+            self.lock.acquire()
+        if (self.generation != generation or self.state != 'pending_cancel'
+                or not isinstance(result, dict) or result.get('cancelled') is not True):
+            return False
+        del self.pending_cancel
+        self.state = 'closed'
+        self.close()
+        return True
+
+    @_locked
+    def close(self, expected_generation=None):
+        if self.state in ('pending_cancel', 'pending_beginning', 'pending_unknown'):
+            return
+        if expected_generation is not None and expected_generation != self.generation:
+            return
         self.generation += 1
+        self._local.clear_provider = True
         if self.timer:
             self.timer.cancel()
             self.timer = None
-        try:
-            if hasattr(self, 'session'):
-                self.media_provider.close(self.session)
-        finally:
-            for name in ('plan', 'report', 'finish_request', 'report_event', 'account', 'session', 'deadline', 'grant_deadline'):
-                if hasattr(self, name):
-                    delattr(self, name)
-            self.state = 'closed'
+        if hasattr(self, 'session'):
+            self._local.cleanup.append(self.session)
+        for name in ('plan', 'report', 'finish_request', 'report_event', 'account', 'session', 'deadline', 'grant_deadline', 'grant', 'epoch', 'begin_identity', 'begin_epoch'):
+            if hasattr(self, name):
+                delattr(self, name)
+        self.state = 'closed'

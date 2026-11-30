@@ -47,11 +47,28 @@ class RealtimeInternalController {
         authenticate(credential, grant, event.accountId(), event.sessionId());
         return interviewReports.complete(event.accountId(), event.sessionId(), event.eventId(), event.report());
     }
-    record DiagnosisCompletion(@Positive long accountId, @NotNull UUID sessionId, @NotBlank @Size(max=150) String eventId, @NotNull com.fieldward.mentor.DiagnosisReports.Input report) {}
+    record DiagnosisCompletion(@Positive long accountId, @NotNull UUID sessionId, @NotBlank @Size(max=150) String eventId, @NotNull com.fieldward.mentor.DiagnosisReports.Input report, @NotNull @PositiveOrZero Long epoch) {}
     @PostMapping("/diagnosis-report")
     com.fieldward.mentor.DiagnosisReports.Report diagnosisReport(@RequestHeader(value="X-Realtime-Service", required=false) String credential, @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody DiagnosisCompletion event) {
         authenticate(credential, grant, event.accountId(), event.sessionId());
-        return diagnosisReports.complete(event.accountId(), event.sessionId(), event.eventId(), event.report());
+        return diagnosisReports.completeAtEpoch(event.accountId(), event.sessionId(), event.eventId(), event.report(), event.epoch());
+    }
+    record FinishDiagnosis(@Positive long accountId, @NotNull UUID sessionId, @NotBlank @Size(max=150) String requestId, @NotNull @PositiveOrZero Long epoch) {}
+    @PostMapping("/diagnosis-finish")
+    RealtimeSessionService.SessionView finishDiagnosis(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
+            @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody FinishDiagnosis event) {
+        authenticate(credential, grant, event.accountId(), event.sessionId());
+        return sessions.finishDiagnosisAtEpoch(event.accountId(), event.sessionId(), event.requestId(), event.epoch());
+    }
+    record CancelDiagnosis(@Positive long accountId, @NotNull UUID sessionId, @NotNull @PositiveOrZero Long epoch) {}
+    record DiagnosisCancelled(boolean cancelled) {}
+    @PostMapping("/diagnosis-cancel")
+    DiagnosisCancelled cancelDiagnosis(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
+            @Valid @RequestBody CancelDiagnosis event) {
+        if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if (!authorization.serviceCredential(credential)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        sessions.cancelDiagnosisEpoch(event.accountId(), event.sessionId(), event.epoch());
+        return new DiagnosisCancelled(true);
     }
     @GetMapping("/{id}/context")
     Object context(@RequestHeader(value="X-Realtime-Service", required=false) String credential,

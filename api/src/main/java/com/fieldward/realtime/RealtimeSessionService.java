@@ -94,6 +94,25 @@ public class RealtimeSessionService {
         }
     }
     @Transactional
+    public void cancelDiagnosisEpoch(long accountId, UUID id, long epoch) {
+        if (epoch < 0) throw new IllegalArgumentException("invalid epoch");
+        var current = read(accountId, id, true);
+        long actual = db.queryForObject("SELECT diagnosis_epoch FROM realtime_sessions WHERE id=?", Long.class, id);
+        if (!current.purpose().equals("DIAGNOSIS")) throw conflict("诊断已变更");
+        if (actual > 0 && actual - 1 == epoch) return; // Retry after a lost cancellation response.
+        if (actual != epoch || Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE session_id=?)", Boolean.class, id)))
+            throw conflict("诊断已变更");
+        db.update("UPDATE realtime_sessions SET diagnosis_epoch=diagnosis_epoch+1 WHERE id=?", id);
+    }
+    @Transactional
+    public SessionView finishDiagnosisAtEpoch(long accountId, UUID id, String requestId, long epoch) {
+        if (epoch < 0) throw new IllegalArgumentException("invalid epoch");
+        var current = read(accountId, id, true);
+        long actual = db.queryForObject("SELECT diagnosis_epoch FROM realtime_sessions WHERE id=?", Long.class, id);
+        if (!current.purpose().equals("DIAGNOSIS") || actual != epoch) throw conflict("诊断已变更");
+        return finish(accountId, id, requestId);
+    }
+    @Transactional
     public SessionView finish(long accountId, UUID id, String requestId) {
         valid(requestId);
         var current = read(accountId, id, true);

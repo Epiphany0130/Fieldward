@@ -7,8 +7,8 @@ class FakeApi:
         self.events = []
     def context(self, account, session, grant):
         return {'purpose': 'DIAGNOSIS', 'directionId': 'java', 'resume': 'resume snapshot',
-                'route': [{'capabilityId': 'java:core', 'title': 'Core', 'objective': 'Use Java'}]}
-    def report(self, account, session, grant, event, report):
+                'epoch': 0, 'route': [{'capabilityId': 'java:core', 'title': 'Core', 'objective': 'Use Java'}]}
+    def report(self, account, session, grant, event, report, epoch):
         self.events.append((account, session, grant, event, report))
         return report
 

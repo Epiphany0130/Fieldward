@@ -22,14 +22,16 @@ public class DiagnosisReports {
     public record Input(String directionId, String summary, List<Finding> findings, String presentationAdvice) {}
     public record Report(UUID sessionId, String directionId, String summary, List<Finding> findings, List<String> pending, List<String> routeTasks, String presentation) {}
     public record RouteItem(String capabilityId, String title, String objective) {}
-    public record Context(String purpose, String directionId, String resume, List<RouteItem> route) {}
+    public record Context(String purpose, String directionId, String resume, List<RouteItem> route, long epoch) {
+        public Context(String purpose, String directionId, String resume, List<RouteItem> route) { this(purpose, directionId, resume, route, 0); }
+    }
     @Transactional(readOnly=true)
     public Context context(long account, UUID session) {
-        var contexts = db.query("SELECT c.direction_id,c.resume_snapshot,c.route_version FROM diagnosis_session_context c JOIN realtime_sessions s ON s.id=c.session_id WHERE s.id=? AND s.account_id=? AND s.purpose='DIAGNOSIS' AND s.status='ACTIVE' AND c.resume_snapshot IS NOT NULL AND c.route_version IS NOT NULL",
-            (r,n)->new Object[]{r.getString(1),r.getString(2),r.getInt(3)}, session, account);
+        var contexts = db.query("SELECT c.direction_id,c.resume_snapshot,c.route_version,s.diagnosis_epoch FROM diagnosis_session_context c JOIN realtime_sessions s ON s.id=c.session_id WHERE s.id=? AND s.account_id=? AND s.purpose='DIAGNOSIS' AND s.status='ACTIVE' AND c.resume_snapshot IS NOT NULL AND c.route_version IS NOT NULL",
+            (r,n)->new Object[]{r.getString(1),r.getString(2),r.getInt(3),r.getLong(4)}, session, account);
         if (contexts.isEmpty()) throw missing();
         var row = contexts.getFirst();
-        return new Context("DIAGNOSIS", (String) row[0], (String) row[1], route((String) row[0], (Integer) row[2]));
+        return new Context("DIAGNOSIS", (String) row[0], (String) row[1], route((String) row[0], (Integer) row[2]), (Long) row[3]);
     }
     private List<RouteItem> route(String direction, int version) {
         return db.query("SELECT capability_id,title,objective FROM career_route_items WHERE direction_id=? AND version=? ORDER BY position", (r,n)->new RouteItem(r.getString(1),r.getString(2),r.getString(3)), direction, version);
@@ -59,6 +61,14 @@ public class DiagnosisReports {
     @Transactional(readOnly=true)
     public Report get(long account, UUID session) {
         return db.query("SELECT report::text FROM diagnosis_reports WHERE account_id=? AND session_id=?", (r,n)->json.readValue(r.getString(1), Report.class), account, session).stream().findFirst().orElseThrow(this::missing);
+    }
+    @Transactional
+    public Report completeAtEpoch(long account, UUID session, String request, Input input, long epoch) {
+        if (epoch < 0) throw new IllegalArgumentException("invalid epoch");
+        var rows = db.query("SELECT diagnosis_epoch,status,purpose FROM realtime_sessions WHERE id=? AND account_id=? FOR UPDATE",
+            (r,n)->new Object[]{r.getLong(1),r.getString(2),r.getString(3)}, session, account);
+        if (rows.isEmpty() || ((Long) rows.getFirst()[0]) != epoch || !"COMPLETED".equals(rows.getFirst()[1]) || !"DIAGNOSIS".equals(rows.getFirst()[2])) throw conflict();
+        return complete(account, session, request, input);
     }
     @Transactional
     public Report complete(long account, UUID session, String request, Input input) {
