@@ -54,7 +54,9 @@ public class InterviewReports {
         var existing=db.query("SELECT s.id::text,s.title FROM interview_topic_chats t JOIN mentor_side_chats s ON s.id=t.side_chat_id WHERE t.session_id=? AND t.topic_index=? AND s.conversation_id=?",(r,n)->new MentorTurnMapper.Side(r.getString(1),r.getString(2),null),session,index,conversation);
         if (!existing.isEmpty()) return existing.getFirst();
         var topic=report.topics().get(index);
-        String title = "面经复习：" + topic.question().substring(0, Math.min(40, topic.question().length()));
+        String question = topic.question();
+        int end = question.offsetByCodePoints(0, Math.min(40, question.codePointCount(0, question.length())));
+        String title = "面经复习：" + question.substring(0, end);
         long side=db.queryForObject("WITH next_id AS (SELECT nextval(pg_get_serial_sequence('mentor_side_chats','id')) AS id) INSERT INTO mentor_side_chats(id,conversation_id,title) OVERRIDING SYSTEM VALUE SELECT id,?,? || ' · ' || id FROM next_id RETURNING id", Long.class,conversation,title);
         title += " · " + side;
         db.update("INSERT INTO interview_topic_chats(session_id,topic_index,side_chat_id) VALUES (?,?,?)",session,index,side);

@@ -44,5 +44,17 @@ class InterviewReportsTest extends PostgresIntegrationTest {
         assertThat(reports.openTopic(owner,second,1).id()).isNotEqualTo(side.id());
         assertThatThrownBy(() -> reports.complete(other,session,"finish",input)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
+    @Test @Transactional void topicTitleKeepsSupplementaryUnicodeIntact() {
+        long owner=account("interview-unicode");
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", owner);
+        db.update("INSERT INTO mentor_main_conversations(account_id,first_resume_version) VALUES (?,1)", owner);
+        UUID session=UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'INTERVIEW','PHONE','COMPLETED')",session,owner,session.toString());
+        String question="题".repeat(39)+"😀"+"更多内容";
+        reports.complete(owner,session,"finish",new InterviewReports.Input("目标","反馈",List.of(new InterviewReports.Topic(question,"要点","建议"))));
+        var topic=reports.openTopic(owner,session,0);
+        assertThat(topic.title()).contains("😀");
+        assertThat(reports.openTopic(owner,session,0)).isEqualTo(topic);
+    }
     private long account(String name) { return db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,?, 'fixture','STUDENT') RETURNING id",Long.class,name+"@test.invalid",name); }
 }
