@@ -15,12 +15,16 @@ from urllib.error import HTTPError
 
 
 class DiagnosisRecovery:
+    MAX_PROVIDER_CALLS = 10000
     def __init__(self, path):
         directory = os.path.dirname(os.path.abspath(path))
         info = os.stat(directory, follow_symlinks=False)
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError('recovery directory must be private')
         self.lock = threading.RLock()
+        self._provider_inflight = 0
+        self._closing = False
+        self._closed = False
         lock_fd = os.open(path + '.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         self.owner = os.fdopen(lock_fd, 'a+b')
         try:
@@ -35,10 +39,26 @@ class DiagnosisRecovery:
             self.db.execute('PRAGMA secure_delete=ON')
             self.db.execute('CREATE TABLE IF NOT EXISTS pending (operation TEXT PRIMARY KEY, account INTEGER NOT NULL, session TEXT NOT NULL)')
             self.db.execute('CREATE TABLE IF NOT EXISTS staged (operation TEXT PRIMARY KEY, request TEXT NOT NULL, event TEXT NOT NULL, epoch INTEGER NOT NULL, report TEXT NOT NULL)')
+            with self.db:
+                self.db.execute('BEGIN IMMEDIATE')
+                self.db.execute("CREATE TABLE IF NOT EXISTS provider_usage (id TEXT PRIMARY KEY, model TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'UNKNOWN', prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER)")
+                columns = {row[1] for row in self.db.execute('PRAGMA table_info(provider_usage)')}
+                current = {'id', 'model', 'status', 'prompt_tokens', 'completion_tokens', 'total_tokens'}
+                if columns != current:
+                    if columns != current | {'operation', 'account', 'session'}:
+                        raise ValueError('unsupported provider usage schema')
+                    self.db.execute('ALTER TABLE provider_usage RENAME TO provider_usage_identity_legacy')
+                    self.db.execute("CREATE TABLE provider_usage (id TEXT PRIMARY KEY, model TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'UNKNOWN', prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER)")
+                    self.db.execute('INSERT INTO provider_usage SELECT id,model,status,prompt_tokens,completion_tokens,total_tokens FROM provider_usage_identity_legacy')
+                    self.db.execute('DROP TABLE provider_usage_identity_legacy')
             self.db.commit()
             self.recoverable = {row[0] for row in self.db.execute('SELECT operation FROM pending')}
         except BaseException:
-            self.owner.close()
+            try:
+                if hasattr(self, 'db'):
+                    self.db.close()
+            finally:
+                self.owner.close()
             raise
 
     def remember(self, account, session, operation):
@@ -92,6 +112,53 @@ class DiagnosisRecovery:
                 raise ValueError('no staged report')
             self.recoverable.add(operation)
 
+    def start_provider_call(self, operation, model):
+        operation = str(uuid.UUID(operation))
+        if model not in ('mimo-v2.6-pro', 'mimo-v2.5-tts'):
+            raise ValueError('unsupported provider model')
+        call = str(uuid.uuid4())
+        with self.lock:
+            if self._closing:
+                raise RuntimeError('recovery closing')
+            with self.db:
+                if self.db.execute('SELECT count(*) FROM provider_usage').fetchone()[0] >= self.MAX_PROVIDER_CALLS:
+                    raise RuntimeError('provider usage ledger full')
+                if not self.db.execute('SELECT 1 FROM pending WHERE operation=?', (operation,)).fetchone():
+                    raise ValueError('unknown operation')
+                self.db.execute('INSERT INTO provider_usage(id,model) VALUES (?,?)', (call, model))
+            self._provider_inflight += 1
+        return call
+
+    def observe_provider_usage(self, call, usage):
+        if not isinstance(usage, dict): return
+        values = [usage.get(key) for key in ('prompt_tokens', 'completion_tokens', 'total_tokens')]
+        if any(type(v) is not int or v < 0 or v > 2**63 - 1 for v in values) or values[0] + values[1] != values[2]: return
+        with self.lock, self.db:
+            self.db.execute("UPDATE provider_usage SET status='KNOWN',prompt_tokens=?,completion_tokens=?,total_tokens=? WHERE id=? AND status='UNKNOWN'", (*values, call))
+
+    def export_provider_usage(self):
+        """Snapshot for an external durable collector; no settlement is implied."""
+        with self.lock:
+            rows = self.db.execute('SELECT id,model,status,prompt_tokens,completion_tokens,total_tokens FROM provider_usage ORDER BY id').fetchall()
+        keys = ('id', 'model', 'status', 'prompt_tokens', 'completion_tokens', 'total_tokens')
+        return [dict(zip(keys, row)) for row in rows]
+
+    def ack_provider_usage(self, records):
+        """Remove known entries only after the caller confirms durable export."""
+        if not isinstance(records, list) or len(records) > self.MAX_PROVIDER_CALLS:
+            raise ValueError('invalid export acknowledgement')
+        keys = ('id', 'model', 'status', 'prompt_tokens', 'completion_tokens', 'total_tokens')
+        if any(not isinstance(r, dict) or set(r) != set(keys) or r['status'] != 'KNOWN' or not isinstance(r['id'], str) for r in records):
+            raise ValueError('invalid export acknowledgement')
+        normalized = [(str(uuid.UUID(r['id'])), *(r[key] for key in keys[1:])) for r in records]
+        with self.lock, self.db:
+            for record in normalized:
+                row = self.db.execute('SELECT id,model,status,prompt_tokens,completion_tokens,total_tokens FROM provider_usage WHERE id=?', (record[0],)).fetchone()
+                if row is not None and row != record:
+                    raise ValueError('provider usage changed since export')
+            for record in normalized:
+                self.db.execute("DELETE FROM provider_usage WHERE id=? AND status='KNOWN'", (record[0],))
+
     def retry_pending(self, api):
         with self.lock:
             rows = [row for row in self.db.execute('SELECT p.account,p.session,p.operation,s.request,s.event,s.epoch,s.report FROM pending p LEFT JOIN staged s ON s.operation=p.operation')
@@ -118,5 +185,16 @@ class DiagnosisRecovery:
 
     def close(self):
         with self.lock:
+            self._closing = True
+            self._close_if_idle()
+
+    def finish_provider_call(self):
+        with self.lock:
+            self._provider_inflight -= 1
+            self._close_if_idle()
+
+    def _close_if_idle(self):
+        if self._closing and not self._provider_inflight and not self._closed:
             self.db.close()
             self.owner.close()
+            self._closed = True
