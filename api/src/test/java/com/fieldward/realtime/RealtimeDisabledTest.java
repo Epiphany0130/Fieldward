@@ -37,6 +37,35 @@ class RealtimeDisabledTest {
                 .andExpect(status().isServiceUnavailable());
         verifyNoInteractions(sessions);
     }
+    @Test void interviewStartBindsJobAndSelectedResumeWhenEnabled() {
+        var sessions = mock(RealtimeSessionService.class);
+        var authorization = mock(RealtimeAuthorization.class);
+        var diagnosis = mock(com.fieldward.mentor.DiagnosisSessions.class);
+        var interviews = mock(com.fieldward.mentor.InterviewSessions.class);
+        var account = mock(com.fieldward.account.AccountPrincipal.class);
+        when(account.accountId()).thenReturn(42L);
+        var controller = new RealtimeController(sessions, authorization, diagnosis, interviews, true);
+        controller.start(account, new RealtimeController.Start("INTERVIEW", "PHONE", "request", null, 7L, 8L, "42"));
+        verify(interviews).start(42,"PHONE","request",7L,8L,null);
+        assertThatThrownBy(() -> controller.start(account,new RealtimeController.Start("INTERVIEW", "PHONE", "other", null, 7L, 8L, "43")))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verifyNoMoreInteractions(interviews);
+        verifyNoInteractions(sessions);
+    }
+    @Test void interviewContextRequiresServiceCredentialAndSessionGrant() {
+        var sessions = mock(RealtimeSessionService.class);
+        var authorization = mock(RealtimeAuthorization.class);
+        var interviews = mock(com.fieldward.mentor.InterviewSessions.class);
+        var id = java.util.UUID.randomUUID();
+        var controller = new RealtimeInternalController(sessions, authorization, null, null, null, interviews, true);
+        when(authorization.serviceCredential("secret")).thenReturn(true);
+        when(authorization.verify("grant",42,id)).thenReturn(true);
+        assertThatThrownBy(() -> controller.interviewContext("bad","grant",42,id)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.interviewContext("secret","bad",42,id)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verifyNoInteractions(interviews);
+        controller.interviewContext("secret","grant",42,id);
+        verify(interviews).context(42,id);
+    }
     @Test void diagnosisStartUsesAtomicDirectionBindingWhenEnabled() {
         var sessions = mock(RealtimeSessionService.class);
         var authorization = mock(RealtimeAuthorization.class);

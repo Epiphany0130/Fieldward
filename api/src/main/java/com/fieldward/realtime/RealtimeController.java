@@ -17,19 +17,25 @@ class RealtimeController {
     private final RealtimeAuthorization authorization;
     private final boolean enabled;
     private final com.fieldward.mentor.DiagnosisSessions diagnosis;
+    private final com.fieldward.mentor.InterviewSessions interviews;
     @org.springframework.beans.factory.annotation.Autowired
-    RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.DiagnosisSessions diagnosis) {
-        this(sessions, authorization, diagnosis, false);
+    RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.DiagnosisSessions diagnosis, com.fieldward.mentor.InterviewSessions interviews) {
+        this(sessions, authorization, diagnosis, interviews, false);
     }
-    RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization) { this(sessions, authorization, null, false); }
+    RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization) { this(sessions, authorization, null, null, false); }
     RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.DiagnosisSessions diagnosis, boolean enabled) {
-        this.sessions = sessions; this.authorization = authorization; this.diagnosis = diagnosis; this.enabled = enabled;
+        this(sessions,authorization,diagnosis,null,enabled);
+    }
+    RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.DiagnosisSessions diagnosis, com.fieldward.mentor.InterviewSessions interviews, boolean enabled) {
+        this.sessions = sessions; this.authorization = authorization; this.diagnosis = diagnosis; this.interviews = interviews; this.enabled = enabled;
     }
     private void requireEnabled() {
         if (!enabled) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "实时对话尚未开放");
         authorization.requireConfigured();
     }
-    record Start(@NotBlank String purpose, @NotBlank String mode, @NotBlank @Size(max=150) String requestId, @Size(max=150) String directionId) {}
+    record Start(@NotBlank String purpose, @NotBlank String mode, @NotBlank @Size(max=150) String requestId, @Size(max=150) String directionId, Long resumeVersion, Long jobVersion, String accountId) {
+        Start(String purpose,String mode,String requestId,String directionId) { this(purpose,mode,requestId,directionId,null,null,null); }
+    }
     record Checkpoint(@PositiveOrZero int revision, @NotNull @Size(max=600) String summary) {}
     record Finish(@NotBlank @Size(max=150) String requestId) {}
     record Grant(String token) {}
@@ -39,6 +45,11 @@ class RealtimeController {
         if ("DIAGNOSIS".equals(input.purpose())) {
             if (input.directionId() == null || input.directionId().isBlank()) throw new IllegalArgumentException("missing direction");
             return diagnosis.start(account.accountId(), input.directionId(), input.mode(), input.requestId());
+        }
+        if ("INTERVIEW".equals(input.purpose())) {
+            if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "当前登录账号已变更");
+            if (input.resumeVersion()==null) throw new IllegalArgumentException("missing resume version");
+            return interviews.start(account.accountId(),input.mode(),input.requestId(),input.resumeVersion(),input.jobVersion(),input.directionId());
         }
         return sessions.start(account.accountId(), input.purpose(), input.mode(), input.requestId());
     }

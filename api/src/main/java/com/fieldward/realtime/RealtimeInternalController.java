@@ -19,11 +19,13 @@ class RealtimeInternalController {
     private final boolean enabled;
     private final RealtimeGrantRenewal renewal;
     private final com.fieldward.mentor.InterviewReports interviewReports;
+    private final com.fieldward.mentor.InterviewSessions interviewSessions;
     private final com.fieldward.mentor.DiagnosisReports diagnosisReports;
     @org.springframework.beans.factory.annotation.Autowired
-    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal) { this(sessions, authorization, interviewReports, diagnosisReports, renewal, false); }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal, com.fieldward.mentor.InterviewSessions interviewSessions) { this(sessions, authorization, interviewReports, diagnosisReports, renewal, interviewSessions, false); }
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, boolean enabled) { this(sessions, authorization, interviewReports, diagnosisReports, null, enabled); }
-    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal, boolean enabled) { this.sessions = sessions; this.authorization = authorization; this.interviewReports = interviewReports; this.diagnosisReports = diagnosisReports; this.renewal = renewal; this.enabled = enabled; }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal, boolean enabled) { this(sessions,authorization,interviewReports,diagnosisReports,renewal,null,enabled); }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal, com.fieldward.mentor.InterviewSessions interviewSessions, boolean enabled) { this.sessions = sessions; this.authorization = authorization; this.interviewReports = interviewReports; this.diagnosisReports = diagnosisReports; this.renewal = renewal; this.interviewSessions=interviewSessions; this.enabled = enabled; }
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, boolean enabled) { this(sessions, authorization, interviewReports, null, enabled); }
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization) { this(sessions, authorization, null, null, false); }
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, boolean enabled) { this(sessions, authorization, null, null, enabled); }
@@ -32,6 +34,12 @@ class RealtimeInternalController {
     private void authenticate(String credential, String grant, long accountId, UUID sessionId) {
         if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         if (!authorization.serviceCredential(credential) || grant == null || !authorization.verify(grant, accountId, sessionId)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+    }
+    @GetMapping("/{sessionId}/interview-context")
+    com.fieldward.mentor.InterviewSessions.Context interviewContext(@RequestHeader(value="X-Realtime-Service",required=false) String credential,
+            @RequestHeader(value="X-Realtime-Grant",required=false) String grant, @RequestParam long accountId, @PathVariable UUID sessionId) {
+        authenticate(credential,grant,accountId,sessionId);
+        return interviewSessions.context(accountId,sessionId);
     }
     @PostMapping("/heartbeat")
     RealtimeSessionService.SessionView heartbeat(@RequestHeader(value="X-Realtime-Service", required=false) String credential,

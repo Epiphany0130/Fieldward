@@ -21,6 +21,7 @@ class ExperiencedJourneyIntegrationTest extends PostgresIntegrationTest {
     @Autowired DiagnosisSessions diagnosis;
     @Autowired DiagnosisReports diagnosisReports;
     @Autowired InterviewReports interviewReports;
+    @Autowired InterviewSessions interviewSessions;
     @Autowired MentorTurns turns;
     @Autowired com.fieldward.resume.ResumeUpdateService resumeUpdates;
     @Autowired com.fieldward.realtime.RealtimeSessionService realtime;
@@ -65,7 +66,13 @@ class ExperiencedJourneyIntegrationTest extends PostgresIntegrationTest {
         diagnosisReports.complete(owner,diagnosisSession.id(),"diagnosis-report",new DiagnosisReports.Input("java-backend","模拟诊断",List.of(new DiagnosisReports.Finding("sql","NEEDS_PRACTICE","索引回答不完整")),null));
 
         // The report and findings are synthetic: this does not validate live voice/video or a model assessment.
-        var interview=realtime.start(owner,"INTERVIEW","PHONE",UUID.randomUUID().toString());
+        db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('lever-weride','企业官网',true) ON CONFLICT(id) DO UPDATE SET authorized=true");
+        long job=db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('lever-weride',?) RETURNING id",Long.class,UUID.randomUUID().toString());
+        long jobVersion=db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'Java 后端实习','REST API 与 SQL','https://jobs.lever.co/weride/example') RETURNING id",Long.class,job);
+        var interview=interviewSessions.start(owner,"PHONE",UUID.randomUUID().toString(),2L,jobVersion,null);
+        var interviewContext=interviewSessions.context(owner,interview.id());
+        assertThat(interviewContext.jobRequirements()).contains("SQL");
+        assertThat(interviewContext.resume()).contains("SpringBoot project");
         realtime.finish(owner,interview.id(),"interview-finish");
         var input=new InterviewReports.Input("Java 后端实习","练习总结",List.of(new InterviewReports.Topic("如何选择索引？","依据查询条件选择索引","能够解释基本取舍")),List.of(new InterviewReports.Finding("sql","PASSED",0)));
         var report=interviewReports.complete(owner,interview.id(),"interview-report",input);
