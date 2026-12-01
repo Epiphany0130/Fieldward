@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 import weakref
+from urllib.error import HTTPError
 
 from authorization import verify_grant
 from diagnosis_bridge import DiagnosisBridge
@@ -334,6 +335,23 @@ class DiagnosisSession:
                 raise
         if (finish_request, report_event) != (self.finish_request, self.report_event):
             raise ValueError('invalid completion')
+        atomic = getattr(self.api, 'complete_diagnosis', None)
+        if callable(atomic):
+            attempted = getattr(self, 'atomic_attempted', False)
+            self.atomic_attempted = True
+            try:
+                result = self._external(atomic, self.account, self.session, self.grant, finish_request,
+                                        report_event, self.report, self.epoch)
+            except HTTPError as error:
+                if error.code != 401 or not attempted:
+                    raise
+                grant = self._external(self.api.completion_grant, self.account, self.session)
+                result = self._external(atomic, self.account, self.session, grant, finish_request,
+                                        report_event, self.report, self.epoch)
+            if self.recovery is not None:
+                self.recovery.forget(self.operation)
+            self.close()
+            return result
         if self.state == 'pending_finish':
             self._external(self.finish_session, self.account, self.session, self.grant, finish_request, self.epoch)
             self._check_deadline()

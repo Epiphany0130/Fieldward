@@ -12,12 +12,63 @@ import static org.assertj.core.api.Assertions.*;
 class DiagnosisReportTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired DiagnosisReports reports;
+    @Autowired DiagnosisAtomicCompletion atomicCompletion;
     @Autowired CapabilityService capabilities;
     @Autowired DiagnosisSessions diagnosisSessions;
     @Autowired com.fieldward.realtime.RealtimeSessionService realtimeSessions;
     @Autowired CareerPlans plans;
     @Autowired org.springframework.transaction.support.TransactionTemplate transaction;
     @Autowired org.apache.ibatis.session.SqlSession sqlSession;
+    @Test @Transactional
+    void atomicCompletionPersistsReportAndSupportsIdenticalRetry() {
+        long owner = account("atomic-report-owner");
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", owner);
+        long assessment = db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,1,'java-backend',?,'WAITING_TEXT',1) RETURNING id", Long.class, owner, "a".repeat(64));
+        db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, assessment);
+        UUID session = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        reports.bind(owner, session, "java-backend");
+        db.update("UPDATE realtime_sessions SET status='PAUSED' WHERE id=?", session);
+        var input = new DiagnosisReports.Input("java-backend", "summary", List.of(), null);
+        var result = atomicCompletion.complete(owner, session, "finish", "report", 0, input);
+        assertThat(atomicCompletion.complete(owner, session, "finish", "report", 0, input)).isEqualTo(result);
+        assertThat(reports.get(owner, session)).isEqualTo(result);
+    }
+    @Test
+    void atomicCompletionRollsBackFinishWhenReportInvalid() {
+        long owner = account("atomic-rollback-owner");
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", owner);
+        long assessment = db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,1,'java-backend',?,'WAITING_TEXT',1) RETURNING id", Long.class, owner, "a".repeat(64));
+        db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, assessment);
+        UUID session = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        reports.bind(owner, session, "java-backend");
+        db.update("UPDATE realtime_sessions SET status='PAUSED' WHERE id=?", session);
+        var invalid = new DiagnosisReports.Input("wrong-direction", "summary", List.of(), null);
+        assertThatThrownBy(() -> atomicCompletion.complete(owner, session, "finish", "report", 0, invalid)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(db.queryForObject("SELECT status FROM realtime_sessions WHERE id=?", String.class, session)).isEqualTo("PAUSED");
+        assertThat(db.queryForObject("SELECT count(*) FROM diagnosis_reports WHERE session_id=?", Integer.class, session)).isZero();
+    }
+    @Test
+    void concurrentAtomicCompletionCreatesOneReport() throws Exception {
+        long owner = account("atomic-concurrent-owner");
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", owner);
+        long assessment = db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,1,'java-backend',?,'WAITING_TEXT',1) RETURNING id", Long.class, owner, "a".repeat(64));
+        db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, assessment);
+        UUID session = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        reports.bind(owner, session, "java-backend");
+        db.update("UPDATE realtime_sessions SET status='PAUSED' WHERE id=?", session);
+        var input = new DiagnosisReports.Input("java-backend", "summary", List.of(), null);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var first = executor.submit(() -> { start.await(); return atomicCompletion.complete(owner, session, "finish", "report", 0, input); });
+            var second = executor.submit(() -> { start.await(); return atomicCompletion.complete(owner, session, "finish", "report", 0, input); });
+            start.countDown();
+            assertThat(first.get(10, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(second.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertThat(db.queryForObject("SELECT count(*) FROM diagnosis_reports WHERE session_id=?", Integer.class, session)).isEqualTo(1);
+    }
     @Test @Transactional
     void completedReportIsPrivateIdempotentAndOnlyMarksSupportedCapabilities() {
         long owner = account("report-owner"), other = account("report-other");

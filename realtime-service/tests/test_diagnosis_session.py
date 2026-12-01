@@ -82,6 +82,52 @@ class DiagnosisSessionTest(unittest.TestCase):
             self.service.complete('finish-id', 'report-id')
         self.assertEqual(self.finished, [])
 
+    def test_atomic_completion_retries_identical_payload_without_separate_finish(self):
+        calls = []
+        def atomic(*args):
+            calls.append(args)
+            if len(calls) == 1:
+                raise OSError('response lost')
+            return args[5]
+        self.api.complete_diagnosis = atomic
+        self.service.begin(3, self.session, self.token, 'PHONE')
+        with self.assertRaises(OSError):
+            self.service.complete('finish-id', 'report-id')
+        self.service.complete('finish-id', 'report-id')
+        self.assertEqual(calls[0], calls[1])
+        self.assertEqual(self.finished, [])
+
+    def test_atomic_retry_recovers_after_original_grant_expires(self):
+        from urllib.error import HTTPError
+        calls = []
+        def atomic(*args):
+            calls.append(args)
+            if len(calls) == 1:
+                raise OSError('response lost')
+            if args[2] != 'completion-token':
+                raise HTTPError('http://localhost', 401, 'expired', {}, None)
+            return args[5]
+        self.api.complete_diagnosis = atomic
+        self.service.begin(3, self.session, self.token, 'PHONE')
+        with self.assertRaises(OSError):
+            self.service.complete('finish-id', 'report-id')
+        self.service.complete('finish-id', 'report-id')
+        self.assertEqual(calls[-1][2], 'completion-token')
+        self.assertEqual(calls[0][3:], calls[-1][3:])
+
+    def test_expired_retry_does_not_bypass_uncompleted_session(self):
+        from urllib.error import HTTPError
+        calls = []
+        def atomic(*args):
+            calls.append(args)
+            raise HTTPError('http://localhost', 401, 'expired', {}, None)
+        self.api.complete_diagnosis = atomic
+        self.api.completion_grant = lambda account, session: (_ for _ in ()).throw(ValueError('not completed'))
+        self.service.begin(3, self.session, self.token, 'PHONE')
+        with self.assertRaises(HTTPError): self.service.complete('finish-id', 'report-id')
+        with self.assertRaises(ValueError): self.service.complete('finish-id', 'report-id')
+        self.assertEqual(len(calls), 2)
+
     def test_authenticated_lifecycle_and_retry_same_report(self):
         self.service.begin(3, self.session, self.token, 'PHONE')
         self.service.media(b'private media')

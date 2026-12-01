@@ -30,6 +30,15 @@ class FakeJava:
 
 
 class JavaApiTest(unittest.TestCase):
+    def test_atomic_diagnosis_completion_preserves_request_and_report(self):
+        session = '00000000-0000-0000-0000-000000000001'
+        report = {'directionId': 'java', 'summary': 'summary', 'findings': []}
+        self.api.complete_diagnosis(3, session, 'grant', 'finish', 'event', report, 9)
+        request = self.fake.requests[0][0]
+        self.assertTrue(request.full_url.endswith('/diagnosis-complete'))
+        self.assertEqual(request.get_header('X-realtime-grant'), 'grant')
+        self.assertEqual(json.loads(request.data), {'accountId': 3, 'sessionId': session,
+                         'requestId': 'finish', 'eventId': 'event', 'report': report, 'epoch': 9})
     def test_timeout_must_be_positive_and_finite(self):
         for value in (float('nan'), float('inf'), float('-inf'), 0, -1):
             with self.subTest(timeout=value), self.assertRaises(ValueError):

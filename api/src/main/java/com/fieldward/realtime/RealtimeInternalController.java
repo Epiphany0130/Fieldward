@@ -21,11 +21,13 @@ class RealtimeInternalController {
     private final com.fieldward.mentor.InterviewReports interviewReports;
     private final com.fieldward.mentor.InterviewSessions interviewSessions;
     private final com.fieldward.mentor.DiagnosisReports diagnosisReports;
+    private final com.fieldward.mentor.DiagnosisAtomicCompletion atomicCompletion;
     @org.springframework.beans.factory.annotation.Autowired
-    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal, com.fieldward.mentor.InterviewSessions interviewSessions) { this(sessions, authorization, interviewReports, diagnosisReports, renewal, interviewSessions, false); }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal, com.fieldward.mentor.InterviewSessions interviewSessions, com.fieldward.mentor.DiagnosisAtomicCompletion atomicCompletion) { this(sessions, authorization, interviewReports, diagnosisReports, renewal, interviewSessions, atomicCompletion, false); }
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, boolean enabled) { this(sessions, authorization, interviewReports, diagnosisReports, null, enabled); }
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal, boolean enabled) { this(sessions,authorization,interviewReports,diagnosisReports,renewal,null,enabled); }
-    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal, com.fieldward.mentor.InterviewSessions interviewSessions, boolean enabled) { this.sessions = sessions; this.authorization = authorization; this.interviewReports = interviewReports; this.diagnosisReports = diagnosisReports; this.renewal = renewal; this.interviewSessions=interviewSessions; this.enabled = enabled; }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal, com.fieldward.mentor.InterviewSessions interviewSessions, boolean enabled) { this(sessions, authorization, interviewReports, diagnosisReports, renewal, interviewSessions, null, enabled); }
+    RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, com.fieldward.mentor.DiagnosisReports diagnosisReports, RealtimeGrantRenewal renewal, com.fieldward.mentor.InterviewSessions interviewSessions, com.fieldward.mentor.DiagnosisAtomicCompletion atomicCompletion, boolean enabled) { this.sessions = sessions; this.authorization = authorization; this.interviewReports = interviewReports; this.diagnosisReports = diagnosisReports; this.renewal = renewal; this.interviewSessions=interviewSessions; this.atomicCompletion=atomicCompletion; this.enabled = enabled; }
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.InterviewReports interviewReports, boolean enabled) { this(sessions, authorization, interviewReports, null, enabled); }
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization) { this(sessions, authorization, null, null, false); }
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, boolean enabled) { this(sessions, authorization, null, null, enabled); }
@@ -77,6 +79,13 @@ class RealtimeInternalController {
         return diagnosisReports.completeAtEpoch(event.accountId(), event.sessionId(), event.eventId(), event.report(), event.epoch());
     }
     record FinishDiagnosis(@Positive long accountId, @NotNull UUID sessionId, @NotBlank @Size(max=150) String requestId, @NotNull @PositiveOrZero Long epoch) {}
+    record AtomicDiagnosis(@Positive long accountId, @NotNull UUID sessionId, @NotBlank @Size(max=150) String requestId, @NotBlank @Size(max=150) String eventId, @NotNull com.fieldward.mentor.DiagnosisReports.Input report, @NotNull @PositiveOrZero Long epoch) {}
+    @PostMapping("/diagnosis-complete")
+    com.fieldward.mentor.DiagnosisReports.Report completeDiagnosis(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
+            @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody AtomicDiagnosis event) {
+        authenticate(credential, grant, event.accountId(), event.sessionId());
+        return atomicCompletion.complete(event.accountId(), event.sessionId(), event.requestId(), event.eventId(), event.epoch(), event.report());
+    }
     @PostMapping("/diagnosis-finish")
     RealtimeSessionService.SessionView finishDiagnosis(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
             @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody FinishDiagnosis event) {

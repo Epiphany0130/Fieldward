@@ -10,6 +10,21 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RealtimeInternalControllerTest {
+    @Test void atomicCompletionRequiresServiceAndScopedGrant() {
+        var sessions = mock(RealtimeSessionService.class);
+        var atomic = mock(com.fieldward.mentor.DiagnosisAtomicCompletion.class);
+        String secret = "01234567890123456789012345678901";
+        var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UUID id = UUID.randomUUID();
+        var controller = new RealtimeInternalController(sessions, auth, null, null, null, null, atomic, true);
+        var input = new com.fieldward.mentor.DiagnosisReports.Input("java", "summary", java.util.List.of(), null);
+        var event = new RealtimeInternalController.AtomicDiagnosis(42, id, "finish", "event", input, 0L);
+        assertThatThrownBy(() -> controller.completeDiagnosis("wrong", auth.issue(42,id), event)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.completeDiagnosis(secret, auth.issue(43,id), event)).isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(atomic);
+        controller.completeDiagnosis(secret, auth.issue(42,id), event);
+        verify(atomic).complete(42,id,"finish","event",0,input);
+    }
     @Test void renewalRequiresCredentialAndBoundUnexpiredGrantAndActiveSession() {
         var sessions = mock(RealtimeSessionService.class);
         String secret = "01234567890123456789012345678901";

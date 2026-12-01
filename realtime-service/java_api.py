@@ -59,6 +59,10 @@ class JavaApi:
         return self._request('/diagnosis-report', grant, {'accountId': account, 'sessionId': session,
                              'eventId': event, 'report': report, 'epoch': epoch})
 
+    def complete_diagnosis(self, account, session, grant, request, event, report, epoch):
+        return self._request('/diagnosis-complete', grant, {'accountId': account, 'sessionId': session,
+                             'requestId': request, 'eventId': event, 'report': report, 'epoch': epoch})
+
     def finish_diagnosis(self, account, session, grant, request, epoch):
         return self._request('/diagnosis-finish', grant, {'accountId': account, 'sessionId': session,
                              'requestId': request, 'epoch': epoch})
