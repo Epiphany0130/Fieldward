@@ -58,6 +58,15 @@ class DiagnosisSessionTest(unittest.TestCase):
         self.service = DiagnosisSession(self.secret, self.api, self.media, Planner(),
                                         lambda account, session, grant, request, epoch: self.finished.append(request))
 
+    def test_invalid_findings_are_rejected_before_session_completion(self):
+        self.service.begin(3, self.session, self.token, 'PHONE')
+        self.service.bridge.provider.finish = lambda modules: {'summary': 'invalid', 'findings': [
+            {'capabilityId': 'other', 'outcome': 'PASSED', 'highlight': 'x'}]}
+        with self.assertRaises(ValueError):
+            self.service.complete('finish-id', 'report-id')
+        self.assertEqual(self.finished, [])
+        self.assertFalse(any(isinstance(call, tuple) and call[0] == 'report' for call in self.api.calls))
+
     def test_authenticated_lifecycle_and_retry_same_report(self):
         self.service.begin(3, self.session, self.token, 'PHONE')
         self.service.media(b'private media')

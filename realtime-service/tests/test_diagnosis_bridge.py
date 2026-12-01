@@ -37,3 +37,14 @@ class BridgeTest(unittest.TestCase):
         provider.plan = lambda *args: {'modules': ['other'], 'question': 'Question'}
         with self.assertRaises(ValueError):
             DiagnosisBridge(api, provider).begin(3, 'session', 'grant')
+
+    def test_report_rejects_unplanned_or_duplicate_findings_before_handoff(self):
+        api, provider = FakeApi(), FakeDiagnosis()
+        bridge = DiagnosisBridge(api, provider)
+        plan = bridge.begin(3, 'session', 'grant')
+        for findings in ([{'capabilityId': 'other', 'outcome': 'PASSED', 'highlight': 'x'}],
+                         [{'capabilityId': 'java:core', 'outcome': 'PASSED', 'highlight': 'x'}] * 2):
+            provider.finish = lambda modules: {'summary': 'summary', 'findings': findings}
+            with self.assertRaises(ValueError):
+                bridge.complete(3, 'session', 'grant', 'event', plan)
+        self.assertEqual(api.events, [])

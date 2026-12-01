@@ -34,6 +34,16 @@ class DiagnosisBridge:
 
     def complete(self, account, session, grant, event, plan):
         result = self.provider.finish(list(plan['modules']))
-        report = {'directionId': plan['directionId'], 'summary': result['summary'],
-                  'findings': result['findings'], 'presentationAdvice': result.get('presentationAdvice')}
+        report = self.build_report(plan, result)
         return self.api.report(account, session, grant, event, report, plan['epoch'])
+
+    @staticmethod
+    def build_report(plan, result):
+        findings = result.get('findings')
+        if not isinstance(findings, list) or any(not isinstance(item, dict) or item.get('capabilityId') not in plan['modules'] for item in findings):
+            raise ValueError('invalid diagnosis findings')
+        ids = [item['capabilityId'] for item in findings]
+        if len(ids) != len(set(ids)):
+            raise ValueError('duplicate diagnosis findings')
+        return {'directionId': plan['directionId'], 'summary': result['summary'],
+                'findings': findings, 'presentationAdvice': result.get('presentationAdvice')}

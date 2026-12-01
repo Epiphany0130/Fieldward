@@ -321,8 +321,7 @@ class DiagnosisSession:
         if self.state == 'active':
             try:
                 result = self._external(self.bridge.provider.finish, list(self.plan['modules']))
-                self.report = {'directionId': self.plan['directionId'], 'summary': result['summary'],
-                               'findings': result['findings'], 'presentationAdvice': result.get('presentationAdvice')}
+                self.report = self.bridge.build_report(self.plan, result)
                 self.finish_request, self.report_event = finish_request, report_event
                 self.epoch = self.plan['epoch']
                 self._external(self.media_provider.close, self.session)
