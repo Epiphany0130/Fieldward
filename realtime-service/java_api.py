@@ -1,6 +1,7 @@
 """Loopback-only Java API adapter for local integration tests, not deployment."""
 import ipaddress
 import json
+import math
 from urllib.parse import urlencode, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
@@ -19,7 +20,7 @@ class JavaApi:
             loopback = False
         if (parsed.scheme != 'http' or not loopback or parsed.username or parsed.password
                 or parsed.path not in ('', '/') or parsed.query or parsed.fragment
-                or not isinstance(credential, str) or not credential or timeout <= 0):
+                or not isinstance(credential, str) or not credential or not math.isfinite(timeout) or timeout <= 0):
             raise ValueError('invalid local Java API configuration')
         self.base = base_url.rstrip('/') + '/api/internal/realtime'
         self.credential, self.timeout = credential, timeout

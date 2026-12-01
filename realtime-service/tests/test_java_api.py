@@ -30,6 +30,11 @@ class FakeJava:
 
 
 class JavaApiTest(unittest.TestCase):
+    def test_timeout_must_be_positive_and_finite(self):
+        for value in (float('nan'), float('inf'), float('-inf'), 0, -1):
+            with self.subTest(timeout=value), self.assertRaises(ValueError):
+                JavaApi('http://127.0.0.1:9999', 'secret', timeout=value)
+
     def setUp(self):
         self.fake = FakeJava()
         self.api = JavaApi('http://127.0.0.1:9999', 'service-secret', opener=self.fake)
