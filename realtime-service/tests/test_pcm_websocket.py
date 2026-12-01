@@ -17,8 +17,23 @@ class Coordinator:
         pass
 
 
+class AdmissionTest(unittest.TestCase):
+    def test_pcm_transport_refuses_java_grants_without_guarded_diagnosis(self):
+        from authorization import verify_grant
+        from test_transport import grant, SESSION
+        transport = PcmWebSocketTransport(SECRET, Coordinator, clock=lambda: 100)
+        self.assertFalse(verify_grant(transport.secret, grant(), 42, SESSION, now=100))
+
+
 class PcmWebSocketTest(unittest.IsolatedAsyncioTestCase):
-    connect = WebSocketTransportTest.connect
+    async def connect(self, token=None, **kwargs):
+        import hashlib, hmac
+        from test_transport import grant
+        from pcm_websocket import fake_pcm_secret
+        body = base64.urlsafe_b64decode((token or grant()).split('.')[0] + '===')
+        encode = lambda b: base64.urlsafe_b64encode(b).rstrip(b'=').decode()
+        local = encode(body) + '.' + encode(hmac.new(fake_pcm_secret(SECRET), body, hashlib.sha256).digest())
+        return await WebSocketTransportTest.connect(self, token=local, **kwargs)
     send = WebSocketTransportTest.send
     receive = WebSocketTransportTest.receive
 

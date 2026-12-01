@@ -104,6 +104,19 @@ class DiagnosisSession:
         with self.lock:
             return self.state == 'closed' and self.inflight == 0 and self.cleanup_inflight == 0 and not self.cleanup_failed
 
+    def provider_request_permit(self):
+        with self.lock:
+            if self.state == 'beginning':
+                account, session = self.begin_identity
+                grant = self._provider_begin_grant
+            elif self.state == 'active':
+                account, session, grant = self.account, self.session, self.grant
+            else:
+                raise ValueError('diagnosis cannot call provider')
+        result = self.api.provider_start(account, session, grant)
+        if not isinstance(result, dict) or result.get('started') is not True:
+            raise ValueError('provider start not confirmed')
+
     def _arm(self, deadline):
         if self.timer:
             self.timer.cancel()
@@ -177,6 +190,7 @@ class DiagnosisSession:
                 _used_grants[digest] = expires
         self.state = 'beginning'
         self.begin_identity = (account, session)
+        self._provider_begin_grant = grant
         if self.recovery is not None:
             self.operation = str(uuid.uuid4())
             self.recovery.remember(account, session, self.operation)
@@ -224,6 +238,7 @@ class DiagnosisSession:
         try:
             context = self._external(fetch_context)
             self.begin_epoch = context.get('epoch')
+            self._external(self.provider_request_permit)
             plan = self._external(self.bridge.plan, context)
         except Exception:
             if self._prepare_disconnect(None) and self.state == 'pending_cancel':
@@ -243,6 +258,7 @@ class DiagnosisSession:
                 self._local.cancel_after = True
             raise
         self.account, self.session, self.plan, self.grant = account, session, plan, grant
+        self._provider_begin_grant = None
         del self.begin_identity, self.begin_epoch
         self.grant_deadline = expires
         self.state = 'active'
@@ -307,6 +323,7 @@ class DiagnosisSession:
                 or any(not isinstance(point, str) or not point.strip() or len(point) > 500 for point in points)):
             raise ValueError('invalid evidence')
         if points:
+            self._external(self.provider_request_permit)
             self._external(self.bridge.provider.observe, list(points))
         self.idle_deadline = self.clock() + 30
         self._arm(min(self.grant_deadline, self.idle_deadline))
@@ -321,6 +338,7 @@ class DiagnosisSession:
         self._check_deadline()
         if self.state == 'active':
             try:
+                self._external(self.provider_request_permit)
                 result = self._external(self.bridge.provider.finish, list(self.plan['modules']))
                 self.report = self.bridge.build_report(self.plan, result)
                 if self.recovery is not None:
@@ -398,6 +416,7 @@ class DiagnosisSession:
     def _prepare_disconnect(self, expected_generation):
         if expected_generation is not None and expected_generation != self.generation:
             return False
+        self._provider_begin_grant = None
         if self.state == 'pending_cancel':
             return True
         if self.state == 'beginning' and self.recovery is not None:

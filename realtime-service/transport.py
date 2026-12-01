@@ -20,6 +20,9 @@ class RealtimeTransport:
     def __init__(self, secret, provider, clock=time.time, authority=None):
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise ValueError('a secret of at least 32 bytes is required')
+        from fake_provider import FakeProvider
+        if provider is not None and type(provider) is not FakeProvider:
+            raise ValueError('unguarded transport permits only the in-memory fake provider')
         self.secret, self.provider, self.clock = secret, provider, clock
         self.authority = authority
         self.used = {}  # grant digests and expiry only; process-local replay protection

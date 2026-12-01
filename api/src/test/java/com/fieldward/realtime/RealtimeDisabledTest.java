@@ -37,6 +37,20 @@ class RealtimeDisabledTest {
                 .andExpect(status().isServiceUnavailable());
         verifyNoInteractions(sessions);
     }
+    @Test void providerStartRequiresBothCredentials() {
+        var sessions = mock(RealtimeSessionService.class);
+        var authorization = mock(RealtimeAuthorization.class);
+        var id = java.util.UUID.randomUUID();
+        var controller = new RealtimeInternalController(sessions, authorization, true);
+        var event = new RealtimeInternalController.Heartbeat(42, id);
+        assertThatThrownBy(() -> controller.providerStart("bad", "grant", event)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        when(authorization.serviceCredential("service")).thenReturn(true);
+        assertThatThrownBy(() -> controller.providerStart("service", "bad", event)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verifyNoInteractions(sessions);
+        when(authorization.verify("grant", 42, id)).thenReturn(true);
+        controller.providerStart("service", "grant", event);
+        verify(sessions).markProviderStarted(42, id);
+    }
     @Test void interviewStartBindsJobAndSelectedResumeWhenEnabled() {
         var sessions = mock(RealtimeSessionService.class);
         var authorization = mock(RealtimeAuthorization.class);

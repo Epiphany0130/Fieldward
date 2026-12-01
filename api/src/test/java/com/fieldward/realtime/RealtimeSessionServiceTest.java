@@ -16,6 +16,68 @@ class RealtimeSessionServiceTest extends PostgresIntegrationTest {
         return db.queryForObject("INSERT INTO accounts(email, display_name, password_hash, role) VALUES (?, 'Test', 'hash', 'STUDENT') RETURNING id", Long.class, UUID.randomUUID() + "@example.test");
     }
 
+    @Test void preProviderAbortReleasesOnceAndStartedProviderCannotBeRefunded() {
+        long owner = account(), other = account();
+        var first = sessions.start(owner, "DIAGNOSIS", "PHONE", UUID.randomUUID().toString());
+        assertThatThrownBy(() -> sessions.abortBeforeProvider(other, first.id())).isInstanceOf(RuntimeException.class);
+        assertThat(sessions.abortBeforeProvider(owner, first.id()).status()).isEqualTo("PAUSED");
+        assertThat(sessions.abortBeforeProvider(owner, first.id()).status()).isEqualTo("PAUSED");
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?", String.class, "realtime:" + first.id() + ":0")).isEqualTo("RELEASED");
+        var second = sessions.start(owner, "DIAGNOSIS", "PHONE", UUID.randomUUID().toString());
+        sessions.markProviderStarted(owner, second.id());
+        assertThatThrownBy(() -> sessions.abortBeforeProvider(owner, second.id())).isInstanceOf(RuntimeException.class);
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?", String.class, "realtime:" + second.id() + ":0")).isEqualTo("ACTIVE");
+    }
+
+    @Test void unknownLegacyOrExpiredStartedSegmentIsNeverRefunded() {
+        long owner = account();
+        var session = sessions.start(owner, "DIAGNOSIS", "PHONE", UUID.randomUUID().toString());
+        sessions.markProviderStarted(owner, session.id());
+        db.update("UPDATE realtime_sessions SET updated_at=now()-interval '2 hours' WHERE id=?", session.id());
+        sessions.expire();
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?", String.class, "realtime:" + session.id() + ":0")).isEqualTo("ACTIVE");
+        assertThatThrownBy(() -> sessions.resume(owner, session.id())).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test void providerStartAndAbortAreSerialized() throws Exception {
+        long owner = account();
+        var session = sessions.start(owner, "DIAGNOSIS", "PHONE", UUID.randomUUID().toString());
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var claim = pool.submit(() -> { gate.await(); try { sessions.markProviderStarted(owner, session.id()); return true; } catch (RuntimeException failure) { return false; } });
+            var abort = pool.submit(() -> { gate.await(); try { sessions.abortBeforeProvider(owner, session.id()); return true; } catch (RuntimeException failure) { return false; } });
+            gate.countDown();
+            boolean claimed = claim.get(), aborted = abort.get();
+            assertThat(claimed != aborted).isTrue();
+            assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?", String.class, "realtime:" + session.id() + ":0"))
+                .isEqualTo(aborted ? "RELEASED" : "ACTIVE");
+        } finally { pool.shutdownNow(); }
+    }
+
+    @Test void legacySessionWithoutGateCannotBeRefundedOrResumedAfterExpiry() {
+        long owner = account();
+        var session = sessions.start(owner, "DIAGNOSIS", "PHONE", UUID.randomUUID().toString());
+        db.update("DELETE FROM realtime_provider_gate WHERE session_id=?", session.id());
+        assertThatThrownBy(() -> sessions.abortBeforeProvider(owner, session.id())).isInstanceOf(RuntimeException.class);
+        db.update("UPDATE realtime_sessions SET updated_at=now()-interval '2 hours' WHERE id=?", session.id());
+        sessions.expire();
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?", String.class, "realtime:" + session.id() + ":0")).isEqualTo("ACTIVE");
+        assertThatThrownBy(() -> sessions.resume(owner, session.id())).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test void oldAbortMustNotMaskLaterUnknownProviderCost() {
+        long owner = account();
+        var session = sessions.start(owner, "DIAGNOSIS", "PHONE", UUID.randomUUID().toString());
+        sessions.abortBeforeProvider(owner, session.id());
+        sessions.resume(owner, session.id());
+        sessions.markProviderStarted(owner, session.id());
+        db.update("UPDATE realtime_sessions SET updated_at=now()-interval '2 hours' WHERE id=?", session.id());
+        sessions.expire();
+        assertThatThrownBy(() -> sessions.abortBeforeProvider(owner, session.id())).isInstanceOf(RuntimeException.class);
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?", String.class, "realtime:" + session.id() + ":1")).isEqualTo("ACTIVE");
+    }
+
     @Test void checkpointIsAccountScopedAndRevisionOrdered() {
         long owner = account(), other = account();
         var started = sessions.start(owner, "DIAGNOSIS", "PHONE", UUID.randomUUID().toString());

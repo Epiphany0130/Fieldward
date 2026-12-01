@@ -8,7 +8,7 @@ import wave
 
 from browser_demo import token
 from mimo_turn import MimoTurnCoordinator
-from pcm_websocket import PcmWebSocketTransport
+from pcm_websocket import PcmWebSocketTransport, fake_pcm_secret
 import time
 
 
@@ -34,7 +34,7 @@ async def main():
         while True:
             await asyncio.to_thread(input)
             session = str(uuid.uuid4())
-            print(f'Account: 1\nSession: {session}\nGrant: {token(secret, session)}', flush=True)
+            print(f'Account: 1\nSession: {session}\nGrant: {token(fake_pcm_secret(secret), session)}', flush=True)
     except (EOFError, KeyboardInterrupt):
         pass
     finally:

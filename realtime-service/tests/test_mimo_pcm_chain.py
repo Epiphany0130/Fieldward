@@ -58,7 +58,8 @@ class ChainTest(unittest.IsolatedAsyncioTestCase):
         thread = threading.Thread(target=http.serve_forever, daemon=True); thread.start()
         with tempfile.TemporaryDirectory() as directory:
             post = MimoHttpTransport('synthetic-key', f'http://127.0.0.1:{http.server_port}/', allow_insecure_localhost=True)
-            service = LocalPcmDiagnosisService(SECRET, RecoveryApi(), lambda: None, lambda: None,
+            api = RecoveryApi()
+            service = LocalPcmDiagnosisService(SECRET, api, lambda: None, lambda: None,
                 os.path.join(directory, 'outbox'), clock=lambda: 100, test_only=True, metered_post=post)
             self.writers = []
             try:
@@ -74,6 +75,7 @@ class ChainTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.receive(reader))['type'], 'completed')
                 records = service.recovery.export_provider_usage()
                 self.assertEqual(len(records), 4)
+                self.assertGreaterEqual(len(api.provider_starts), 4)
                 self.assertTrue(all(item['status'] == 'KNOWN' and item['total_tokens'] == 3 for item in records))
             finally:
                 await service.close()

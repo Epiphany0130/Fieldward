@@ -12,6 +12,32 @@ from fake_provider import FakeProvider
 from pcm_websocket import PcmWebSocketTransport
 
 
+class _LazyPlanner:
+    """Do not invoke an injected provider factory until Java grants the call."""
+    def __init__(self, factory):
+        self.factory, self.provider = factory, None
+
+    def __getattr__(self, name):
+        if self.provider is None:
+            from diagnosis_session import _claimed_providers, _provider_lock
+            provider = self.factory()
+            if not callable(getattr(provider, 'clear', None)):
+                raise ValueError('provider must implement clear')
+            try:
+                with _provider_lock:
+                    if provider in _claimed_providers:
+                        raise ValueError('provider already claimed')
+                    _claimed_providers.add(provider)
+            except TypeError:
+                raise ValueError('provider must be independently owned') from None
+            self.provider = provider
+        return getattr(self.provider, name)
+
+    def clear(self):
+        if self.provider is not None:
+            self.provider.clear()
+
+
 class LocalPcmDiagnosisService:
     def __init__(self, secret, api, coordinator_factory, planner_factory, recovery_path,
                  *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None, retry_interval=1, shared_admission=False, metered_post=None):
@@ -29,9 +55,10 @@ class LocalPcmDiagnosisService:
                 from metered_provider import MeteredProvider
                 from mimo_diagnosis_planner import MimoDiagnosisPlanner
                 holder = []
-                planner = MimoDiagnosisPlanner(MeteredProvider(metered_post, self.recovery, lambda: holder[0].operation), test_only=True)
+                planner = _LazyPlanner(lambda: MimoDiagnosisPlanner(MeteredProvider(metered_post, self.recovery, lambda: holder[0].operation,
+                                                before_call=lambda: holder[0].provider_request_permit()), test_only=True))
             else:
-                planner = planner_factory()
+                planner = _LazyPlanner(planner_factory)
             session = DiagnosisSession(secret, api, FakeProvider(), planner,
                                        api.finish_diagnosis, clock=clock,
                                        authority=self.authority, recovery=self.recovery)
@@ -41,7 +68,8 @@ class LocalPcmDiagnosisService:
         def metered_turn(session):
             from metered_provider import MeteredProvider
             from mimo_diagnosis_turn import MimoDiagnosisTurn
-            return MimoDiagnosisTurn(MeteredProvider(metered_post, self.recovery, lambda: session.operation), test_only=True)
+            return MimoDiagnosisTurn(MeteredProvider(metered_post, self.recovery, lambda: session.operation,
+                                     before_call=session.provider_request_permit), test_only=True)
         self.transport = PcmWebSocketTransport(secret, coordinator_factory, clock=clock,
                                                authority=self.authority, diagnosis_factory=create,
                                                diagnosis_coordinator_factory=metered_turn if metered_post is not None else None)

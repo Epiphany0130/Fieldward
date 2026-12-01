@@ -13,6 +13,13 @@ from transport import RealtimeTransport
 SECRET = b'01234567890123456789012345678901'
 SESSION = str(uuid.uuid4())
 
+class ProviderAdmissionTest(unittest.TestCase):
+    def test_non_fake_provider_is_rejected_by_unguarded_transport(self):
+        class ExternalProvider:
+            def open(self, *args): raise AssertionError('must not be called')
+        with self.assertRaises(ValueError):
+            RealtimeTransport(SECRET, ExternalProvider())
+
 def grant(account=42, session=SESSION, expires=200):
     body = f'{account}:{session}:{expires}'.encode()
     enc = lambda value: base64.urlsafe_b64encode(value).rstrip(b'=').decode()

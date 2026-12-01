@@ -2,12 +2,16 @@
 
 
 class MeteredProvider:
-    def __init__(self, post, recovery, operation):
-        self.post, self.recovery, self.operation = post, recovery, operation
+    def __init__(self, post, recovery, operation, *, before_call=None):
+        self.post, self.recovery, self.operation, self.before_call = post, recovery, operation, before_call
 
     def __call__(self, body, timeout, cancelled):
         if not isinstance(body, dict):
             raise ValueError('invalid provider request')
+        if cancelled.is_set():
+            raise InterruptedError('request cancelled')
+        if self.before_call is not None:
+            self.before_call()
         if cancelled.is_set():
             raise InterruptedError('request cancelled')
         operation = self.operation() if callable(self.operation) else self.operation

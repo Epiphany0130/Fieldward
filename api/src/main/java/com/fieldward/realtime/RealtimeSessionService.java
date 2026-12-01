@@ -44,6 +44,7 @@ public class RealtimeSessionService {
         UUID id = UUID.randomUUID();
         db.update("INSERT INTO realtime_sessions(id, account_id, start_request, purpose, mode, status) VALUES (?, ?, ?, ?, ?, 'ACTIVE')", id, accountId, requestId, purpose, mode);
         credits.reserveAi(accountId, "realtime:" + id + ":0", purpose);
+        db.update("INSERT INTO realtime_provider_gate(session_id,segment,state) VALUES (?,0,'NOT_STARTED')", id);
         return read(accountId, id, false);
     }
     @Transactional
@@ -88,7 +89,10 @@ public class RealtimeSessionService {
         var current = read(accountId, id, true);
         if (!current.status().equals("PAUSED")) throw conflict("会话无法恢复");
         int segment = db.queryForObject("SELECT segment FROM realtime_sessions WHERE id = ?", Integer.class, id);
+        var gate = db.query("SELECT state FROM realtime_provider_gate WHERE session_id=? AND segment=?", (r,n)->r.getString(1), id, segment);
+        if (!gate.isEmpty()) throw conflict("会话费用待核实，暂无法恢复");
         credits.reserveAi(accountId, "realtime:" + id + ":" + segment, current.purpose());
+        db.update("INSERT INTO realtime_provider_gate(session_id,segment,state) VALUES (?,?,'NOT_STARTED')", id, segment);
         db.update("UPDATE realtime_sessions SET status = 'ACTIVE', updated_at = now() WHERE id = ?", id);
         return read(accountId, id, false);
     }
@@ -98,9 +102,32 @@ public class RealtimeSessionService {
         for (var row : expired) {
             UUID id = (UUID) row.get("id");
             int segment = ((Number) row.get("segment")).intValue();
-            credits.releaseIfPresent("realtime:" + id + ":" + segment);
-            db.update("UPDATE realtime_sessions SET status = 'PAUSED', segment = segment + 1, updated_at = now() WHERE id = ?", id);
+            int aborted = db.update("UPDATE realtime_provider_gate SET state='ABORTED' WHERE session_id=? AND segment=? AND state='NOT_STARTED'", id, segment);
+            if (aborted == 1) credits.releaseIfPresent("realtime:" + id + ":" + segment);
+            else db.update("INSERT INTO realtime_provider_gate(session_id,segment,state) VALUES (?,?,'STARTED') ON CONFLICT DO NOTHING", id, segment);
+            db.update("UPDATE realtime_sessions SET status = 'PAUSED', segment = segment + ?, updated_at = now() WHERE id = ?", aborted, id);
         }
+    }
+
+    /** The only permitted provider dispatch path must call this before any external request. */
+    @Transactional
+    public void markProviderStarted(long accountId, UUID id) {
+        var session = read(accountId, id, true);
+        if (!session.status().equals("ACTIVE")) throw conflict("会话未进行");
+        int segment = db.queryForObject("SELECT segment FROM realtime_sessions WHERE id=?", Integer.class, id);
+        int updated = db.update("UPDATE realtime_provider_gate SET state='STARTED' WHERE session_id=? AND segment=? AND state IN ('NOT_STARTED','STARTED')", id, segment);
+        if (updated != 1) throw conflict("会话费用状态未知");
+    }
+
+    @Transactional
+    public SessionView abortBeforeProvider(long accountId, UUID id) {
+        var session = read(accountId, id, true);
+        int segment = db.queryForObject("SELECT segment FROM realtime_sessions WHERE id=?", Integer.class, id);
+        if (session.status().equals("PAUSED") && segment > 0 && Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM realtime_provider_gate WHERE session_id=? AND segment=? AND state='ABORTED') AND NOT EXISTS(SELECT 1 FROM realtime_provider_gate WHERE session_id=? AND segment=?)", Boolean.class, id, segment-1, id, segment))) return session;
+        if (!session.status().equals("ACTIVE") || db.update("UPDATE realtime_provider_gate SET state='ABORTED' WHERE session_id=? AND segment=? AND state='NOT_STARTED'", id, segment) != 1) throw conflict("会话费用待核实，无法释放预留");
+        credits.releaseIfPresent("realtime:" + id + ":" + segment);
+        db.update("UPDATE realtime_sessions SET status='PAUSED',segment=segment+1,updated_at=now() WHERE id=?", id);
+        return read(accountId, id, false);
     }
     private void lockDiagnosisOperation(UUID operation) {
         if (operation == null) throw new IllegalArgumentException("invalid operation");

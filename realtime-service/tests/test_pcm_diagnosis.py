@@ -45,6 +45,21 @@ class PcmDiagnosisTest(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
 
+    async def test_injected_turn_cannot_run_when_provider_gate_rejects(self):
+        called = []
+        class ExternalTurn(FakeTurn):
+            def run(self, *args): called.append('provider'); return super().run(*args)
+        def factory(): called.append('factory'); return ExternalTurn()
+        self.transport.factory = factory
+        reader, writer, _ = await self.connect()
+        self.assertEqual((await self.receive(reader))['type'], 'opened')
+        self.api.provider_start = lambda *args: {'started': False}
+        await self.send(writer, {'type': 'pcm_start', 'encoding': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1})
+        await self.send(writer, {'type': 'pcm_chunk', 'sequence': 0, 'data': 'AQI='})
+        await self.send(writer, {'type': 'pcm_end'})
+        self.assertEqual((await self.receive(reader))['type'], 'turn_error')
+        self.assertEqual(called, [])
+
     async def test_completion_accepts_provider_response_after_five_seconds(self):
         import asyncio
         original = self.planner.finish

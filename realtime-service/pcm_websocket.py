@@ -2,6 +2,8 @@
 import asyncio
 import base64
 import concurrent.futures
+import hashlib
+import hmac
 import json
 import threading
 
@@ -10,11 +12,20 @@ from pcm_segment import PcmSegment
 from websocket_transport import WebSocketTransport
 
 
+def fake_pcm_secret(secret):
+    """Domain-separate synthetic PCM grants from Java-issued grants."""
+    return hmac.new(secret, b'fieldward synthetic pcm grant v1', hashlib.sha256).digest()
+
+
 class PcmWebSocketTransport(WebSocketTransport):
     def __init__(self, secret, coordinator_factory, clock, authority=None, diagnosis_factory=None, diagnosis_coordinator_factory=None):
+        if diagnosis_factory is None:
+            if authority is not None:
+                raise ValueError('synthetic PCM cannot use Java grant authority')
+            secret = fake_pcm_secret(secret)
         super().__init__(secret, None, clock, authority=authority)
         self.factory = coordinator_factory
-        if diagnosis_factory is not None and authority is None:
+        if diagnosis_factory is not None and (not callable(diagnosis_factory) or authority is None):
             raise ValueError('diagnosis requires shared authority')
         self.diagnosis_factory = diagnosis_factory
         self.diagnosis_coordinator_factory = diagnosis_coordinator_factory
@@ -112,6 +123,9 @@ class PcmWebSocketTransport(WebSocketTransport):
                 account, session, grant = message.get('account_id'), message.get('session_id'), message.get('grant')
                 ticket = await self._issue_ticket(account, session, grant)
                 diagnosis = self.diagnosis_factory()
+                from diagnosis_session import DiagnosisSession
+                if type(diagnosis) is not DiagnosisSession:
+                    raise ValueError('PCM requires a guarded diagnosis session')
                 if diagnosis.authority is not self.authority:
                     raise ValueError('mismatched authority')
                 started = await asyncio.wait_for(asyncio.to_thread(diagnosis.begin, account, session, grant, 'PHONE', ticket), 5)
@@ -147,14 +161,24 @@ class PcmWebSocketTransport(WebSocketTransport):
                 renewal_task = asyncio.create_task(renew_periodically())
             await self._send(writer, opened)
 
-            async def finish(pcm, current, token, cancelled):
-                nonlocal generation, prompt, disconnect_started
+            async def finish(pcm, make_coordinator, token, cancelled):
+                nonlocal generation, prompt, disconnect_started, coordinator
                 try:
                     if token != generation:
                         return
                     try:
                         def run_if_active():
+                            nonlocal coordinator
                             if cancelled.is_set():
+                                return None
+                            if diagnosis:
+                                diagnosis.provider_request_permit()
+                            if cancelled.is_set():
+                                return None
+                            current = make_coordinator()
+                            coordinator = current
+                            if cancelled.is_set():
+                                current.interrupt()
                                 return None
                             return current.run(pcm, prompt)
                         result = await asyncio.to_thread(run_if_active)
@@ -262,11 +286,11 @@ class PcmWebSocketTransport(WebSocketTransport):
                 elif kind == 'pcm_end' and set(message) == {'type'} and segment is not None:
                     pcm = segment.take()
                     segment = None
-                    coordinator = (self.diagnosis_coordinator_factory(diagnosis)
-                                   if self.diagnosis_coordinator_factory is not None and diagnosis is not None
-                                   else self.factory())
+                    make_coordinator = (lambda: self.diagnosis_coordinator_factory(diagnosis)
+                                        if self.diagnosis_coordinator_factory is not None and diagnosis is not None
+                                        else self.factory())
                     cancellation = threading.Event()
-                    turn = asyncio.create_task(finish(pcm, coordinator, generation, cancellation))
+                    turn = asyncio.create_task(finish(pcm, make_coordinator, generation, cancellation))
                     owns_slot = False
                 elif kind == 'interrupt' and set(message) == {'type'}:
                     generation += 1

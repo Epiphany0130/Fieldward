@@ -16,6 +16,10 @@ class RecoveryApi(Api):
         super().__init__()
         self.cancelled = []
         self.fail = False
+        self.provider_starts = []
+    def provider_start(self, account, session, grant):
+        self.provider_starts.append((account, session, grant))
+        return {'started': True}
     def finish_diagnosis(self, *args):
         pass
     def register_diagnosis_operation(self, account, session, grant, operation):
@@ -29,6 +33,25 @@ class RecoveryApi(Api):
 
 
 class StartupTest(unittest.IsolatedAsyncioTestCase):
+    async def test_injected_planner_factory_is_not_called_before_gate(self):
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        class Denied(RecoveryApi):
+            def provider_start(self, *args): return {'started': False}
+        called = []
+        with tempfile.TemporaryDirectory() as directory:
+            service = LocalPcmDiagnosisService(SECRET, Denied(), FakeTurn, lambda: called.append('planner'),
+                      os.path.join(directory, 'outbox'), test_only=True, clock=lambda: 100)
+            self.writers = []
+            self.send = WebSocketTransportTest.send.__get__(self)
+            self.receive = WebSocketTransportTest.receive.__get__(self)
+            try:
+                server = await service.start(); self.port = server.sockets[0].getsockname()[1]
+                reader, writer, _ = await WebSocketTransportTest.connect(self)
+                self.assertEqual((await self.receive(reader))['type'], 'error')
+                self.assertEqual(called, [])
+            finally:
+                await service.close()
+                for writer in self.writers: writer.close(); await writer.wait_closed()
     async def test_local_service_can_opt_in_to_shared_grant_admission(self):
         from authorization import SharedGrantAuthority
         from pcm_recovery_service import LocalPcmDiagnosisService
@@ -56,6 +79,7 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 with lock: events.append((self.path, body))
                 if self.path.endswith('/diagnosis-register'): self.reply({'epoch':0}); return
+                if self.path.endswith('/provider-start'): self.reply({'started':True}); return
                 if self.path.endswith('/diagnosis-complete'):
                     with lock: committed.update(body)
                     time.sleep(.2)
@@ -181,6 +205,8 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
                 calls.append((self.path, self.headers.get('X-Realtime-Service'), self.headers.get('X-Realtime-Grant')))
                 if self.path.endswith('/diagnosis-register'):
                     self.respond({'epoch': 0})
+                elif self.path.endswith('/provider-start'):
+                    self.respond({'started': True})
                 elif self.path.endswith('/renew-grant'):
                     self.respond({'token': grant(account=body['accountId'], session=body['sessionId'], expires=200)})
                     renewed.set()

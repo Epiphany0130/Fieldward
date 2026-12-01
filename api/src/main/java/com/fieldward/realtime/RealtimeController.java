@@ -39,6 +39,7 @@ class RealtimeController {
     record Checkpoint(@PositiveOrZero int revision, @NotNull @Size(max=600) String summary) {}
     record Finish(@NotBlank @Size(max=150) String requestId) {}
     record Grant(String token) {}
+    record AccountBinding(@NotBlank String accountId) {}
     @PostMapping
     RealtimeSessionService.SessionView start(@AuthenticationPrincipal AccountPrincipal account, @Valid @RequestBody Start input) {
         requireEnabled();
@@ -67,5 +68,11 @@ class RealtimeController {
         var session = sessions.get(account.accountId(), id);
         if (!session.status().equals("ACTIVE")) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "会话未进行");
         return new Grant(authorization.issue(account.accountId(), id));
+    }
+    @PostMapping("/{id}/abort-before-provider")
+    RealtimeSessionService.SessionView abortBeforeProvider(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody AccountBinding input) {
+        requireEnabled();
+        if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "当前登录账号已变更");
+        return sessions.abortBeforeProvider(account.accountId(), id);
     }
 }

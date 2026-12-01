@@ -9,6 +9,18 @@ from metered_provider import MeteredProvider
 
 
 class MeteredProviderTest(unittest.TestCase):
+    def test_failed_provider_gate_never_dispatches_or_records_call(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = DiagnosisRecovery(os.path.join(directory, 'outbox'))
+            operation = str(uuid.uuid4())
+            store.remember(1, str(uuid.uuid4()), operation)
+            sent = []
+            def blocked(): raise RuntimeError('provider gate rejected')
+            metered = MeteredProvider(lambda *args: sent.append(1), store, operation, before_call=blocked)
+            with self.assertRaises(RuntimeError): metered({'model': 'mimo-v2.6-pro'}, 5, threading.Event())
+            self.assertEqual(sent, [])
+            self.assertEqual(store.export_provider_usage(), [])
+            store.close()
     def test_close_waits_for_inflight_usage_to_be_recorded(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, 'outbox')

@@ -23,6 +23,8 @@ class Api:
         self.calls.append('context')
         return {'purpose': 'DIAGNOSIS', 'directionId': 'java', 'resume': 'private',
                 'epoch': 0, 'route': [{'capabilityId': 'java:core'}]}
+    def provider_start(self, account, session, token):
+        return {'started': True}
     def cancel_diagnosis(self, account, session, epoch):
         self.calls.append(('cancel', account, session, epoch))
         return {'cancelled': True}
@@ -57,6 +59,23 @@ class DiagnosisSessionTest(unittest.TestCase):
         self.finished = []
         self.service = DiagnosisSession(self.secret, self.api, self.media, Planner(),
                                         lambda account, session, grant, request, epoch: self.finished.append(request))
+
+    def test_gate_rejection_prevents_injected_planner_and_report_calls(self):
+        called = []
+        self.service.bridge.provider.plan = lambda *args: called.append('plan')
+        self.api.provider_start = lambda *args: {'started': False}
+        with self.assertRaises(ValueError): self.service.begin(3, self.session, self.token, 'PHONE')
+        self.assertEqual(called, [])
+
+        fresh = DiagnosisSession(self.secret, Api(), FakeProvider(), Planner(), lambda *args: None)
+        fresh_token = grant(self.secret, 3, str(uuid.uuid4()))
+        import base64
+        session = base64.urlsafe_b64decode(fresh_token.split('.')[0] + '===').decode().split(':')[1]
+        fresh.begin(3, session, fresh_token, 'PHONE')
+        fresh.bridge.provider.finish = lambda *args: called.append('finish')
+        fresh.api.provider_start = lambda *args: {'started': False}
+        with self.assertRaises(ValueError): fresh.complete('finish', 'report')
+        self.assertEqual(called, [])
 
     def test_invalid_findings_are_rejected_before_session_completion(self):
         self.service.begin(3, self.session, self.token, 'PHONE')
