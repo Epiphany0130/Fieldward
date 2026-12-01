@@ -1,10 +1,17 @@
-"""Local-test-only crash recovery. Stores operation identities, never media or reports."""
+"""Local-test-only crash recovery for operation identities and concise reports.
+
+Only the report fields required for completion are staged; media and full
+transcripts are never stored. Confirmed completion or authoritative terminal
+rejection removes the staged report; transient failures retain it for retry.
+"""
 import fcntl
+import json
 import os
 import sqlite3
 import stat
 import threading
 import uuid
+from urllib.error import HTTPError
 
 
 class DiagnosisRecovery:
@@ -25,7 +32,9 @@ class DiagnosisRecovery:
             finally:
                 os.close(fd)
             self.db = sqlite3.connect(path, check_same_thread=False)
+            self.db.execute('PRAGMA secure_delete=ON')
             self.db.execute('CREATE TABLE IF NOT EXISTS pending (operation TEXT PRIMARY KEY, account INTEGER NOT NULL, session TEXT NOT NULL)')
+            self.db.execute('CREATE TABLE IF NOT EXISTS staged (operation TEXT PRIMARY KEY, request TEXT NOT NULL, event TEXT NOT NULL, epoch INTEGER NOT NULL, report TEXT NOT NULL)')
             self.db.commit()
             self.recoverable = {row[0] for row in self.db.execute('SELECT operation FROM pending')}
         except BaseException:
@@ -44,18 +53,49 @@ class DiagnosisRecovery:
     def forget(self, operation):
         with self.lock, self.db:
             operation = str(uuid.UUID(operation))
+            self.db.execute('DELETE FROM staged WHERE operation = ?', (operation,))
             self.db.execute('DELETE FROM pending WHERE operation = ?', (operation,))
             self.recoverable.discard(operation)
 
+    def stage_report(self, operation, request, event, epoch, report):
+        operation = str(uuid.UUID(operation))
+        if (not all(isinstance(v, str) and v.strip() and len(v) <= 150 for v in (request, event))
+                or type(epoch) is not int or epoch < 0 or not isinstance(report, dict)
+                or set(report) != {'directionId', 'summary', 'findings', 'presentationAdvice'}
+                or not isinstance(report['findings'], list)
+                or any(not isinstance(f, dict) or set(f) != {'capabilityId', 'outcome', 'highlight'} for f in report['findings'])):
+            raise ValueError('invalid staged report')
+        encoded = json.dumps(report, ensure_ascii=False, separators=(',', ':'))
+        if len(encoded.encode('utf-8')) > 262144:
+            raise ValueError('staged report too large')
+        with self.lock, self.db:
+            if not self.db.execute('SELECT 1 FROM pending WHERE operation=?', (operation,)).fetchone():
+                raise ValueError('unknown operation')
+            existing = self.db.execute('SELECT request,event,epoch,report FROM staged WHERE operation=?', (operation,)).fetchone()
+            values = (request, event, epoch, encoded)
+            if existing is not None and existing != values:
+                raise ValueError('staged report conflict')
+            self.db.execute('INSERT OR IGNORE INTO staged VALUES (?,?,?,?,?)', (operation, *values))
+
     def retry_pending(self, api):
         with self.lock:
-            rows = [row for row in self.db.execute('SELECT account, session, operation FROM pending')
+            rows = [row for row in self.db.execute('SELECT p.account,p.session,p.operation,s.request,s.event,s.epoch,s.report FROM pending p LEFT JOIN staged s ON s.operation=p.operation')
                     if row[2] in self.recoverable]
-        for account, session, operation in rows:
+        for account, session, operation, request, event, epoch, report in rows:
             try:
+                if report is not None:
+                    result = api.recover_diagnosis(account, session, operation, request, event, json.loads(report), epoch)
+                    if isinstance(result, dict) and result.get('sessionId') == session:
+                        self.forget(operation)
+                    continue
                 result = api.cancel_diagnosis_operation(account, session, operation)
                 if isinstance(result, dict) and ((result.get('cancelled') is True) != (result.get('completed') is True)):
                     self.forget(operation)
+            except HTTPError as error:
+                if report is not None and error.code == 410:
+                    self.forget(operation)
+                error.close()
+                continue
             except Exception:
                 continue
         with self.lock:

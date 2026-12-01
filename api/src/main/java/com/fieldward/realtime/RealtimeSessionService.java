@@ -106,6 +106,25 @@ public class RealtimeSessionService {
         if (operation == null) throw new IllegalArgumentException("invalid operation");
         db.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, "diagnosis-operation:" + operation);
     }
+    /** Call inside the same transaction as the recovery completion. */
+    @Transactional
+    public void authorizeDiagnosisRecovery(long accountId, UUID id, UUID operation, long epoch) {
+        if (epoch < 0) throw new IllegalArgumentException("invalid epoch");
+        lockDiagnosisOperation(operation);
+        SessionView current;
+        try { current = read(accountId, id, true); }
+        catch (org.springframework.web.server.ResponseStatusException error) {
+            if (error.getStatusCode().value() == 404) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.GONE, "诊断恢复已失效");
+            throw error;
+        }
+        var rows = db.queryForList("SELECT account_id,session_id,epoch,cancelled FROM diagnosis_operations WHERE operation_id=?", operation);
+        if (!current.purpose().equals("DIAGNOSIS") || rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.GONE, "诊断恢复已失效");
+        var row = rows.getFirst();
+        long actual = db.queryForObject("SELECT diagnosis_epoch FROM realtime_sessions WHERE id=?", Long.class, id);
+        if (((Number) row.get("account_id")).longValue() != accountId || !id.equals(row.get("session_id"))
+            || row.get("epoch") == null || ((Number) row.get("epoch")).longValue() != epoch
+            || actual != epoch || Boolean.TRUE.equals(row.get("cancelled"))) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.GONE, "诊断恢复已失效");
+    }
     @Transactional
     public long registerDiagnosisOperation(long accountId, UUID id, UUID operation) {
         lockDiagnosisOperation(operation);

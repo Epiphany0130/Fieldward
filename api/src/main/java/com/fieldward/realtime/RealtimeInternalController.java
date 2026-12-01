@@ -80,6 +80,14 @@ class RealtimeInternalController {
     }
     record FinishDiagnosis(@Positive long accountId, @NotNull UUID sessionId, @NotBlank @Size(max=150) String requestId, @NotNull @PositiveOrZero Long epoch) {}
     record AtomicDiagnosis(@Positive long accountId, @NotNull UUID sessionId, @NotBlank @Size(max=150) String requestId, @NotBlank @Size(max=150) String eventId, @NotNull com.fieldward.mentor.DiagnosisReports.Input report, @NotNull @PositiveOrZero Long epoch) {}
+    record RecoverDiagnosis(@Positive long accountId, @NotNull UUID sessionId, @NotNull UUID operationId, @NotBlank @Size(max=150) String requestId, @NotBlank @Size(max=150) String eventId, @NotNull com.fieldward.mentor.DiagnosisReports.Input report, @NotNull @PositiveOrZero Long epoch) {}
+    @PostMapping("/diagnosis-recover-complete")
+    com.fieldward.mentor.DiagnosisReports.Report recoverDiagnosis(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
+            @Valid @RequestBody RecoverDiagnosis event) {
+        if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if (!authorization.serviceCredential(credential)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        return atomicCompletion.recover(event.accountId(), event.sessionId(), event.operationId(), event.requestId(), event.eventId(), event.epoch(), event.report());
+    }
     @PostMapping("/diagnosis-complete")
     com.fieldward.mentor.DiagnosisReports.Report completeDiagnosis(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
             @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody AtomicDiagnosis event) {

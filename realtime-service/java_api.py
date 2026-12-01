@@ -63,6 +63,10 @@ class JavaApi:
         return self._request('/diagnosis-complete', grant, {'accountId': account, 'sessionId': session,
                              'requestId': request, 'eventId': event, 'report': report, 'epoch': epoch})
 
+    def recover_diagnosis(self, account, session, operation, request, event, report, epoch):
+        return self._request('/diagnosis-recover-complete', payload={'accountId': account, 'sessionId': session,
+                             'operationId': operation, 'requestId': request, 'eventId': event, 'report': report, 'epoch': epoch})
+
     def finish_diagnosis(self, account, session, grant, request, epoch):
         return self._request('/diagnosis-finish', grant, {'accountId': account, 'sessionId': session,
                              'requestId': request, 'epoch': epoch})

@@ -20,6 +20,22 @@ class DiagnosisReportTest extends PostgresIntegrationTest {
     @Autowired org.springframework.transaction.support.TransactionTemplate transaction;
     @Autowired org.apache.ibatis.session.SqlSession sqlSession;
     @Test @Transactional
+    void recoveryCompletionRequiresOriginalOperationAndIsIdempotent() {
+        long owner = account("atomic-recovery-owner");
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", owner);
+        long assessment = db.queryForObject("INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt) VALUES (?,1,'java-backend',?,'WAITING_TEXT',1) RETURNING id", Long.class, owner, "a".repeat(64));
+        db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, assessment);
+        UUID session = UUID.randomUUID(), operation = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        reports.bind(owner, session, "java-backend");
+        long epoch = realtimeSessions.registerDiagnosisOperation(owner, session, operation);
+        db.update("UPDATE realtime_sessions SET status='PAUSED' WHERE id=?", session);
+        var input = new DiagnosisReports.Input("java-backend", "summary", List.of(), null);
+        assertThatThrownBy(() -> atomicCompletion.recover(owner, session, UUID.randomUUID(), "finish", "report", epoch, input)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var result = atomicCompletion.recover(owner, session, operation, "finish", "report", epoch, input);
+        assertThat(atomicCompletion.recover(owner, session, operation, "finish", "report", epoch, input)).isEqualTo(result);
+    }
+    @Test @Transactional
     void atomicCompletionPersistsReportAndSupportsIdenticalRetry() {
         long owner = account("atomic-report-owner");
         db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", owner);
@@ -257,6 +273,27 @@ class DiagnosisReportTest extends PostgresIntegrationTest {
             assertThatThrownBy(() -> finish.get(5, java.util.concurrent.TimeUnit.SECONDS)).isInstanceOf(java.util.concurrent.ExecutionException.class).hasCauseInstanceOf(org.springframework.web.server.ResponseStatusException.class);
             assertThat(db.queryForObject("SELECT status FROM realtime_sessions WHERE id=?", String.class, session)).isEqualTo("PAUSED");
         } finally { release.countDown(); executor.shutdownNow(); }
+    }
+    @Test
+    void recoveryRequiresMatchingLiveOperationAndEpoch() {
+        long owner = account("recover-own-" + UUID.randomUUID());
+        long other = account("recover-other-" + UUID.randomUUID());
+        UUID session = UUID.randomUUID(), operation = UUID.randomUUID();
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,?,?,'DIAGNOSIS','PHONE','ACTIVE')", session, owner, session.toString());
+        long epoch = realtimeSessions.registerDiagnosisOperation(owner, session, operation);
+        realtimeSessions.authorizeDiagnosisRecovery(owner, session, operation, epoch);
+        assertThatThrownBy(() -> realtimeSessions.authorizeDiagnosisRecovery(other, session, operation, epoch)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> realtimeSessions.authorizeDiagnosisRecovery(owner, session, UUID.randomUUID(), epoch)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> realtimeSessions.authorizeDiagnosisRecovery(owner, session, operation, epoch + 1)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        realtimeSessions.cancelDiagnosisOperation(owner, session, operation);
+        assertThatThrownBy(() -> realtimeSessions.authorizeDiagnosisRecovery(owner, session, operation, epoch)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatExceptionOfType(org.springframework.web.server.ResponseStatusException.class)
+            .isThrownBy(() -> realtimeSessions.authorizeDiagnosisRecovery(owner, session, operation, epoch))
+            .satisfies(e -> assertThat(e.getStatusCode().value()).isEqualTo(410));
+        db.update("DELETE FROM realtime_sessions WHERE id=?", session);
+        assertThatExceptionOfType(org.springframework.web.server.ResponseStatusException.class)
+            .isThrownBy(() -> realtimeSessions.authorizeDiagnosisRecovery(owner, session, operation, epoch))
+            .satisfies(e -> assertThat(e.getStatusCode().value()).isEqualTo(410));
     }
     @Test
     void cancellationTombstonePreventsLateOperationRegistration() {

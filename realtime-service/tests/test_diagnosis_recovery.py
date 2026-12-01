@@ -18,6 +18,94 @@ class Api:
 
 
 class RecoveryTest(unittest.TestCase):
+    def test_terminal_report_recovery_discards_outbox_but_transient_error_preserves_it(self):
+        from urllib.error import HTTPError
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            session, operation = str(uuid.uuid4()), str(uuid.uuid4())
+            store = DiagnosisRecovery(path)
+            store.remember(3, session, operation)
+            store.stage_report(operation, 'finish', 'event', 1, {'directionId':'java','summary':'brief','findings':[],'presentationAdvice':None})
+            store.close()
+            store = DiagnosisRecovery(path)
+            class Error(Api):
+                def __init__(self, code): super().__init__(); self.code = code
+                def recover_diagnosis(self, *args): raise HTTPError('http://127.0.0.1', self.code, 'failure', {}, None)
+            self.assertFalse(store.retry_pending(Error(503)))
+            self.assertEqual(store.db.execute('SELECT count(*) FROM staged').fetchone()[0], 1)
+            self.assertTrue(store.retry_pending(Error(410)))
+            self.assertEqual(store.db.execute('SELECT count(*) FROM staged').fetchone()[0], 0)
+            self.assertEqual(store.db.execute('SELECT count(*) FROM pending').fetchone()[0], 0)
+            store.close()
+    def test_staged_report_rejects_raw_extra_fields_and_conflicting_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = DiagnosisRecovery(os.path.join(directory, 'outbox'))
+            session, operation = str(uuid.uuid4()), str(uuid.uuid4())
+            store.remember(3, session, operation)
+            report = {'directionId': 'java', 'summary': 'brief', 'findings': [], 'presentationAdvice': None}
+            with self.assertRaises(ValueError):
+                store.stage_report(operation, 'finish', 'event', 1, {**report, 'transcript': 'private'})
+            store.stage_report(operation, 'finish', 'event', 1, report)
+            store.stage_report(operation, 'finish', 'event', 1, report)
+            with self.assertRaises(ValueError):
+                store.stage_report(operation, 'other', 'event', 1, report)
+            store.forget(operation)
+            self.assertEqual(store.db.execute('SELECT count(*) FROM staged').fetchone()[0], 0)
+            store.close()
+    def test_failed_report_recovery_keeps_outbox_and_blocks_new_operations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            session, operation = str(uuid.uuid4()), str(uuid.uuid4())
+            store = DiagnosisRecovery(path)
+            store.remember(3, session, operation)
+            store.stage_report(operation, 'finish', 'event', 1, {'directionId': 'java', 'summary': 'brief', 'findings': [], 'presentationAdvice': None})
+            store.close()
+            store = DiagnosisRecovery(path)
+            class Offline(Api):
+                def recover_diagnosis(self, *args): raise OSError('offline')
+            api = Offline()
+            self.assertFalse(store.retry_pending(api))
+            self.assertEqual(api.calls, [])
+            with self.assertRaises(RuntimeError): store.remember(3, str(uuid.uuid4()), str(uuid.uuid4()))
+            self.assertEqual(store.db.execute('SELECT count(*) FROM staged').fetchone()[0], 1)
+            store.close()
+    def test_staged_report_is_retried_after_restart_without_cancelling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'recovery.sqlite')
+            session, operation = str(uuid.uuid4()), str(uuid.uuid4())
+            report = {'directionId': 'java', 'summary': 'brief', 'findings': [], 'presentationAdvice': None}
+            store = DiagnosisRecovery(path)
+            store.remember(3, session, operation)
+            store.stage_report(operation, 'finish', 'event', 1, report)
+            store.close()
+            class Recover(Api):
+                def recover_diagnosis(self, *args):
+                    self.calls.append(args)
+                    return {'sessionId': session}
+            store = DiagnosisRecovery(path)
+            api = Recover()
+            self.assertTrue(store.retry_pending(api))
+            self.assertEqual(api.calls, [(3, session, operation, 'finish', 'event', report, 1)])
+            store.close()
+    def test_staged_report_survives_abrupt_exit(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            session, operation = str(uuid.uuid4()), str(uuid.uuid4())
+            script = ("import os,sys; from diagnosis_recovery import DiagnosisRecovery; "
+                      "s=DiagnosisRecovery(sys.argv[1]); s.remember(3,sys.argv[2],sys.argv[3]); "
+                      "s.stage_report(sys.argv[3],'finish','event',1,{'directionId':'java','summary':'brief','findings':[],'presentationAdvice':None}); os._exit(0)")
+            subprocess.run([sys.executable, '-c', script, path, session, operation], check=True)
+            store = DiagnosisRecovery(path)
+            class Recover(Api):
+                def recover_diagnosis(self, *args):
+                    self.calls.append(args)
+                    return {'sessionId': session}
+            api = Recover()
+            self.assertTrue(store.retry_pending(api))
+            self.assertEqual(api.calls[0][2], operation)
+            store.close()
     def test_restart_retries_only_metadata_and_preserves_failures(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, 'recovery.sqlite')
@@ -164,6 +252,22 @@ class RecoveryTest(unittest.TestCase):
             second.close()
 
 class LifecycleRecoveryTest(unittest.TestCase):
+    def test_report_is_staged_before_network_completion(self):
+        from diagnosis_session import DiagnosisSession
+        from fake_provider import FakeProvider
+        from test_diagnosis_session import Api as SessionApi, Planner, grant
+        class Unavailable(SessionApi):
+            def register_diagnosis_operation(self, *args): return {'epoch': 0}
+            def complete_diagnosis(self, *args): raise OSError('offline')
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = DiagnosisRecovery(os.path.join(directory, 'outbox'))
+            secret, session = b'x' * 32, str(uuid.uuid4())
+            service = DiagnosisSession(secret, Unavailable(), FakeProvider(), Planner(), lambda *args: None, recovery=recovery)
+            service.begin(3, session, grant(secret, 3, session), 'PHONE')
+            with self.assertRaises(OSError): service.complete('finish', 'event')
+            self.assertEqual(recovery.db.execute('SELECT count(*) FROM staged').fetchone()[0], 1)
+            service.close()
+            recovery.close()
     def test_disconnect_before_late_registration_leaves_tombstone(self):
         import threading
         from diagnosis_session import DiagnosisSession

@@ -30,6 +30,15 @@ class FakeJava:
 
 
 class JavaApiTest(unittest.TestCase):
+    def test_recover_diagnosis_uses_operation_not_expired_grant(self):
+        session = '00000000-0000-0000-0000-000000000001'
+        operation = '00000000-0000-0000-0000-000000000002'
+        report = {'directionId': 'java', 'summary': '', 'findings': [], 'presentationAdvice': None}
+        self.api.recover_diagnosis(3, session, operation, 'finish', 'event', report, 1)
+        request = self.fake.requests[0][0]
+        self.assertTrue(request.full_url.endswith('/diagnosis-recover-complete'))
+        self.assertIsNone(request.get_header('X-realtime-grant'))
+        self.assertEqual(json.loads(request.data)['operationId'], operation)
     def test_atomic_diagnosis_completion_preserves_request_and_report(self):
         session = '00000000-0000-0000-0000-000000000001'
         report = {'directionId': 'java', 'summary': 'summary', 'findings': []}

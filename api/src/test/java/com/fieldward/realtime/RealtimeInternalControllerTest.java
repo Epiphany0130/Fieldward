@@ -10,6 +10,20 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RealtimeInternalControllerTest {
+    @Test void recoveryCompletionRequiresServiceCredential() {
+        var sessions = mock(RealtimeSessionService.class);
+        var atomic = mock(com.fieldward.mentor.DiagnosisAtomicCompletion.class);
+        String secret = "01234567890123456789012345678901";
+        var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UUID session = UUID.randomUUID(), operation = UUID.randomUUID();
+        var controller = new RealtimeInternalController(sessions, auth, null, null, null, null, atomic, true);
+        var input = new com.fieldward.mentor.DiagnosisReports.Input("java", "summary", java.util.List.of(), null);
+        var request = new RealtimeInternalController.RecoverDiagnosis(42, session, operation, "finish", "event", input, 0L);
+        assertThatThrownBy(() -> controller.recoverDiagnosis("wrong", request)).isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(atomic);
+        controller.recoverDiagnosis(secret, request);
+        verify(atomic).recover(42, session, operation, "finish", "event", 0, input);
+    }
     @Test void atomicCompletionRequiresServiceAndScopedGrant() {
         var sessions = mock(RealtimeSessionService.class);
         var atomic = mock(com.fieldward.mentor.DiagnosisAtomicCompletion.class);

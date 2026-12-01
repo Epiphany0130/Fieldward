@@ -22,4 +22,11 @@ public class DiagnosisAtomicCompletion {
         sessions.finishDiagnosisAtEpoch(account, session, finishRequest, epoch);
         return reports.completeAtEpoch(account, session, reportEvent, input, epoch);
     }
+
+    @Transactional
+    public DiagnosisReports.Report recover(long account, UUID session, UUID operation, String finishRequest,
+                                            String reportEvent, long epoch, DiagnosisReports.Input input) {
+        sessions.authorizeDiagnosisRecovery(account, session, operation, epoch);
+        return complete(account, session, finishRequest, reportEvent, epoch, input);
+    }
 }

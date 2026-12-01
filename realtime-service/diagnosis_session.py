@@ -323,6 +323,8 @@ class DiagnosisSession:
             try:
                 result = self._external(self.bridge.provider.finish, list(self.plan['modules']))
                 self.report = self.bridge.build_report(self.plan, result)
+                if self.recovery is not None:
+                    self.recovery.stage_report(self.operation, finish_request, report_event, self.plan['epoch'], self.report)
                 self.finish_request, self.report_event = finish_request, report_event
                 self.epoch = self.plan['epoch']
                 self._external(self.media_provider.close, self.session)
