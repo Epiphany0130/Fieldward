@@ -328,6 +328,7 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
       <p v-if="hintError" role="alert">{{ hintError }} <button type="button" @click="loadHints()">重新加载条件提示</button></p>
       <button type="button" @click="favorite(job.id)">{{ applications.find(a => a.jobId === job.id)?.favorite ? '取消收藏' : '收藏' }}</button>
       <label>投递进度 <select :value="applications.find(a => a.jobId === job.id)?.status ?? ''" @change="progress(job.id, $event)"><option value="">未记录</option><option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option></select></label>
+      <RouterLink :to="{name:'interview-setup',query:{jobVersion:match.jobVersion}}">针对这个岗位准备模拟面试</RouterLink>
       <a :href="job.sourceUrl" target="_blank" rel="noopener noreferrer">查看来源并投递</a>
     </article>
     <section v-if="closedJobs.length" class="surface"><h2>已关闭岗位的投递记录</h2><p>这些岗位已不再招聘，你仍可以更新已记录的投递进度。</p>
