@@ -19,6 +19,9 @@ class PcmWebSocketTransport(WebSocketTransport):
         self.pending_diagnoses = []
         self._reserved = False
         self.evidence_timeout = 5
+        # Planning/report generation can take longer than the five-second I/O
+        # checkpoints; keep a bounded allowance for model and API calls.
+        self.completion_timeout = 30
         self.renew_interval = None  # Explicit opt-in for local synthetic tests only.
         self.renew_timeout = 5
 
@@ -207,7 +210,7 @@ class PcmWebSocketTransport(WebSocketTransport):
                         await self._send(writer, {'type': 'closed'})
                     break
                 if kind == 'complete' and diagnosis and set(message) == {'type', 'finish_request', 'report_event'} and segment is None and (turn is None or turn.done()) and not ack_pending:
-                    await asyncio.wait_for(asyncio.to_thread(diagnosis.complete, message['finish_request'], message['report_event']), 5)
+                    await asyncio.wait_for(asyncio.to_thread(diagnosis.complete, message['finish_request'], message['report_event']), self.completion_timeout)
                     completed = True
                     await self._send(writer, {'type': 'completed'})
                     break

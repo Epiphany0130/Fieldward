@@ -45,6 +45,36 @@ class PcmDiagnosisTest(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
 
+    async def test_completion_accepts_provider_response_after_five_seconds(self):
+        import asyncio
+        original = self.planner.finish
+        def slow_finish(modules):
+            time.sleep(5.2)
+            return original(modules)
+        self.planner.finish = slow_finish
+        reader, writer, _ = await self.connect()
+        self.assertEqual((await self.receive(reader))['type'], 'opened')
+        await self.send(writer, {'type': 'complete', 'finish_request': 'finish', 'report_event': 'report'})
+        await asyncio.sleep(5.3)
+        self.assertEqual((await asyncio.wait_for(self.receive(reader), 7))['type'], 'completed')
+        self.assertEqual(self.finished, ['finish'])
+
+    async def test_completion_timeout_prevents_late_provider_from_finishing(self):
+        import asyncio
+        original = self.planner.finish
+        def slow_finish(modules):
+            time.sleep(.2)
+            return original(modules)
+        self.planner.finish = slow_finish
+        self.transport.completion_timeout = .05
+        reader, writer, _ = await self.connect()
+        self.assertEqual((await self.receive(reader))['type'], 'opened')
+        await self.send(writer, {'type': 'complete', 'finish_request': 'finish', 'report_event': 'report'})
+        self.assertEqual((await self.receive(reader))['type'], 'error')
+        await asyncio.sleep(.3)
+        self.assertEqual(self.finished, [])
+        self.assertFalse(any(isinstance(call, tuple) and call[0] == 'report' for call in self.api.calls))
+
     async def test_turn_without_evidence_still_returns_audio(self):
         from unittest.mock import patch
         observed = []
