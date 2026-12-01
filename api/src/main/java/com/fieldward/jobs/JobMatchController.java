@@ -14,13 +14,17 @@ class JobMatchController {
     private final JobMapper mapper;
     private final JobMatchStore store;
     private final List<JobSource> sources;
-    JobMatchController(JobMapper mapper, JobMatchStore store, List<JobSource> sources) { this.mapper=mapper; this.store=store; this.sources=sources; }
+    private final PersonalJobAnalysisService personal;
+    JobMatchController(JobMapper mapper, JobMatchStore store, PersonalJobAnalysisService personal, List<JobSource> sources) { this.mapper=mapper; this.store=store; this.personal=personal; this.sources=sources; }
     @GetMapping List<Entry> list(@AuthenticationPrincipal AccountPrincipal principal) {
-        return mapper.listActiveVersioned().stream()
+        var items=mapper.listActiveVersioned().stream()
                 .filter(item -> sources.stream().anyMatch(source -> source.id().equals(item.job().sourceId()) && JobSourcePolicy.permits(source,item.job().sourceUrl())))
-                .map(item -> new Entry(item.job(),store.match(principal.accountId(),item.version())))
-                .sorted(Comparator.comparing((Entry entry) -> entry.match().result().percent(),Comparator.nullsLast(Comparator.reverseOrder())))
+                .toList();
+        var analyses=personal.cached(principal.accountId(),items.stream().map(JobMapper.VersionedJob::version).toList());
+        return items.stream()
+                .map(item -> new Entry(item.job(),store.match(principal.accountId(),item.version()),analyses.get(item.version())))
+                .sorted(Comparator.comparing((Entry entry) -> entry.personalAnalysis() == null ? null : entry.personalAnalysis().percent(),Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
     }
-    record Entry(JobMapper.JobView job, JobMatchStore.View match) {}
+    record Entry(JobMapper.JobView job, JobMatchStore.View match, PersonalJobAnalysis.Result personalAnalysis) {}
 }

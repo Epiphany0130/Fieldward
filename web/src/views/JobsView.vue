@@ -9,10 +9,11 @@ import { account } from '../session'
 import { scanForOwner } from '../jobScan.mjs'
 import { syncHintDrafts, isHintDirty } from '../hintDrafts.mjs'
 import { submitProgressSelection } from '../applicationProgressSelection.mjs'
+import { mergeCachedAnalyses } from '../jobCachedAnalysis.mjs'
 interface Job { id: number; sourceId: string; title: string; requirements: string; sourceUrl: string; verifiedAt: string; needsVerification: boolean }
 interface Requirement { capabilityId: string | null; title: string; sourceText: string }
 interface Match { status: string; jobVersion: number; evidenceVersion: number; evidenceDigest: string | null; updatedAt: string | null; result: { percent: number | null; matched: { requirement: Requirement; evidenceId: number; sourceType: string; sourceId: string }[]; pending: Requirement[]; missing: Requirement[] } }
-interface Entry { job: Job; match: Match }
+interface Entry { job: Job; match: Match; personalAnalysis?: Analysis | null }
 type HintKey = 'graduation' | 'location' | 'startTime' | 'duration'
 interface Hint { jobId: number; field: HintKey; jobVersion: number; jobText: string; userValue: string; revision: number; result: string }
 const hintFields: { key: HintKey; label: string }[] = [{ key: 'graduation', label: '毕业届别（四位年份）' }, { key: 'location', label: '地点' }, { key: 'startTime', label: '到岗时间' }, { key: 'duration', label: '实习时长' }]
@@ -161,6 +162,7 @@ interface Options { pointsPerAnalysis: number; dailyLimit: number; globalDailyLi
 const analysisOptions = ref<Options | null>(null)
 const analyses = ref<Record<number, Analysis>>({})
 const analyzing = ref<number | null>(null)
+const analysisResultEpoch = new Map<number, number>()
 let scanning = false
 let alive = true
 const attempted = new Map<string, number>()
@@ -188,7 +190,7 @@ async function scan() {
   scanning = true
   try {
     await scanForOwner(entries.value, owner, currentOwner, async entry => {
-      if (entry.match.status === 'DIAGNOSIS_REQUIRED') return
+      if (entry.match.status === 'DIAGNOSIS_REQUIRED' || entry.personalAnalysis) return
       const key = snapshotKey(entry)
       if ((attempted.get(key) ?? 0) > Date.now() - 30 * 1000) return
       attempted.set(key, Date.now())
@@ -198,7 +200,7 @@ async function scan() {
         const result = await api<Analysis>(`/jobs/personal-analysis/${entry.match.jobVersion}`, 'POST', { accountId: owner })
         if (currentOwner() !== owner) return
         const current = entries.value.find(item => item.job.id === entry.job.id)
-        if (current && snapshotKey(current) === key) { analyses.value[entry.job.id] = result; delete failedAnalyses.value[entry.job.id] }
+        if (current && snapshotKey(current) === key) { analysisResultEpoch.set(entry.job.id, (analysisResultEpoch.get(entry.job.id) ?? 0) + 1); analyses.value[entry.job.id] = result; delete failedAnalyses.value[entry.job.id] }
       } catch (e) {
         if (currentOwner() !== owner) return
         const current = entries.value.find(item => item.job.id === entry.job.id)
@@ -237,13 +239,16 @@ watch(() => account.value?.id, () => {
 }, { flush: 'sync' })
 async function load() {
   const ticket = jobLoadGuard.begin()
+  const analysisEpochAtStart = new Map(analysisResultEpoch)
   if (!ticket.owner) return
   try {
     const [fresh, latestVersions, tracked, closed] = await Promise.all([api<Entry[]>('/jobs/matches'), api<ResumeVersion[]>('/resume/versions'), api<Application[]>('/applications'), api<Job[]>('/applications/closed-jobs')])
     if (!jobLoadGuard.current(ticket)) return
     const oldKeys = new Map(entries.value.map(entry => [entry.job.id, snapshotKey(entry)]))
     versions.value = latestVersions
-    for (const item of fresh) if (oldKeys.get(item.job.id) !== snapshotKey(item)) { delete analyses.value[item.job.id]; delete failedAnalyses.value[item.job.id] }
+    for (const item of fresh) if (oldKeys.get(item.job.id) !== snapshotKey(item)) delete failedAnalyses.value[item.job.id]
+    analyses.value = mergeCachedAnalyses(analyses.value, oldKeys, fresh, snapshotKey, id => analysisEpochAtStart.get(id) !== analysisResultEpoch.get(id))
+    for (const item of fresh) if (item.personalAnalysis) delete failedAnalyses.value[item.job.id]
     entries.value = fresh
     applications.value = tracked
     closedJobs.value = closed

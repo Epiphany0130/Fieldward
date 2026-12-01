@@ -69,14 +69,7 @@ class PersonalJobAnalysisService {
         if (!enabled || dailyLimit==0) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"个人岗位分析暂未开放");
         tx.executeWithoutResult(status -> recoverExpired(account));
         var claim=tx.execute(status -> claim(account,version));
-        if (claim.existing()!=null) {
-            var latest=effectiveEvidence(claim.input().evidence());
-            var valid=latest.stream().filter(e -> "PASSED".equals(e.outcome()) && Set.of("DIAGNOSIS","LEARNING","INTERVIEW").contains(e.sourceType())).collect(Collectors.toMap(Evidence::id,Evidence::capabilityId));
-            var needs=latest.stream().filter(e -> "NEEDS_PRACTICE".equals(e.outcome()) && Set.of("DIAGNOSIS","LEARNING","INTERVIEW").contains(e.sourceType())).collect(Collectors.toMap(Evidence::id,Evidence::capabilityId));
-            var catalog=new java.util.LinkedHashMap<String,String>();
-            db.query("SELECT id,title FROM career_capabilities", (org.springframework.jdbc.core.RowCallbackHandler) r -> catalog.put(r.getString(1),r.getString(2)));
-            return PersonalJobAnalysis.revalidate(claim.existing(),claim.input().job(),claim.input().resume(),valid,catalog,needs,json);
-        }
+        if (claim.existing()!=null) return revalidate(claim.input(), claim.existing());
         try {
             var input=claim.input();
             if (!eligible(account)) throw conflict("账号不可用");
@@ -101,6 +94,59 @@ class PersonalJobAnalysisService {
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"分析中断",e); }
         catch (java.io.IOException | IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"分析结果不可用",e); }
         finally { tx.executeWithoutResult(status -> release(claim)); }
+    }
+    /** Read current cached results in batches; never call the model or charge. */
+    @org.springframework.transaction.annotation.Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<Long,PersonalJobAnalysis.Result> cached(long account,List<Long> versions) {
+        if (!enabled || versions.isEmpty() || !eligible(account)) return Map.of();
+        boolean diagnosed=Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE account_id=?)",Boolean.class,account));
+        if (!diagnosed) return Map.of();
+        var resumes=db.query("SELECT version,content::text FROM resume_versions WHERE account_id=? ORDER BY version DESC LIMIT 1",(r,n)->new Object[]{r.getLong(1),r.getString(2)},account);
+        long resumeVersion=resumes.isEmpty()?0:(long)resumes.getFirst()[0];
+        String resume=resumes.isEmpty()?"":(String)resumes.getFirst()[1];
+        var evidence=db.query("SELECT id,capability_id,source_type,source_id,outcome FROM capability_evidence WHERE account_id=? ORDER BY id",(r,n)->new Evidence(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),account);
+        if (resume.length()>40000 || evidence.size()>500) return Map.of();
+        String digest=evidenceDigest(effectiveEvidence(evidence));
+        var candidates=new java.util.ArrayList<CachedRow>();
+        var unique=versions.stream().distinct().toList();
+        for (int start=0;start<unique.size();start+=500) {
+            var part=unique.subList(start,Math.min(start+500,unique.size()));
+            String marks=String.join(",",java.util.Collections.nCopies(part.size(),"?"));
+            var args=new java.util.ArrayList<Object>(List.of(account,resumeVersion,digest)); args.addAll(part);
+            candidates.addAll(db.query("""
+                SELECT v.id,v.requirements,j.source_id,v.source_url,p.result::text
+                FROM personal_job_analyses p JOIN job_versions v ON v.id=p.job_version_id
+                JOIN jobs j ON j.id=v.job_id JOIN job_sources s ON s.id=j.source_id
+                WHERE p.account_id=? AND p.resume_version=? AND p.evidence_version=? AND p.status='READY' AND p.algorithm_version>=6
+                  AND j.status='ACTIVE' AND s.authorized AND v.id=(SELECT max(v2.id) FROM job_versions v2 WHERE v2.job_id=j.id)
+                  AND v.id IN ("""+marks+")", (r,n)->new CachedRow(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),args.toArray()));
+        }
+        if (candidates.isEmpty()) return Map.of();
+        var catalog=new java.util.LinkedHashMap<String,String>();
+        db.query("SELECT id,title FROM career_capabilities", (org.springframework.jdbc.core.RowCallbackHandler) r -> catalog.put(r.getString(1),r.getString(2)));
+        var result=new java.util.HashMap<Long,PersonalJobAnalysis.Result>();
+        for (var row:candidates) {
+            if (row.job().length()>30000 || sources.stream().noneMatch(source -> source.id().equals(row.source()) && JobSourcePolicy.permits(source,row.url()))) continue;
+            try {
+                var input=new Input(account,row.version(),resumeVersion,digest,digest,row.job(),resume,evidence);
+                var stored=json.readValue(row.result(),PersonalJobAnalysis.Result.class);
+                result.put(row.version(),revalidate(input,PersonalJobAnalysis.hydrate(stored,resume),catalog));
+            } catch (RuntimeException invalid) { /* Ignore invalid cached rows; the user can retry analysis. */ }
+        }
+        return Map.copyOf(result);
+    }
+    private record CachedRow(long version,String job,String source,String url,String result) {}
+    public PersonalJobAnalysis.Result cached(long account,long version) { return cached(account,List.of(version)).get(version); }
+    private PersonalJobAnalysis.Result revalidate(Input input, PersonalJobAnalysis.Result result) {
+        var catalog=new java.util.LinkedHashMap<String,String>();
+        db.query("SELECT id,title FROM career_capabilities", (org.springframework.jdbc.core.RowCallbackHandler) r -> catalog.put(r.getString(1),r.getString(2)));
+        return revalidate(input,result,catalog);
+    }
+    private PersonalJobAnalysis.Result revalidate(Input input, PersonalJobAnalysis.Result result, Map<String,String> catalog) {
+        var latest=effectiveEvidence(input.evidence());
+        var valid=latest.stream().filter(e -> "PASSED".equals(e.outcome()) && Set.of("DIAGNOSIS","LEARNING","INTERVIEW").contains(e.sourceType())).collect(Collectors.toMap(Evidence::id,Evidence::capabilityId));
+        var needs=latest.stream().filter(e -> "NEEDS_PRACTICE".equals(e.outcome()) && Set.of("DIAGNOSIS","LEARNING","INTERVIEW").contains(e.sourceType())).collect(Collectors.toMap(Evidence::id,Evidence::capabilityId));
+        return PersonalJobAnalysis.revalidate(result,input.job(),input.resume(),valid,catalog,needs,json);
     }
     private static List<Evidence> effectiveEvidence(List<Evidence> evidence) {
         // A new self-report cannot invalidate an older verified result before reassessment.

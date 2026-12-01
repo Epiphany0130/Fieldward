@@ -41,11 +41,17 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         var model=mock(MentorModel.class); when(model.available()).thenReturn(true);
         when(model.completeJson(anyString(),any(),anyInt(),any(),any())).thenReturn(json.readTree("{\"clauses\":[{\"text\":\"熟悉 SQL\",\"kind\":\"TECHNICAL\"},{\"text\":\"项目经验\",\"kind\":\"PROJECT\"}],\"percent\":100,\"findings\":[{\"requirement\":\"熟悉 SQL\",\"status\":\"SUPPORTED\",\"evidenceIds\":["+evidence+"],\"resumeQuote\":\"\"},{\"requirement\":\"项目经验\",\"status\":\"SELF_REPORTED\",\"evidenceIds\":[],\"resumeQuote\":\"隐私项目描述\"}]}"));
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
+        assertThat(service.cached(account,version)).isNull();
         var first=service.analyze(account,version);
+        assertThat(service.cached(account,List.of(version)).get(version).percent()).isEqualTo(50);
+        assertThat(service.cached(account,version).findings().get(1).resumeQuote()).isEqualTo("隐私项目描述");
         db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','newer','PENDING')",account);
         var cached=service.analyze(account,version);
         assertThat(first.percent()).isEqualTo(50);
         assertThat(cached.percent()).isEqualTo(50);
+        assertThat(service.cached(account,version).percent()).isEqualTo(50);
+        db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','fresh','NEEDS_PRACTICE')",account);
+        assertThat(service.cached(account,List.of(version))).isEmpty();
         assertThat(cached.findings().get(1).resumeQuote()).isEqualTo("隐私项目描述");
         assertThat(db.queryForObject("SELECT result::text FROM personal_job_analyses WHERE account_id=?",String.class,account)).doesNotContain("隐私项目描述");
         var context = org.mockito.ArgumentCaptor.forClass(MentorModel.UsageContext.class);
