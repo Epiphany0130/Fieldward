@@ -29,6 +29,67 @@ class RecoveryApi(Api):
 
 
 class StartupTest(unittest.IsolatedAsyncioTestCase):
+    async def test_websocket_atomic_http_timeout_recovers_same_committed_report(self):
+        import json, threading, time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from java_api import JavaApi
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        from test_transport import grant
+        lock, events, committed, late_response = threading.Lock(), [], {}, threading.Event()
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def reply(self, value):
+                data = json.dumps(value).encode(); self.send_response(200); self.end_headers()
+                try: self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError): pass
+            def do_GET(self):
+                self.reply({'purpose':'DIAGNOSIS','directionId':'java','resume':'synthetic', 'epoch':0, 'route':[{'capabilityId':'java:core'}]})
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                with lock: events.append((self.path, body))
+                if self.path.endswith('/diagnosis-register'): self.reply({'epoch':0}); return
+                if self.path.endswith('/diagnosis-complete'):
+                    with lock: committed.update(body)
+                    time.sleep(.2)
+                    self.reply({'sessionId':body['sessionId']}); late_response.set(); return
+                if self.path.endswith('/diagnosis-recover-complete'):
+                    with lock:
+                        original = dict(committed)
+                    expected = {k:v for k,v in body.items() if k != 'operationId'}
+                    if expected != original: self.send_error(409); return
+                    self.reply({'sessionId':body['sessionId']}); return
+                self.send_error(404)
+        http = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        server_thread = threading.Thread(target=http.serve_forever, daemon=True); server_thread.start()
+        self.writers = []
+        self.send = WebSocketTransportTest.send.__get__(self)
+        self.receive = WebSocketTransportTest.receive.__get__(self)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                api = JavaApi(f'http://127.0.0.1:{http.server_port}', 'service-secret', timeout=.05)
+                service = LocalPcmDiagnosisService(SECRET, api, FakeTurn, Planner, os.path.join(directory,'outbox'), test_only=True, clock=lambda:100, retry_interval=.02)
+                listener = await service.start(); self.port = listener.sockets[0].getsockname()[1]
+                try:
+                    reader, writer, _ = await WebSocketTransportTest.connect(self, grant(expires=200))
+                    self.assertEqual((await self.receive(reader))['type'], 'opened')
+                    await self.send(writer, {'type':'complete','finish_request':'finish','report_event':'event'})
+                    self.assertEqual((await self.receive(reader))['type'], 'error')
+                    for _ in range(100):
+                        with lock: recovered = any(path.endswith('/diagnosis-recover-complete') for path, _ in events)
+                        if recovered and not service.recovery.recoverable: break
+                        await asyncio.sleep(.01)
+                    self.assertTrue(recovered)
+                    self.assertFalse(service.recovery.recoverable)
+                    self.assertTrue(await asyncio.to_thread(late_response.wait, 1))
+                    with lock: observed = list(events)
+                    self.assertEqual(sum(path.endswith('/diagnosis-complete') for path, _ in observed), 1)
+                    self.assertFalse(any(path.endswith('/diagnosis-cancel-operation') for path, _ in observed))
+                    self.assertEqual(service.recovery.db.execute('SELECT count(*) FROM staged').fetchone()[0], 0)
+                finally:
+                    await service.close()
+                    for writer in self.writers: writer.close(); await writer.wait_closed()
+        finally:
+            await asyncio.to_thread(http.shutdown); http.server_close(); server_thread.join()
     async def test_deferred_report_retries_in_running_service_after_network_returns(self):
         from pcm_recovery_service import LocalPcmDiagnosisService
         class Recover(RecoveryApi):
