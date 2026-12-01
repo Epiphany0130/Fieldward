@@ -14,7 +14,7 @@ from pcm_websocket import PcmWebSocketTransport
 
 class LocalPcmDiagnosisService:
     def __init__(self, secret, api, coordinator_factory, planner_factory, recovery_path,
-                 *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None, retry_interval=1, shared_admission=False):
+                 *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None, retry_interval=1, shared_admission=False, metered_post=None):
         if test_only is not True or not math.isfinite(startup_timeout) or startup_timeout <= 0 or not math.isfinite(retry_interval) or retry_interval <= 0 or (renewal_interval is not None and (not math.isfinite(renewal_interval) or renewal_interval <= 0)):
             raise ValueError('explicit local test opt-in required')
         self.api, self.path, self.timeout = api, recovery_path, startup_timeout
@@ -25,13 +25,26 @@ class LocalPcmDiagnosisService:
         self._retry_interval, self._retry_task, self._retry_future, self._retry_executor = retry_interval, None, None, None
         self.diagnoses = weakref.WeakSet()
         def create():
-            session = DiagnosisSession(secret, api, FakeProvider(), planner_factory(),
+            if metered_post is not None:
+                from metered_provider import MeteredProvider
+                from mimo_diagnosis_planner import MimoDiagnosisPlanner
+                holder = []
+                planner = MimoDiagnosisPlanner(MeteredProvider(metered_post, self.recovery, lambda: holder[0].operation), test_only=True)
+            else:
+                planner = planner_factory()
+            session = DiagnosisSession(secret, api, FakeProvider(), planner,
                                        api.finish_diagnosis, clock=clock,
                                        authority=self.authority, recovery=self.recovery)
+            if metered_post is not None: holder.append(session)
             self.diagnoses.add(session)
             return session
+        def metered_turn(session):
+            from metered_provider import MeteredProvider
+            from mimo_diagnosis_turn import MimoDiagnosisTurn
+            return MimoDiagnosisTurn(MeteredProvider(metered_post, self.recovery, lambda: session.operation), test_only=True)
         self.transport = PcmWebSocketTransport(secret, coordinator_factory, clock=clock,
-                                               authority=self.authority, diagnosis_factory=create)
+                                               authority=self.authority, diagnosis_factory=create,
+                                               diagnosis_coordinator_factory=metered_turn if metered_post is not None else None)
         self.transport.renew_interval = renewal_interval
 
     async def start(self):

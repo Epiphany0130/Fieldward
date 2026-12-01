@@ -10,7 +10,8 @@ class MeteredProvider:
             raise ValueError('invalid provider request')
         if cancelled.is_set():
             raise InterruptedError('request cancelled')
-        call = self.recovery.start_provider_call(self.operation, body.get('model'))
+        operation = self.operation() if callable(self.operation) else self.operation
+        call = self.recovery.start_provider_call(operation, body.get('model'))
         try:
             response = self.post(body, timeout, cancelled)
             if isinstance(response, dict):

@@ -11,12 +11,13 @@ from websocket_transport import WebSocketTransport
 
 
 class PcmWebSocketTransport(WebSocketTransport):
-    def __init__(self, secret, coordinator_factory, clock, authority=None, diagnosis_factory=None):
+    def __init__(self, secret, coordinator_factory, clock, authority=None, diagnosis_factory=None, diagnosis_coordinator_factory=None):
         super().__init__(secret, None, clock, authority=authority)
         self.factory = coordinator_factory
         if diagnosis_factory is not None and authority is None:
             raise ValueError('diagnosis requires shared authority')
         self.diagnosis_factory = diagnosis_factory
+        self.diagnosis_coordinator_factory = diagnosis_coordinator_factory
         self.pending_diagnoses = []
         self._reserved = False
         self.evidence_timeout = 5
@@ -261,7 +262,9 @@ class PcmWebSocketTransport(WebSocketTransport):
                 elif kind == 'pcm_end' and set(message) == {'type'} and segment is not None:
                     pcm = segment.take()
                     segment = None
-                    coordinator = self.factory()
+                    coordinator = (self.diagnosis_coordinator_factory(diagnosis)
+                                   if self.diagnosis_coordinator_factory is not None and diagnosis is not None
+                                   else self.factory())
                     cancellation = threading.Event()
                     turn = asyncio.create_task(finish(pcm, coordinator, generation, cancellation))
                     owns_slot = False
