@@ -2,6 +2,24 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PcmClient } from './pcm-client.js'
 
+test('late capture callback from a previous session cannot send audio to a new session', async () => {
+  const callbacks = [], sockets = []
+  const client = new PcmClient({
+    getMedia: async () => ({ getTracks: () => [] }),
+    makeSocket: () => { const socket = { readyState: 1, sent: [], send(value) { this.sent.push(JSON.parse(value)) }, close() { this.readyState = 3 } }; sockets.push(socket); return socket },
+    makeCapture: async (_, emit) => { callbacks.push(emit); return { stop() {} } },
+    onStatus() {},
+  })
+  await client.connect({ port: 1 }); await sockets[0].onmessage({ data: '{"type":"opened"}' })
+  await client.connect({ port: 1 }); await sockets[1].onmessage({ data: '{"type":"opened"}' })
+  client.startTurn()
+  callbacks[0](new Uint8Array([1, 2]))
+  assert.equal(sockets[1].sent.filter(item => item.type === 'pcm_chunk').length, 0)
+  callbacks[1](new Uint8Array([3, 4]))
+  assert.deepEqual(sockets[1].sent.at(-1), { type: 'pcm_chunk', sequence: 0, data: 'AwQ=' })
+  client.stop()
+})
+
 test('PCM turn sends explicit format and binary chunks, plays response, releases resources', async () => {
   let stopped = 0, capture, played
   const socket = { readyState: 1, sent: [], send(value) { this.sent.push(JSON.parse(value)) }, close() { this.readyState = 3 } }

@@ -33,7 +33,9 @@ export class PcmClient {
           const message = JSON.parse(event.data)
           if (message.type === 'opened') {
             this.captureAbort = new AbortController()
-            const capture = await this.makeCapture(stream, bytes => this.sendChunk(bytes), this.captureAbort.signal)
+            const capture = await this.makeCapture(stream, bytes => {
+              if (generation === this.generation) this.sendChunk(bytes)
+            }, this.captureAbort.signal)
             if (generation !== this.generation) { capture.stop(); return }
             this.capture = capture; this.onStatus('已连接本地 PCM 假服务。')
           } else if (message.type === 'interrupted') {
