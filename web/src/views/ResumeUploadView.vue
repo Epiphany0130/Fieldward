@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError, api, errorMessage } from '../api'
 import type { ResumeSubmission } from '../resumeDraft'
 import { account, forgetSession } from '../session'
+import { createResumeUploadOwner } from '../resumeUploadOwner.mjs'
 
 const MAX_BYTES = 5 * 1024 * 1024
 const route = useRoute()
@@ -24,7 +25,16 @@ const fileDetails = computed(() => {
   return `${format} · ${size}`
 })
 let requestId = ''
-let active = true
+const owner = createResumeUploadOwner(() => account.value?.id)
+
+watch(() => account.value?.id, () => {
+  owner.invalidate()
+  file.value = undefined
+  requestId = ''
+  message.value = ''
+  pending.value = false
+  dragging.value = false
+}, { flush: 'sync' })
 
 function select(files: FileList | null) {
   if (!files?.length || pending.value) return
@@ -66,23 +76,22 @@ async function upload() {
   form.set('file', file.value)
   pending.value = true
   message.value = ''
-  try {
-    const result = await api<ResumeSubmission>('/resume/upload', 'POST', form)
-    if (active) await router.replace({ name: result.version === 1 ? 'career-direction' : 'workspace' })
-  } catch (error) {
-    if (!active) return
-    if (error instanceof ApiError && error.status === 401) {
-      forgetSession()
-      await router.replace({ name: 'login' })
-    } else {
-      message.value = errorMessage(error)
-    }
-  } finally {
-    if (active) pending.value = false
-  }
+  await owner.submit(
+    () => api<ResumeSubmission>('/resume/upload', 'POST', form),
+    async (result) => { await router.replace({ name: result.version === 1 ? 'career-direction' : 'workspace' }) },
+    async (error) => {
+      if (error instanceof ApiError && error.status === 401) {
+        forgetSession()
+        await router.replace({ name: 'login' })
+      } else {
+        message.value = errorMessage(error)
+      }
+    },
+    () => { pending.value = false },
+  )
 }
 
-onBeforeUnmount(() => { active = false })
+onBeforeUnmount(() => { owner.invalidate() })
 </script>
 
 <template>
