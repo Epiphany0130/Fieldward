@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { api, errorMessage } from '../api'
 import { account } from '../session'
 import type { SideChat } from '../mentor'
+import { createInterviewOwnerState } from '../interviewOwnerState.mjs'
 
 interface Topic { question: string; answerHighlights: string; feedback: string }
 interface Report { sessionId: string; target: string; summary: string; topics: Topic[] }
@@ -12,27 +13,22 @@ const loading = ref(true)
 const error = ref('')
 const busy = ref(false)
 const router = useRouter()
-async function load() {
-  const owner = account.value?.id
-  reports.value = []; error.value = ''; loading.value = true
-  try {
-    const result = await api<Report[]>('/interview-reports')
-    if (account.value?.id === owner) reports.value = result
-  } catch (e) { if (account.value?.id === owner) error.value = errorMessage(e) }
-  finally { if (account.value?.id === owner) loading.value = false }
-}
+const state = createInterviewOwnerState<Report[], SideChat>(() => account.value?.id, {
+  reset: () => { reports.value = []; error.value = ''; loading.value = false; busy.value = false },
+  loading: value => { loading.value = value; if (value) error.value = '' },
+  loaded: result => { reports.value = result },
+  failed: e => { error.value = errorMessage(e) },
+  busy: value => { busy.value = value; if (value) error.value = '' },
+  opened: side => router.push({ name: 'workspace', query: { side: side.id } }).then(() => {}),
+})
 async function open(report: Report, index: number) {
-  if (!account.value || busy.value) return
-  const owner = account.value.id
-  busy.value = true; error.value = ''
-  try {
-    const side = await api<SideChat>(`/interview-reports/${encodeURIComponent(report.sessionId)}/topics/${index}/chat`, 'POST', { accountId: owner })
-    if (account.value?.id === owner) await router.push({ name: 'workspace', query: { side: side.id } })
-  } catch (e) { if (account.value?.id === owner) error.value = errorMessage(e) }
-  finally { busy.value = false }
+  await state.open(owner => api<SideChat>(`/interview-reports/${encodeURIComponent(report.sessionId)}/topics/${index}/chat`, 'POST', { accountId: owner }))
 }
-onMounted(load)
-watch(() => account.value?.id, load)
+watch(() => account.value?.id, () => {
+  state.reset()
+  if (account.value) void state.load(() => api<Report[]>('/interview-reports'))
+}, { flush: 'sync', immediate: true })
+onBeforeUnmount(() => state.reset())
 </script>
 
 <template>
