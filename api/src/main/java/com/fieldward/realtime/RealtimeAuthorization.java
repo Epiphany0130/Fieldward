@@ -31,7 +31,7 @@ public class RealtimeAuthorization {
     }
     public String issue(long accountId, UUID id) {
         configured();
-        String body = accountId + ":" + id + ":" + (clock.instant().getEpochSecond() + 300);
+        String body = accountId + ":" + id + ":" + (clock.instant().getEpochSecond() + 300) + ":" + UUID.randomUUID();
         return Base64.getUrlEncoder().withoutPadding().encodeToString(body.getBytes(StandardCharsets.UTF_8)) + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(sign(body));
     }
     public boolean verify(String token, long accountId, UUID id) {
@@ -43,7 +43,9 @@ public class RealtimeAuthorization {
             byte[] signature = Base64.getUrlDecoder().decode(parts[1]);
             if (!MessageDigest.isEqual(sign(body), signature)) return false;
             String[] claims = body.split(":", -1);
-            return claims.length == 3 && Long.parseLong(claims[0]) == accountId && UUID.fromString(claims[1]).equals(id) && Long.parseLong(claims[2]) > clock.instant().getEpochSecond();
+            if (claims.length != 3 && claims.length != 4) return false;
+            if (claims.length == 4) UUID.fromString(claims[3]);
+            return Long.parseLong(claims[0]) == accountId && UUID.fromString(claims[1]).equals(id) && Long.parseLong(claims[2]) > clock.instant().getEpochSecond();
         } catch (RuntimeException e) { return false; }
     }
     public boolean serviceCredential(String value) {

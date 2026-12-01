@@ -15,7 +15,12 @@ def verify_grant(secret, grant, account_id, session_id, now=None):
         body = decode(encoded)
         if not hmac.compare_digest(hmac.new(secret, body, hashlib.sha256).digest(), decode(signature)):
             return False
-        account, session, expires = body.decode("ascii").split(":")
+        claims = body.decode("ascii").split(":")
+        if len(claims) not in (3, 4):
+            return False
+        account, session, expires = claims[:3]
+        if len(claims) == 4:
+            uuid.UUID(claims[3])
         return int(account) == account_id and uuid.UUID(session) == uuid.UUID(session_id) and int(expires) > (time.time() if now is None else now)
     except (ValueError, TypeError, UnicodeError):
         return False
