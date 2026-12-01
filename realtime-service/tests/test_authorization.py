@@ -6,6 +6,42 @@ import uuid
 from authorization import verify_grant
 
 class AuthorizationTest(unittest.TestCase):
+    def test_shared_admission_rejects_replay_across_process_authorities(self):
+        from authorization import SharedGrantAuthority
+        secret = b'x' * 32
+        session = str(uuid.uuid4())
+        body = f'42:{session}:300:{uuid.uuid4()}'.encode()
+        encode = lambda value: base64.urlsafe_b64encode(value).decode().rstrip('=')
+        token = encode(body) + '.' + encode(hmac.new(secret, body, hashlib.sha256).digest())
+        class SharedApi:
+            def __init__(self): self.used = set()
+            def consume_grant(self, account, session, grant):
+                key = base64.urlsafe_b64decode(grant.split('.')[0] + '===')
+                if key in self.used: raise ValueError('used')
+                self.used.add(key)
+                return {'accepted': True}
+        api = SharedApi()
+        first = SharedGrantAuthority(secret, api, clock=lambda:100)
+        second = SharedGrantAuthority(secret, api, clock=lambda:100)
+        ticket = first.issue(42, session, token)
+        self.assertEqual(first.consume(ticket, 42, session, token), 300)
+        with self.assertRaises(ValueError): second.issue(42, session, token)
+    def test_shared_admission_fails_closed_on_network_error_or_unconfirmed_result(self):
+        from authorization import SharedGrantAuthority
+        secret, session = b'x' * 32, str(uuid.uuid4())
+        body = f'42:{session}:300:{uuid.uuid4()}'.encode()
+        encode = lambda value: base64.urlsafe_b64encode(value).decode().rstrip('=')
+        token = encode(body) + '.' + encode(hmac.new(secret, body, hashlib.sha256).digest())
+        class Api:
+            def consume_grant(self, *args): return {'accepted': False}
+        authority = SharedGrantAuthority(secret, Api(), clock=lambda:100)
+        with self.assertRaises(ValueError): authority.issue(42, session, token)
+        self.assertEqual(authority.tickets, {})
+        class Offline:
+            def consume_grant(self, *args): raise OSError('offline')
+        authority = SharedGrantAuthority(secret, Offline(), clock=lambda:100)
+        with self.assertRaises(OSError): authority.issue(42, session, token)
+        self.assertEqual(authority.tickets, {})
     def test_grant_with_nonce_is_accepted_and_bound(self):
         secret = b'x' * 32
         session = '00000000-0000-0000-0000-000000000001'

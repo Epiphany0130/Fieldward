@@ -30,6 +30,13 @@ class FakeJava:
 
 
 class JavaApiTest(unittest.TestCase):
+    def test_consume_grant_preserves_bound_identity(self):
+        session = '00000000-0000-0000-0000-000000000001'
+        self.api.consume_grant(3, session, 'grant')
+        request = self.fake.requests[0][0]
+        self.assertTrue(request.full_url.endswith('/consume-grant'))
+        self.assertEqual(request.get_header('X-realtime-grant'), 'grant')
+        self.assertEqual(json.loads(request.data), {'accountId':3, 'sessionId':session})
     def test_recover_diagnosis_uses_operation_not_expired_grant(self):
         session = '00000000-0000-0000-0000-000000000001'
         operation = '00000000-0000-0000-0000-000000000002'

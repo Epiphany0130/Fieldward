@@ -29,6 +29,14 @@ class RecoveryApi(Api):
 
 
 class StartupTest(unittest.IsolatedAsyncioTestCase):
+    async def test_local_service_can_opt_in_to_shared_grant_admission(self):
+        from authorization import SharedGrantAuthority
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        with tempfile.TemporaryDirectory() as directory:
+            service = LocalPcmDiagnosisService(SECRET, RecoveryApi(), FakeTurn, Planner,
+                       os.path.join(directory, 'outbox'), test_only=True, shared_admission=True)
+            self.assertIsInstance(service.authority, SharedGrantAuthority)
+            await service.close()
     async def test_websocket_atomic_http_timeout_recovers_same_committed_report(self):
         import json, threading, time
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

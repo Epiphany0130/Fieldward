@@ -52,6 +52,9 @@ class JavaApi:
     def heartbeat(self, account, session, grant):
         return self._request('/heartbeat', grant, {'accountId': account, 'sessionId': session})
 
+    def consume_grant(self, account, session, grant):
+        return self._request('/consume-grant', grant, {'accountId': account, 'sessionId': session})
+
     def renew_grant(self, account, session, grant):
         return self._request('/renew-grant', grant, {'accountId': account, 'sessionId': session})['token']
 

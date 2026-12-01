@@ -5,7 +5,7 @@ import weakref
 import time
 import math
 
-from authorization import GrantAuthority
+from authorization import GrantAuthority, SharedGrantAuthority
 from diagnosis_recovery import DiagnosisRecovery
 from diagnosis_session import DiagnosisSession
 from fake_provider import FakeProvider
@@ -14,11 +14,11 @@ from pcm_websocket import PcmWebSocketTransport
 
 class LocalPcmDiagnosisService:
     def __init__(self, secret, api, coordinator_factory, planner_factory, recovery_path,
-                 *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None, retry_interval=1):
+                 *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None, retry_interval=1, shared_admission=False):
         if test_only is not True or not math.isfinite(startup_timeout) or startup_timeout <= 0 or not math.isfinite(retry_interval) or retry_interval <= 0 or (renewal_interval is not None and (not math.isfinite(renewal_interval) or renewal_interval <= 0)):
             raise ValueError('explicit local test opt-in required')
         self.api, self.path, self.timeout = api, recovery_path, startup_timeout
-        self.authority = GrantAuthority(secret, clock=clock)
+        self.authority = SharedGrantAuthority(secret, api, clock=clock) if shared_admission is True else GrantAuthority(secret, clock=clock)
         self.recovery = None
         self._closed = False
         self._starting = None

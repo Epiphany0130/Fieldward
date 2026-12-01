@@ -59,6 +59,64 @@ class PcmDiagnosisTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await asyncio.wait_for(self.receive(reader), 7))['type'], 'completed')
         self.assertEqual(self.finished, ['finish'])
 
+    async def test_slow_shared_admission_does_not_block_event_loop(self):
+        import asyncio
+        original = self.authority.issue
+        def slow_issue(*args):
+            time.sleep(.25)
+            return original(*args)
+        self.authority.issue = slow_issue
+        reader, writer, _ = await self.connect()
+        started = time.monotonic()
+        await asyncio.sleep(.05)
+        self.assertLess(time.monotonic() - started, .18)
+        self.assertEqual((await self.receive(reader))['type'], 'opened')
+
+    async def test_timed_out_admission_workers_are_bounded_and_late_tickets_discarded(self):
+        import asyncio, threading
+        entered, release = threading.Event(), threading.Event()
+        active, discarded, guard = [0], [], threading.Lock()
+        def blocked(*args):
+            with guard:
+                active[0] += 1
+                if active[0] == 2: entered.set()
+            release.wait(2)
+            return object()
+        self.authority.issue = blocked
+        self.authority.discard = lambda ticket: discarded.append(ticket)
+        self.transport.admission_timeout = .05
+        first = asyncio.create_task(self.transport._issue_ticket(42, 'session', 'grant'))
+        second = asyncio.create_task(self.transport._issue_ticket(42, 'session', 'grant'))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+            results = await asyncio.gather(first, second, return_exceptions=True)
+            self.assertTrue(all(isinstance(result, asyncio.TimeoutError) for result in results))
+            with self.assertRaises(RuntimeError): await self.transport._issue_ticket(42, 'session', 'grant')
+            self.assertEqual(active[0], 2)
+        finally: release.set()
+        for _ in range(100):
+            if len(discarded) == 2: break
+            await asyncio.sleep(.01)
+        self.assertEqual(len(discarded), 2)
+
+    async def test_cancelled_admission_discards_late_ticket(self):
+        import asyncio, threading
+        entered, release, discarded = threading.Event(), threading.Event(), []
+        def blocked(*args):
+            entered.set(); release.wait(2); return object()
+        self.authority.issue = blocked
+        self.authority.discard = lambda ticket: discarded.append(ticket)
+        pending = asyncio.create_task(self.transport._issue_ticket(42, 'session', 'grant'))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError): await pending
+        finally: release.set()
+        for _ in range(100):
+            if discarded: break
+            await asyncio.sleep(.01)
+        self.assertEqual(len(discarded), 1)
+
     async def test_completion_timeout_prevents_late_provider_from_finishing(self):
         import asyncio
         original = self.planner.finish

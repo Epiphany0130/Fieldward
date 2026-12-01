@@ -10,6 +10,20 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RealtimeInternalControllerTest {
+    @Test void grantAdmissionRequiresServiceCredentialAndMatchingGrant() {
+        var consumption = mock(RealtimeGrantConsumption.class);
+        String secret = "01234567890123456789012345678901";
+        var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UUID id = UUID.randomUUID();
+        var controller = new RealtimeGrantAdmissionController(consumption, auth, true);
+        var request = new RealtimeGrantAdmissionController.Admission(42, id);
+        assertThatThrownBy(() -> controller.consume("bad", auth.issue(42,id), request)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.consume(secret, auth.issue(43,id), request)).isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(consumption);
+        String token = auth.issue(42,id);
+        controller.consume(secret, token, request);
+        verify(consumption).consume(42,id,token);
+    }
     @Test void recoveryCompletionRequiresServiceCredential() {
         var sessions = mock(RealtimeSessionService.class);
         var atomic = mock(com.fieldward.mentor.DiagnosisAtomicCompletion.class);

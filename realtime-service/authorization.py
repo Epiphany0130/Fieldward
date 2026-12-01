@@ -78,3 +78,27 @@ class GrantAuthority:
             if bound is None or bound[:2] != (account, session) or type(account) is not int or self.clock() >= bound[2] or not hmac.compare_digest(digest, bound[3]):
                 raise ValueError('invalid ticket')
             return bound[2]
+
+    def discard(self, ticket):
+        """Discard an unused ticket without allowing the original grant to replay."""
+        with self.lock:
+            self.tickets.pop(ticket, None)
+
+
+class SharedGrantAuthority(GrantAuthority):
+    """Local ticket binding plus a remote atomic one-use admission check."""
+    def __init__(self, secret, api, clock=time.time):
+        super().__init__(secret, clock)
+        self.api = api
+
+    def issue(self, account, session, grant):
+        ticket = super().issue(account, session, grant)
+        try:
+            result = self.api.consume_grant(account, session, grant)
+            if not isinstance(result, dict) or result.get('accepted') is not True:
+                raise ValueError('grant admission not confirmed')
+        except BaseException:
+            with self.lock:
+                self.tickets.pop(ticket, None)
+            raise
+        return ticket

@@ -1,6 +1,7 @@
 """Test-only PCM protocol. A caller must inject a local fake coordinator."""
 import asyncio
 import base64
+import concurrent.futures
 import json
 import threading
 
@@ -19,11 +20,45 @@ class PcmWebSocketTransport(WebSocketTransport):
         self.pending_diagnoses = []
         self._reserved = False
         self.evidence_timeout = 5
+        self.admission_timeout = 5
+        self._admission_slots = threading.BoundedSemaphore(2)
         # Planning/report generation can take longer than the five-second I/O
         # checkpoints; keep a bounded allowance for model and API calls.
         self.completion_timeout = 30
         self.renew_interval = None  # Explicit opt-in for local synthetic tests only.
         self.renew_timeout = 5
+
+    async def _issue_ticket(self, account, session, grant):
+        # A network/DNS worker can outlive its timeout. Never queue unbounded
+        # admission work; keep the slot until the actual worker exits.
+        if not self._admission_slots.acquire(blocking=False):
+            raise RuntimeError('admission busy')
+        future = concurrent.futures.Future()
+        guard = threading.Lock()
+        state = {'stale': False, 'discarded': False}
+        def discard_if_stale(done):
+            with guard:
+                if not state['stale'] or state['discarded']:
+                    return
+                state['discarded'] = True
+            try: self.authority.discard(done.result())
+            except Exception: pass
+        future.add_done_callback(discard_if_stale)
+        def run():
+            try: future.set_result(self.authority.issue(account, session, grant))
+            except BaseException as error: future.set_exception(error)
+            finally: self._admission_slots.release()
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except BaseException:
+            self._admission_slots.release()
+            raise
+        try:
+            return await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(future)), self.admission_timeout)
+        except BaseException:
+            with guard: state['stale'] = True
+            if future.done(): discard_if_stale(future)
+            raise
 
     def _start_disconnect(self, diagnosis):
         task = asyncio.create_task(asyncio.to_thread(diagnosis.disconnect))
@@ -74,7 +109,7 @@ class PcmWebSocketTransport(WebSocketTransport):
             opened = {'type': 'opened', 'capabilities': {'audio': True, 'video': False}}
             if self.diagnosis_factory:
                 account, session, grant = message.get('account_id'), message.get('session_id'), message.get('grant')
-                ticket = self.authority.issue(account, session, grant)
+                ticket = await self._issue_ticket(account, session, grant)
                 diagnosis = self.diagnosis_factory()
                 if diagnosis.authority is not self.authority:
                     raise ValueError('mismatched authority')
