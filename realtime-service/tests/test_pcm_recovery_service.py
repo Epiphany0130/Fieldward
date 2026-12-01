@@ -29,6 +29,62 @@ class RecoveryApi(Api):
 
 
 class StartupTest(unittest.IsolatedAsyncioTestCase):
+    async def test_deferred_report_retries_in_running_service_after_network_returns(self):
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        class Recover(RecoveryApi):
+            def __init__(self): super().__init__(); self.attempts = 0; self.online = False
+            def recover_diagnosis(self, account, session, *args):
+                self.attempts += 1
+                if not self.online: raise OSError('offline')
+                return {'sessionId': session}
+        with tempfile.TemporaryDirectory() as directory:
+            api = Recover()
+            service = LocalPcmDiagnosisService(SECRET, api, FakeTurn, Planner, os.path.join(directory, 'outbox'), test_only=True, retry_interval=.02)
+            await service.start()
+            try:
+                session, operation = str(uuid.uuid4()), str(uuid.uuid4())
+                store = service.recovery
+                store.remember(42, session, operation)
+                store.stage_report(operation, 'finish', 'event', 0, {'directionId':'java','summary':'brief','findings':[],'presentationAdvice':None})
+                store.defer_staged(operation)
+                for _ in range(100):
+                    if api.attempts: break
+                    await asyncio.sleep(.01)
+                self.assertGreater(api.attempts, 0)
+                self.assertEqual(store.db.execute('SELECT count(*) FROM staged').fetchone()[0], 1)
+                api.online = True
+                for _ in range(100):
+                    if not store.recoverable: break
+                    await asyncio.sleep(.01)
+                self.assertFalse(store.recoverable)
+                store.remember(42, str(uuid.uuid4()), str(uuid.uuid4()))
+            finally: await service.close()
+
+    async def test_close_does_not_release_store_while_retry_worker_runs(self):
+        import threading
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        class Slow(RecoveryApi):
+            def __init__(self): super().__init__(); self.entered = threading.Event(); self.release = threading.Event()
+            def recover_diagnosis(self, *args): self.entered.set(); self.release.wait(3); raise OSError('offline')
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox'); api = Slow()
+            service = LocalPcmDiagnosisService(SECRET, api, FakeTurn, Planner, path, test_only=True, retry_interval=.02)
+            await service.start()
+            session, operation = str(uuid.uuid4()), str(uuid.uuid4())
+            service.recovery.remember(42, session, operation)
+            service.recovery.stage_report(operation, 'finish', 'event', 0, {'directionId':'java','summary':'brief','findings':[],'presentationAdvice':None})
+            service.recovery.defer_staged(operation)
+            try:
+                self.assertTrue(await asyncio.to_thread(api.entered.wait, 1))
+                await asyncio.wait_for(service.close(), .5)
+                with self.assertRaises(BlockingIOError): DiagnosisRecovery(path)
+            finally: api.release.set()
+            for _ in range(100):
+                await asyncio.sleep(.01)
+                try: reopened = DiagnosisRecovery(path)
+                except BlockingIOError: continue
+                reopened.close(); break
+            else: self.fail('store lock was not released after worker finished')
     def test_rejects_nonfinite_timeout_and_renewal_interval(self):
         from pcm_recovery_service import LocalPcmDiagnosisService
         for key in ('startup_timeout', 'renewal_interval'):

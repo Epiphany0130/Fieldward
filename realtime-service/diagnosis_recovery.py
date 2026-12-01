@@ -77,6 +77,13 @@ class DiagnosisRecovery:
                 raise ValueError('staged report conflict')
             self.db.execute('INSERT OR IGNORE INTO staged VALUES (?,?,?,?,?)', (operation, *values))
 
+    def defer_staged(self, operation):
+        operation = str(uuid.UUID(operation))
+        with self.lock:
+            if not self.db.execute('SELECT 1 FROM staged WHERE operation=?', (operation,)).fetchone():
+                raise ValueError('no staged report')
+            self.recoverable.add(operation)
+
     def retry_pending(self, api):
         with self.lock:
             rows = [row for row in self.db.execute('SELECT p.account,p.session,p.operation,s.request,s.event,s.epoch,s.report FROM pending p LEFT JOIN staged s ON s.operation=p.operation')

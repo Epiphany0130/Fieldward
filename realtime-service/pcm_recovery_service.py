@@ -14,14 +14,15 @@ from pcm_websocket import PcmWebSocketTransport
 
 class LocalPcmDiagnosisService:
     def __init__(self, secret, api, coordinator_factory, planner_factory, recovery_path,
-                 *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None):
-        if test_only is not True or not math.isfinite(startup_timeout) or startup_timeout <= 0 or (renewal_interval is not None and (not math.isfinite(renewal_interval) or renewal_interval <= 0)):
+                 *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None, retry_interval=1):
+        if test_only is not True or not math.isfinite(startup_timeout) or startup_timeout <= 0 or not math.isfinite(retry_interval) or retry_interval <= 0 or (renewal_interval is not None and (not math.isfinite(renewal_interval) or renewal_interval <= 0)):
             raise ValueError('explicit local test opt-in required')
         self.api, self.path, self.timeout = api, recovery_path, startup_timeout
         self.authority = GrantAuthority(secret, clock=clock)
         self.recovery = None
         self._closed = False
         self._starting = None
+        self._retry_interval, self._retry_task, self._retry_future, self._retry_executor = retry_interval, None, None, None
         self.diagnoses = weakref.WeakSet()
         def create():
             session = DiagnosisSession(secret, api, FakeProvider(), planner_factory(),
@@ -58,6 +59,8 @@ class LocalPcmDiagnosisService:
             server = await self.transport.start()
             if self._closed:
                 raise RuntimeError('service closed')
+            self._retry_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            self._retry_task = asyncio.create_task(self._retry_loop())
             return server
         except BaseException:
             await self.transport.close()
@@ -74,11 +77,35 @@ class LocalPcmDiagnosisService:
         if starting is not None and starting is not asyncio.current_task():
             starting.cancel()
             await asyncio.gather(starting, return_exceptions=True)
+        if self._retry_task is not None:
+            self._retry_task.cancel()
+            await asyncio.gather(self._retry_task, return_exceptions=True)
+            self._retry_task = None
+        if self._retry_executor is not None:
+            self._retry_executor.shutdown(wait=False)
+            self._retry_executor = None
         await self.transport.close()
         self._release_if_settled()
 
+    async def _retry_loop(self):
+        loop = asyncio.get_running_loop()
+        while not self._closed:
+            await asyncio.sleep(self._retry_interval)
+            if self._closed or self.recovery is None:
+                break
+            self._retry_future = self._retry_executor.submit(self.recovery.retry_pending, self.api)
+            def finished(_):
+                if self._closed:
+                    try: loop.call_soon_threadsafe(self._release_if_settled)
+                    except RuntimeError: self._release_if_settled()
+            self._retry_future.add_done_callback(finished)
+            try:
+                await asyncio.shield(asyncio.wrap_future(self._retry_future))
+            except Exception:
+                pass
+
     def _release_if_settled(self):
         # In-flight workers can outlive disconnect; retain exclusive ownership.
-        if self.recovery is not None and all(d.is_settled() for d in self.diagnoses):
+        if self.recovery is not None and (self._retry_future is None or self._retry_future.done()) and all(d.is_settled() for d in self.diagnoses):
             self.recovery.close()
             self.recovery = None

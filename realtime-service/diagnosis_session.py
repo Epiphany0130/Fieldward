@@ -327,12 +327,14 @@ class DiagnosisSession:
                     self.recovery.stage_report(self.operation, finish_request, report_event, self.plan['epoch'], self.report)
                 self.finish_request, self.report_event = finish_request, report_event
                 self.epoch = self.plan['epoch']
-                self._external(self.media_provider.close, self.session)
                 del self.plan
                 del self.grant_deadline
                 self.state = 'pending_finish'
                 self._arm(self.clock() + 300)
+                self._external(self.media_provider.close, self.session)
             except Exception:
+                if self.recovery is not None and self.state == 'pending_finish':
+                    self.recovery.defer_staged(self.operation)
                 self.close()
                 raise
         if (finish_request, report_event) != (self.finish_request, self.report_event):
@@ -417,6 +419,10 @@ class DiagnosisSession:
                 return True
             return False
         if self.state == 'pending_beginning':
+            return False
+        if self.recovery is not None and self.state in ('pending_finish', 'pending_report'):
+            self.recovery.defer_staged(self.operation)
+            self.close()
             return False
         if self.state not in ('active', 'pending_finish', 'pending_report'):
             self.close()

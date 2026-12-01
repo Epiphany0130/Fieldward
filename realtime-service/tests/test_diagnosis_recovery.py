@@ -252,6 +252,77 @@ class RecoveryTest(unittest.TestCase):
             second.close()
 
 class LifecycleRecoveryTest(unittest.TestCase):
+    def test_media_close_failure_after_staging_leaves_report_recoverable(self):
+        from diagnosis_session import DiagnosisSession
+        from fake_provider import FakeProvider
+        from test_diagnosis_session import Api as SessionApi, Planner, grant
+        class ApiWithOperation(SessionApi):
+            def register_diagnosis_operation(self, *args): return {'epoch': 0}
+        class BrokenMedia(FakeProvider):
+            def close(self, session_id): raise OSError('close failed')
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = DiagnosisRecovery(os.path.join(directory, 'outbox'))
+            secret, session = b'x' * 32, str(uuid.uuid4())
+            service = DiagnosisSession(secret, ApiWithOperation(), BrokenMedia(), Planner(), lambda *args: None, recovery=recovery)
+            service.begin(3, session, grant(secret, 3, session), 'PHONE')
+            with self.assertRaises(OSError): service.complete('finish', 'event')
+            self.assertIn(service.operation, recovery.recoverable)
+            self.assertEqual(recovery.db.execute('SELECT count(*) FROM staged').fetchone()[0], 1)
+            recovery.close()
+    def test_disconnect_during_atomic_request_preserves_staged_result(self):
+        import threading
+        from diagnosis_session import DiagnosisSession
+        from fake_provider import FakeProvider
+        from test_diagnosis_session import Api as SessionApi, Planner, grant
+        class Slow(SessionApi):
+            def __init__(self): super().__init__(); self.entered, self.release = threading.Event(), threading.Event()
+            def register_diagnosis_operation(self, *args): return {'epoch': 0}
+            def complete_diagnosis(self, *args): self.entered.set(); self.release.wait(3); raise OSError('offline')
+            def cancel_diagnosis_operation(self, *args): self.calls.append('cancel_operation'); return {'cancelled': True}
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = DiagnosisRecovery(os.path.join(directory, 'outbox'))
+            api, secret, session = Slow(), b'x' * 32, str(uuid.uuid4())
+            service = DiagnosisSession(secret, api, FakeProvider(), Planner(), lambda *args: None, recovery=recovery)
+            service.begin(3, session, grant(secret, 3, session), 'PHONE')
+            def complete():
+                try: service.complete('finish', 'event')
+                except Exception: pass
+            worker = threading.Thread(target=complete); worker.start()
+            self.assertTrue(api.entered.wait(1))
+            service.disconnect()
+            api.release.set(); worker.join(3)
+            self.assertFalse(worker.is_alive())
+            self.assertNotIn('cancel_operation', api.calls)
+            self.assertEqual(recovery.db.execute('SELECT count(*) FROM staged').fetchone()[0], 1)
+            recovery.close()
+    def test_disconnect_after_report_staged_does_not_cancel_recoverable_completion(self):
+        from diagnosis_session import DiagnosisSession
+        from fake_provider import FakeProvider
+        from test_diagnosis_session import Api as SessionApi, Planner, grant
+        class Offline(SessionApi):
+            def register_diagnosis_operation(self, *args): return {'epoch': 0}
+            def complete_diagnosis(self, *args): raise OSError('offline')
+            def cancel_diagnosis_operation(self, *args):
+                self.calls.append('cancel_operation')
+                return {'cancelled': True, 'completed': False}
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            recovery = DiagnosisRecovery(path)
+            api, secret, session = Offline(), b'x' * 32, str(uuid.uuid4())
+            service = DiagnosisSession(secret, api, FakeProvider(), Planner(), lambda *args: None, recovery=recovery)
+            service.begin(3, session, grant(secret, 3, session), 'PHONE')
+            with self.assertRaises(OSError): service.complete('finish', 'event')
+            service.disconnect()
+            self.assertNotIn('cancel_operation', api.calls)
+            self.assertEqual(recovery.db.execute('SELECT count(*) FROM staged').fetchone()[0], 1)
+            recovery.close()
+            recovery = DiagnosisRecovery(path)
+            class Retry(Api):
+                def recover_diagnosis(self, *args): self.calls.append(args); return {'sessionId': session}
+            retry = Retry()
+            self.assertTrue(recovery.retry_pending(retry))
+            self.assertEqual(retry.calls[0][3:5], ('finish', 'event'))
+            recovery.close()
     def test_abrupt_exit_during_completion_recovers_generated_report_without_raw_media(self):
         import subprocess
         import sys
