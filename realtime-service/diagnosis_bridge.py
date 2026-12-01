@@ -39,8 +39,20 @@ class DiagnosisBridge:
 
     @staticmethod
     def build_report(plan, result):
+        def java_length(value):
+            return len(value.encode('utf-16-le', errors='surrogatepass')) // 2
+
+        if not isinstance(result, dict) or not isinstance(result.get('summary'), str) or java_length(result['summary']) > 2000:
+            raise ValueError('invalid diagnosis summary')
+        advice = result.get('presentationAdvice')
+        if advice is not None and (not isinstance(advice, str) or java_length(advice) > 500):
+            raise ValueError('invalid presentation advice')
         findings = result.get('findings')
-        if not isinstance(findings, list) or any(not isinstance(item, dict) or item.get('capabilityId') not in plan['modules'] for item in findings):
+        if not isinstance(findings, list) or len(findings) > 100 or any(
+                not isinstance(item, dict) or item.get('capabilityId') not in plan['modules']
+                or item.get('outcome') not in ('PASSED', 'NEEDS_PRACTICE', 'PENDING')
+                or not isinstance(item.get('highlight'), str) or java_length(item['highlight']) > 500
+                for item in findings):
             raise ValueError('invalid diagnosis findings')
         ids = [item['capabilityId'] for item in findings]
         if len(ids) != len(set(ids)):

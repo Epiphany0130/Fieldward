@@ -67,6 +67,21 @@ class DiagnosisSessionTest(unittest.TestCase):
         self.assertEqual(self.finished, [])
         self.assertFalse(any(isinstance(call, tuple) and call[0] == 'report' for call in self.api.calls))
 
+    def test_malformed_report_is_rejected_before_finishing_session(self):
+        self.service.begin(3, self.session, self.token, 'PHONE')
+        self.service.bridge.provider.finish = lambda modules: {'summary': 'ok', 'findings': [
+            {'capabilityId': modules[0], 'outcome': 'UNKNOWN', 'highlight': 'x'}]}
+        with self.assertRaises(ValueError):
+            self.service.complete('finish-id', 'report-id')
+        self.assertEqual(self.finished, [])
+
+    def test_report_length_uses_java_utf16_units(self):
+        self.service.begin(3, self.session, self.token, 'PHONE')
+        self.service.bridge.provider.finish = lambda modules: {'summary': '😀' * 1001, 'findings': []}
+        with self.assertRaises(ValueError):
+            self.service.complete('finish-id', 'report-id')
+        self.assertEqual(self.finished, [])
+
     def test_authenticated_lifecycle_and_retry_same_report(self):
         self.service.begin(3, self.session, self.token, 'PHONE')
         self.service.media(b'private media')
