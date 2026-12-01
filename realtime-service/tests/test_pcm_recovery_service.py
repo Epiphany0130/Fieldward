@@ -29,6 +29,13 @@ class RecoveryApi(Api):
 
 
 class StartupTest(unittest.IsolatedAsyncioTestCase):
+    def test_rejects_nonfinite_timeout_and_renewal_interval(self):
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        for key in ('startup_timeout', 'renewal_interval'):
+            for value in (float('nan'), float('inf'), float('-inf')):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    LocalPcmDiagnosisService(SECRET, RecoveryApi(), lambda: None, lambda: None, ':memory:', test_only=True, **{key: value})
+
     async def test_local_service_renews_via_java_http_adapter_and_cancels_on_close(self):
         import json, threading
         from http.server import BaseHTTPRequestHandler, HTTPServer

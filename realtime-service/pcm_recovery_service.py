@@ -3,6 +3,7 @@ import asyncio
 import concurrent.futures
 import weakref
 import time
+import math
 
 from authorization import GrantAuthority
 from diagnosis_recovery import DiagnosisRecovery
@@ -14,7 +15,7 @@ from pcm_websocket import PcmWebSocketTransport
 class LocalPcmDiagnosisService:
     def __init__(self, secret, api, coordinator_factory, planner_factory, recovery_path,
                  *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None):
-        if test_only is not True or startup_timeout <= 0 or (renewal_interval is not None and renewal_interval <= 0):
+        if test_only is not True or not math.isfinite(startup_timeout) or startup_timeout <= 0 or (renewal_interval is not None and (not math.isfinite(renewal_interval) or renewal_interval <= 0)):
             raise ValueError('explicit local test opt-in required')
         self.api, self.path, self.timeout = api, recovery_path, startup_timeout
         self.authority = GrantAuthority(secret, clock=clock)
