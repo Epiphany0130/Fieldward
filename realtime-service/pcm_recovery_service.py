@@ -13,8 +13,8 @@ from pcm_websocket import PcmWebSocketTransport
 
 class LocalPcmDiagnosisService:
     def __init__(self, secret, api, coordinator_factory, planner_factory, recovery_path,
-                 *, test_only=False, clock=time.time, startup_timeout=5):
-        if test_only is not True or startup_timeout <= 0:
+                 *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None):
+        if test_only is not True or startup_timeout <= 0 or (renewal_interval is not None and renewal_interval <= 0):
             raise ValueError('explicit local test opt-in required')
         self.api, self.path, self.timeout = api, recovery_path, startup_timeout
         self.authority = GrantAuthority(secret, clock=clock)
@@ -30,6 +30,7 @@ class LocalPcmDiagnosisService:
             return session
         self.transport = PcmWebSocketTransport(secret, coordinator_factory, clock=clock,
                                                authority=self.authority, diagnosis_factory=create)
+        self.transport.renew_interval = renewal_interval
 
     async def start(self):
         if self._closed or self._starting is not None or self.recovery is not None:

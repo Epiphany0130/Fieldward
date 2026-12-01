@@ -29,6 +29,57 @@ class RecoveryApi(Api):
 
 
 class StartupTest(unittest.IsolatedAsyncioTestCase):
+    async def test_local_service_renews_via_java_http_adapter_and_cancels_on_close(self):
+        import json, threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from java_api import JavaApi
+        from pcm_recovery_service import LocalPcmDiagnosisService
+        from test_transport import grant
+        now = [100]
+        renewed = threading.Event()
+        calls = []
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def respond(self, value):
+                data = json.dumps(value).encode(); self.send_response(200); self.end_headers(); self.wfile.write(data)
+            def do_GET(self):
+                self.respond({'purpose': 'DIAGNOSIS', 'directionId': 'java', 'resume': 'synthetic', 'epoch': 0, 'route': [{'capabilityId': 'java:core'}]})
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                calls.append((self.path, self.headers.get('X-Realtime-Service'), self.headers.get('X-Realtime-Grant')))
+                if self.path.endswith('/diagnosis-register'):
+                    self.respond({'epoch': 0})
+                elif self.path.endswith('/renew-grant'):
+                    self.respond({'token': grant(account=body['accountId'], session=body['sessionId'], expires=200)})
+                    renewed.set()
+                elif self.path.endswith('/diagnosis-cancel-operation'):
+                    self.respond({'cancelled': True, 'completed': False})
+                else: self.send_error(404)
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        self.writers = []
+        self.send = WebSocketTransportTest.send.__get__(self)
+        self.receive = WebSocketTransportTest.receive.__get__(self)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                api = JavaApi(f'http://127.0.0.1:{server.server_port}', 'service-secret')
+                service = LocalPcmDiagnosisService(SECRET, api, FakeTurn, Planner, os.path.join(directory, 'outbox'), test_only=True, clock=lambda: now[0], renewal_interval=.05)
+                listener = await service.start(); self.port = listener.sockets[0].getsockname()[1]
+                try:
+                    reader, writer, _ = await WebSocketTransportTest.connect(self, grant(expires=101))
+                    self.assertEqual((await self.receive(reader))['type'], 'opened')
+                    self.assertTrue(await asyncio.to_thread(renewed.wait, 1))
+                    await asyncio.sleep(.01); now[0] = 102
+                    await self.send(writer, {'type': 'close'})
+                    self.assertEqual((await self.receive(reader))['type'], 'closed')
+                    self.assertTrue(any(path.endswith('/renew-grant') and credential == 'service-secret' and token for path, credential, token in calls))
+                    self.assertTrue(any(path.endswith('/diagnosis-cancel-operation') for path, _, _ in calls))
+                finally:
+                    await service.close()
+                    for writer in self.writers:
+                        writer.close(); await writer.wait_closed()
+        finally:
+            server.shutdown(); server.server_close(); thread.join()
     async def test_inherited_operation_is_cancelled_before_listen_and_failure_is_closed(self):
         from pcm_recovery_service import LocalPcmDiagnosisService
         with tempfile.TemporaryDirectory() as directory:
