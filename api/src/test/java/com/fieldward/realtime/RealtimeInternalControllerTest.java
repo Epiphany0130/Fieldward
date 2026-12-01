@@ -10,6 +10,28 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RealtimeInternalControllerTest {
+    @Test void renewalRequiresCredentialAndBoundUnexpiredGrantAndActiveSession() {
+        var sessions = mock(RealtimeSessionService.class);
+        String secret = "01234567890123456789012345678901";
+        var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UUID id = UUID.randomUUID();
+        var event = new RealtimeInternalController.Heartbeat(42, id);
+        var renewal = mock(RealtimeGrantRenewal.class);
+        var controller = new RealtimeInternalController(sessions, auth, null, null, renewal, true);
+        String old = auth.issue(42, id);
+        assertThatThrownBy(() -> controller.renewGrant("wrong", old, event)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.renewGrant(secret, auth.issue(43, id), event)).isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(sessions);
+        when(renewal.renew(42, id, old)).thenThrow(new ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT));
+        assertThatThrownBy(() -> controller.renewGrant(secret, old, event)).isInstanceOf(ResponseStatusException.class);
+        reset(renewal);
+        String next = auth.issue(42, id);
+        when(renewal.renew(42, id, old)).thenReturn(next);
+        var fresh = controller.renewGrant(secret, old, event);
+        assertThat(fresh.token()).isNotEqualTo(old);
+        assertThat(auth.verify(fresh.token(), 42, id)).isTrue();
+        verify(renewal).renew(42, id, old);
+    }
     @Test void heartbeatRequiresServiceCredentialAndScopedGrant() {
         var sessions = mock(RealtimeSessionService.class);
         String secret = "01234567890123456789012345678901";

@@ -30,8 +30,13 @@ public class RealtimeAuthorization {
         } catch (java.security.GeneralSecurityException e) { throw new IllegalStateException(e); }
     }
     public String issue(long accountId, UUID id) {
+        return issue(accountId, id, clock.instant().getEpochSecond() + 300, UUID.randomUUID());
+    }
+    long renewalExpiry() { return clock.instant().getEpochSecond() + 300; }
+    long nowEpoch() { return clock.instant().getEpochSecond(); }
+    String issue(long accountId, UUID id, long expiry, UUID nonce) {
         configured();
-        String body = accountId + ":" + id + ":" + (clock.instant().getEpochSecond() + 300) + ":" + UUID.randomUUID();
+        String body = accountId + ":" + id + ":" + expiry + ":" + nonce;
         return Base64.getUrlEncoder().withoutPadding().encodeToString(body.getBytes(StandardCharsets.UTF_8)) + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(sign(body));
     }
     public boolean verify(String token, long accountId, UUID id) {

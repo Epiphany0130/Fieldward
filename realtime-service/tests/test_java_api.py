@@ -41,6 +41,19 @@ class JavaApiTest(unittest.TestCase):
         self.assertEqual(request.get_header('X-realtime-service'), 'service-secret')
         self.assertEqual(request.get_header('X-realtime-grant'), 'session-grant')
         self.assertEqual(json.loads(request.data), {'accountId': 3, 'sessionId': session})
+    def test_renew_grant_preserves_account_session_and_prior_grant(self):
+        session = '00000000-0000-0000-0000-000000000001'
+        self.fake = FakeJava()
+        original = self.fake
+        def respond(request, timeout):
+            original.requests.append((request, timeout))
+            return Response({'token': 'fresh'})
+        self.api = JavaApi('http://127.0.0.1:9999', 'service-secret', opener=respond)
+        self.assertEqual(self.api.renew_grant(3, session, 'old'), 'fresh')
+        request = original.requests[0][0]
+        self.assertTrue(request.full_url.endswith('/renew-grant'))
+        self.assertEqual(request.get_header('X-realtime-grant'), 'old')
+        self.assertEqual(json.loads(request.data), {'accountId': 3, 'sessionId': session})
     def test_context_and_report_contract(self):
         self.api.context(3, '00000000-0000-0000-0000-000000000001', 'session-grant')
         self.api.report(3, '00000000-0000-0000-0000-000000000001', 'completion-grant', 'event', {'summary': 'final'}, 9)
