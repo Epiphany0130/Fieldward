@@ -10,6 +10,21 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RealtimeInternalControllerTest {
+    @Test void heartbeatRequiresServiceCredentialAndScopedGrant() {
+        var sessions = mock(RealtimeSessionService.class);
+        String secret = "01234567890123456789012345678901";
+        var auth = new RealtimeAuthorization(secret, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UUID id = UUID.randomUUID();
+        var request = new RealtimeInternalController.Heartbeat(42, id);
+        var disabled = new RealtimeInternalController(sessions, auth, false);
+        assertThatThrownBy(() -> disabled.heartbeat(secret, auth.issue(42, id), request)).isInstanceOf(ResponseStatusException.class);
+        var enabled = new RealtimeInternalController(sessions, auth, true);
+        assertThatThrownBy(() -> enabled.heartbeat("wrong", auth.issue(42, id), request)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> enabled.heartbeat(secret, auth.issue(43, id), request)).isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(sessions);
+        enabled.heartbeat(secret, auth.issue(42, id), request);
+        verify(sessions).heartbeat(42, id);
+    }
     @Test void userSessionCannotSubmitStructuredFindingsWithoutServiceCredential() throws Exception {
         var sessions=mock(RealtimeSessionService.class);
         var reports=mock(com.fieldward.mentor.InterviewReports.class);

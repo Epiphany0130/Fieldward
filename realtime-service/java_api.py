@@ -48,6 +48,9 @@ class JavaApi:
     def completion_grant(self, account, session):
         return self._request('/completion-grant', payload={'accountId': account, 'sessionId': session})['token']
 
+    def heartbeat(self, account, session, grant):
+        return self._request('/heartbeat', grant, {'accountId': account, 'sessionId': session})
+
     def report(self, account, session, grant, event, report, epoch):
         return self._request('/diagnosis-report', grant, {'accountId': account, 'sessionId': session,
                              'eventId': event, 'report': report, 'epoch': epoch})

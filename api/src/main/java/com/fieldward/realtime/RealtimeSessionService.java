@@ -56,6 +56,15 @@ public class RealtimeSessionService {
         db.update("UPDATE realtime_sessions SET revision = ?, summary = ?, updated_at = now() WHERE id = ?", revision, summary, id);
         return read(accountId, id, false);
     }
+    /** Records transport liveness without persisting media or transcripts. */
+    @Transactional
+    public SessionView heartbeat(long accountId, UUID id) {
+        var current = read(accountId, id, true);
+        if (!current.status().equals("ACTIVE")) throw conflict("会话未进行");
+        if (db.update("UPDATE realtime_sessions SET updated_at = now() WHERE id = ? AND updated_at >= now() - interval '30 minutes'", id) != 1)
+            throw conflict("会话已超时");
+        return current;
+    }
     @Transactional
     public SessionView segment(long accountId, UUID id, String eventId, int segment) {
         valid(eventId);

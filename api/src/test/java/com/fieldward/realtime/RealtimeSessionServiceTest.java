@@ -85,6 +85,25 @@ class RealtimeSessionServiceTest extends PostgresIntegrationTest {
         assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id = ?", String.class, "realtime:" + started.id() + ":0")).isEqualTo("RELEASED");
     }
 
+    @Test void activityHeartbeatKeepsOnlyTheActiveOwnedSessionAlive() {
+        long owner = account(), other = account();
+        var started = sessions.start(owner, "DIAGNOSIS", "PHONE", UUID.randomUUID().toString());
+        db.update("UPDATE realtime_sessions SET updated_at = now() - interval '29 minutes' WHERE id = ?", started.id());
+        assertThatThrownBy(() -> sessions.heartbeat(other, started.id())).isInstanceOf(RuntimeException.class);
+        sessions.heartbeat(owner, started.id());
+        sessions.expire();
+        assertThat(sessions.get(owner, started.id()).status()).isEqualTo("ACTIVE");
+        sessions.segment(owner, started.id(), UUID.randomUUID().toString(), 0);
+        assertThatThrownBy(() -> sessions.heartbeat(owner, started.id())).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test void expiredSessionCannotBeRevivedByHeartbeat() {
+        long owner = account();
+        var started = sessions.start(owner, "DIAGNOSIS", "PHONE", UUID.randomUUID().toString());
+        db.update("UPDATE realtime_sessions SET updated_at = now() - interval '2 hours' WHERE id = ?", started.id());
+        assertThatThrownBy(() -> sessions.heartbeat(owner, started.id())).isInstanceOf(RuntimeException.class);
+    }
+
     @Test void insufficientBalanceDoesNotCreateSession() {
         long owner = account();
         db.update("UPDATE credit_accounts SET balance = 0 WHERE account_id = ?", owner);

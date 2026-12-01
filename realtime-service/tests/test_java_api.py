@@ -33,6 +33,14 @@ class JavaApiTest(unittest.TestCase):
     def setUp(self):
         self.fake = FakeJava()
         self.api = JavaApi('http://127.0.0.1:9999', 'service-secret', opener=self.fake)
+    def test_heartbeat_sends_only_session_identity_and_grant(self):
+        session = '00000000-0000-0000-0000-000000000001'
+        self.api.heartbeat(3, session, 'session-grant')
+        request = self.fake.requests[0][0]
+        self.assertTrue(request.full_url.endswith('/heartbeat'))
+        self.assertEqual(request.get_header('X-realtime-service'), 'service-secret')
+        self.assertEqual(request.get_header('X-realtime-grant'), 'session-grant')
+        self.assertEqual(json.loads(request.data), {'accountId': 3, 'sessionId': session})
     def test_context_and_report_contract(self):
         self.api.context(3, '00000000-0000-0000-0000-000000000001', 'session-grant')
         self.api.report(3, '00000000-0000-0000-0000-000000000001', 'completion-grant', 'event', {'summary': 'final'}, 9)

@@ -26,9 +26,16 @@ class RealtimeInternalController {
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization) { this(sessions, authorization, null, null, false); }
     RealtimeInternalController(RealtimeSessionService sessions, RealtimeAuthorization authorization, boolean enabled) { this(sessions, authorization, null, null, enabled); }
     record Event(@Positive long accountId, @NotNull UUID sessionId, @NotBlank @Size(max=150) String eventId, @PositiveOrZero int segment) {}
+    record Heartbeat(@Positive long accountId, @NotNull UUID sessionId) {}
     private void authenticate(String credential, String grant, long accountId, UUID sessionId) {
         if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         if (!authorization.serviceCredential(credential) || grant == null || !authorization.verify(grant, accountId, sessionId)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+    }
+    @PostMapping("/heartbeat")
+    RealtimeSessionService.SessionView heartbeat(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
+            @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody Heartbeat event) {
+        authenticate(credential, grant, event.accountId(), event.sessionId());
+        return sessions.heartbeat(event.accountId(), event.sessionId());
     }
     record CompletionGrantRequest(@Positive long accountId, @NotNull UUID sessionId) {}
     record CompletionGrant(String token) {}
