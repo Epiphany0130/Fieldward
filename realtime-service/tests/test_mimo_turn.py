@@ -19,6 +19,43 @@ def output_wav():
 
 
 class TurnTest(unittest.TestCase):
+    def test_audio_turn_shares_deadline_between_understanding_and_speech(self):
+        clock = [100.0]
+        budgets = []
+        def post(body, timeout, cancelled):
+            budgets.append(timeout)
+            if len(budgets) == 1:
+                clock[0] += 8
+                return {'choices': [{'message': {'content': 'reply'}}]}
+            return {'choices': [{'message': {'audio': {'data': base64.b64encode(output_wav()).decode()}}}]}
+        with patch('mimo_turn.time.monotonic', side_effect=lambda: clock[0]):
+            MimoTurnCoordinator(post, timeout=10).run(b'\0\0', 'prompt')
+        self.assertEqual(budgets, [10, 2])
+
+    def test_expired_understanding_does_not_start_speech(self):
+        clock = [100.0]
+        calls = []
+        def post(body, timeout, cancelled):
+            calls.append(body)
+            clock[0] += 11
+            return {'choices': [{'message': {'content': 'reply'}}]}
+        with patch('mimo_turn.time.monotonic', side_effect=lambda: clock[0]):
+            with self.assertRaises(TurnError):
+                MimoTurnCoordinator(post, timeout=10).run(b'\0\0', 'prompt')
+        self.assertEqual(len(calls), 1)
+
+    def test_late_speech_is_discarded_and_usage_is_preserved(self):
+        clock = [100.0]
+        def post(body, timeout, cancelled):
+            if body['model'] == 'mimo-v2.6-pro':
+                return {'usage': {'total_tokens': 7}, 'choices': [{'message': {'content': 'reply'}}]}
+            clock[0] += 11
+            return {'usage': {'total_tokens': 3}, 'choices': [{'message': {'audio': {'data': base64.b64encode(output_wav()).decode()}}}]}
+        with patch('mimo_turn.time.monotonic', side_effect=lambda: clock[0]):
+            with self.assertRaises(TurnError) as ctx:
+                MimoTurnCoordinator(post, timeout=10).run(b'\0\0', 'prompt')
+        self.assertEqual(ctx.exception.understanding_usage, {'total_tokens': 7})
+        self.assertEqual(ctx.exception.tts_usage, {'total_tokens': 3})
     def test_pcm_to_understanding_to_speech_with_usage(self):
         calls = []
         def post(body, timeout, cancelled):

@@ -1,6 +1,7 @@
 """Experimental, isolated one-segment MiMo audio turn; not a realtime session."""
 import io
 import threading
+import time
 import wave
 from dataclasses import dataclass, field
 from mimo_adapter import MimoAdapter
@@ -66,6 +67,7 @@ class MimoTurnCoordinator:
         if not isinstance(pcm, bytes) or not pcm or len(pcm) % 2 or len(pcm) > self.MAX_PCM_BYTES:
             raise ValueError('invalid PCM segment')
         MimoAdapter._text(prompt)
+        deadline = time.monotonic() + self._timeout
         adapter = MimoAdapter(self._post, self._timeout)
         with self._lock:
             if self._interrupted:
@@ -81,8 +83,14 @@ class MimoTurnCoordinator:
             with wave.open(output, 'wb') as wav:
                 wav.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
                 wav.writeframes(pcm)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('audio turn deadline exceeded')
+            adapter.timeout = remaining
             reply, usage = adapter.understand_with_usage(output.getvalue(), prompt)
             understanding_usage = _usage(usage)
+            if time.monotonic() >= deadline:
+                raise TimeoutError('audio turn deadline exceeded')
             if not reply.strip():
                 raise ValueError('empty response')
             reply, evidence = self._interpret(reply)
@@ -90,8 +98,14 @@ class MimoTurnCoordinator:
             # TTS validates text before its request resets the adapter's usage.
             with adapter.lock:
                 adapter.last_usage = None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('audio turn deadline exceeded')
+            adapter.timeout = remaining
             audio, usage = adapter.speak_with_usage(reply)
             result = TurnResult(audio, understanding_usage, _usage(usage), evidence, reply)
+            if time.monotonic() >= deadline:
+                raise TimeoutError('audio turn deadline exceeded')
             # Completion and interruption are ordered by the coordinator lock.
             with self._lock:
                 if adapter.cancelled.is_set():
