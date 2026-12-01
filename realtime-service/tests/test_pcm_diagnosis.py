@@ -69,6 +69,76 @@ class PcmDiagnosisTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(observed, [[]])
         self.assertFalse(hasattr(self.planner, 'evidence'))
 
+    async def test_periodic_renewal_keeps_connection_past_original_grant_expiry(self):
+        import asyncio
+        from test_transport import grant
+        now = [100]
+        self.authority.clock = self.transport.clock = lambda: now[0]
+        original_factory = self.transport.diagnosis_factory
+        def create():
+            diagnosis = original_factory()
+            diagnosis.clock = lambda: now[0]
+            return diagnosis
+        self.transport.diagnosis_factory = create
+        renewed = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        def renew(account, session, old):
+            loop.call_soon_threadsafe(renewed.set)
+            return grant(account=account, session=session, expires=200)
+        self.api.renew_grant = renew
+        self.transport.renew_interval = .05
+        reader, writer, _ = await self.connect(grant(expires=101))
+        self.assertEqual((await self.receive(reader))['type'], 'opened')
+        await asyncio.wait_for(renewed.wait(), 1)
+        await asyncio.sleep(.01)
+        now[0] = 102
+        await self.send(writer, {'type': 'close'})
+        self.assertEqual((await self.receive(reader))['type'], 'closed')
+
+    async def test_renewal_timeout_closes_connection_and_late_result_cannot_revive_session(self):
+        import asyncio, threading
+        from test_transport import grant
+        now = [100]
+        self.authority.clock = self.transport.clock = lambda: now[0]
+        original_factory = self.transport.diagnosis_factory
+        diagnoses = []
+        def create():
+            diagnosis = original_factory(); diagnosis.clock = lambda: now[0]
+            diagnoses.append(diagnosis); return diagnosis
+        self.transport.diagnosis_factory = create
+        started, release = threading.Event(), threading.Event()
+        def renew(account, session, old):
+            started.set(); release.wait(2)
+            return grant(account=account, session=session, expires=200)
+        self.api.renew_grant = renew
+        self.transport.renew_interval, self.transport.renew_timeout = .01, .03
+        reader, writer, _ = await self.connect(grant(expires=150))
+        self.assertEqual((await self.receive(reader))['type'], 'opened')
+        self.assertTrue(await asyncio.to_thread(started.wait, 1))
+        self.assertEqual(await asyncio.wait_for(reader.read(), 1), b'')
+        release.set()
+        for _ in range(50):
+            if diagnoses[0].inflight == 0:
+                break
+            await asyncio.sleep(.01)
+        self.assertNotEqual(diagnoses[0].state, 'active')
+        self.assertFalse(hasattr(diagnoses[0], 'grant'))
+        self.assertEqual(diagnoses[0].inflight, 0)
+
+    async def test_equal_expiry_renewals_remain_bounded_by_interval(self):
+        import asyncio
+        from test_transport import grant
+        calls = []
+        self.api.renew_grant = lambda account, session, old: (calls.append(1) or grant(account=account, session=session, expires=200))
+        self.transport.renew_interval = .05
+        reader, writer, _ = await self.connect(grant(expires=200))
+        self.assertEqual((await self.receive(reader))['type'], 'opened')
+        await asyncio.sleep(.12)
+        self.assertGreaterEqual(len(calls), 1)
+        self.assertLessEqual(len(calls), 3)
+        await self.send(writer, {'type': 'close'})
+        self.assertEqual((await self.receive(reader))['type'], 'closed')
+
     async def test_disconnect_cancels_server_epoch_before_late_audio(self):
         import asyncio
         import threading

@@ -72,6 +72,68 @@ class DiagnosisSessionTest(unittest.TestCase):
         self.assertEqual(reports[0], reports[1])
         self.assertEqual(self.api.calls.count('grant'), 2)
 
+    def test_renewal_updates_authorization_without_reviving_closed_session(self):
+        self.service.begin(3, self.session, self.token, 'PHONE')
+        fresh = grant(self.secret, 3, self.session, int(time.time()) + 240)
+        self.api.renew_grant = lambda account, session, old: fresh
+        self.assertTrue(self.service.renew_grant())
+        self.assertEqual(self.service.grant, fresh)
+        self.service.close()
+        self.assertFalse(self.service.renew_grant())
+
+    def test_late_renewal_after_close_cannot_reopen_or_retain_grant(self):
+        import threading
+        self.service.begin(3, self.session, self.token, 'PHONE')
+        started, release = threading.Event(), threading.Event()
+        def slow(*args):
+            started.set(); release.wait(2)
+            return grant(self.secret, 3, self.session, int(time.time()) + 240)
+        self.api.renew_grant = slow
+        results = []
+        worker = threading.Thread(target=lambda: results.append(self.service.renew_grant()))
+        worker.start(); self.assertTrue(started.wait(1))
+        self.service.close(); release.set(); worker.join(2)
+        self.assertEqual(results, [False])
+        self.assertEqual(self.service.state, 'closed')
+        self.assertFalse(hasattr(self.service, 'grant'))
+
+    def test_equal_expiry_renewal_is_valid_and_does_not_extend_idle(self):
+        now = [100]
+        self.service.clock = lambda: now[0]
+        old = grant(self.secret, 3, self.session, 200)
+        self.service.begin(3, self.session, old, 'PHONE')
+        before_idle = self.service.idle_deadline
+        self.api.renew_grant = lambda *_: grant(self.secret, 3, self.session, 200)
+        now[0] = 105
+        self.assertTrue(self.service.renew_grant())
+        self.assertEqual(self.service.grant_deadline, 200)
+        self.assertEqual(self.service.idle_deadline, before_idle)
+        self.assertEqual(self.service.deadline, before_idle)
+        self.service.close()
+
+    def test_renewal_cannot_revive_when_lock_wait_passes_deadline(self):
+        import threading
+        now = [100]
+        self.service.clock = lambda: now[0]
+        old = grant(self.secret, 3, self.session, 200)
+        self.service.begin(3, self.session, old, 'PHONE')
+        request, release = threading.Event(), threading.Event()
+        def renew(*_):
+            request.set(); release.wait(2)
+            return grant(self.secret, 3, self.session, 250)
+        self.api.renew_grant = renew
+        result = []
+        worker = threading.Thread(target=lambda: result.append(self.service.renew_grant()))
+        worker.start(); self.assertTrue(request.wait(1))
+        with self.service.lock:
+            release.set()
+            time.sleep(.03)
+            now[0] = 131
+        worker.join(2)
+        self.assertEqual(result, [False])
+        self.assertEqual(self.service.grant, old)
+        self.service.close()
+
     def test_invalid_grant_never_opens_or_fetches_context(self):
         with self.assertRaises(ValueError):
             self.service.begin(4, self.session, self.token, 'PHONE')

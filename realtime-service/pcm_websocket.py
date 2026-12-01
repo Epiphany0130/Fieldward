@@ -19,6 +19,8 @@ class PcmWebSocketTransport(WebSocketTransport):
         self.pending_diagnoses = []
         self._reserved = False
         self.evidence_timeout = 5
+        self.renew_interval = None  # Explicit opt-in for local synthetic tests only.
+        self.renew_timeout = 5
 
     def _start_disconnect(self, diagnosis):
         task = asyncio.create_task(asyncio.to_thread(diagnosis.disconnect))
@@ -54,7 +56,7 @@ class PcmWebSocketTransport(WebSocketTransport):
         return not self.pending_diagnoses
 
     async def _session(self, reader, writer):
-        segment = coordinator = turn = cancellation = ack_task = diagnosis = None
+        segment = coordinator = turn = cancellation = ack_task = diagnosis = renewal_task = read_task = None
         prompt = 'Respond briefly'
         completed = False
         disconnect_started = False
@@ -80,6 +82,30 @@ class PcmWebSocketTransport(WebSocketTransport):
             else:
                 _, digest, expires = self._authorize(message)
                 self.used[digest] = expires
+            def expiry():
+                if diagnosis:
+                    with diagnosis.lock:
+                        return getattr(diagnosis, 'grant_deadline', 0)
+                return expires
+            async def renew_periodically():
+                nonlocal disconnect_started, generation
+                while True:
+                    await asyncio.sleep(self.renew_interval)
+                    try:
+                        await asyncio.wait_for(asyncio.to_thread(diagnosis.renew_grant), self.renew_timeout)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        if not disconnect_started:
+                            generation += 1
+                            disconnect_started = True
+                            self._start_disconnect(diagnosis)
+                        writer.close()
+                        return
+            if diagnosis and self.renew_interval is not None:
+                if self.renew_interval <= 0:
+                    raise ValueError('invalid renewal interval')
+                renewal_task = asyncio.create_task(renew_periodically())
             await self._send(writer, opened)
 
             async def finish(pcm, current, token, cancelled):
@@ -96,15 +122,15 @@ class PcmWebSocketTransport(WebSocketTransport):
                         if result is None:
                             return
                     except TurnError as exc:
-                        if token == generation and self.clock() < expires:
+                        if token == generation and self.clock() < expiry():
                             await self._send(writer, {'type': 'turn_error', 'stage': exc.stage,
                                 'understanding_usage': exc.understanding_usage, 'tts_usage': exc.tts_usage})
                         return
                     except Exception:
-                        if token == generation and self.clock() < expires:
+                        if token == generation and self.clock() < expiry():
                             await self._send(writer, {'type': 'turn_error'})
                         return
-                    if token != generation or self.clock() >= expires:
+                    if token != generation or self.clock() >= expiry():
                         return
                     if diagnosis:
                         try:
@@ -119,16 +145,16 @@ class PcmWebSocketTransport(WebSocketTransport):
                                 self._start_disconnect(diagnosis)
                             writer.close()
                             return
-                    if token != generation or self.clock() >= expires:
+                    if token != generation or self.clock() >= expiry():
                         return
                     if diagnosis and getattr(result, 'question', None):
                         prompt = result.question
                     for offset in range(0, len(result.audio), 24000):
-                        if token != generation or self.clock() >= expires:
+                        if token != generation or self.clock() >= expiry():
                             return
                         await self._send(writer, {'type': 'audio_chunk', 'sequence': offset // 24000,
                             'data': base64.b64encode(result.audio[offset:offset + 24000]).decode()})
-                    if token == generation and self.clock() < expires:
+                    if token == generation and self.clock() < expiry():
                         await self._send(writer, {'type': 'turn_complete', 'understanding_usage': result.understanding_usage,
                                                   'tts_usage': result.tts_usage})
                 except ConnectionError:
@@ -141,20 +167,28 @@ class PcmWebSocketTransport(WebSocketTransport):
                 try:
                     if previous and not previous.done():
                         await asyncio.shield(previous)
-                    if token == generation and self.clock() < expires:
+                    if token == generation and self.clock() < expiry():
                         ack_pending = False
                         await self._send(writer, {'type': 'interrupted'})
                 except ConnectionError:
                     pass
 
             while True:
-                remaining = expires - self.clock()
+                remaining = expiry() - self.clock()
                 if remaining <= 0:
                     raise ValueError
-                message = await self._read(reader, min(remaining, self.idle_timeout))
+                if read_task is None:
+                    read_task = asyncio.create_task(self._read(reader, self.idle_timeout))
+                try:
+                    message = await asyncio.wait_for(asyncio.shield(read_task), remaining)
+                    read_task = None
+                except asyncio.TimeoutError:
+                    if self.clock() < expiry():
+                        continue
+                    raise
                 # A read may already hold a buffered message when another task
                 # invalidates the diagnosis after evidence submission times out.
-                if disconnect_started or self.clock() >= expires:
+                if disconnect_started or self.clock() >= expiry():
                     raise ValueError
                 kind = message.get('type')
                 if kind == 'close' and set(message) == {'type'}:
@@ -230,6 +264,12 @@ class PcmWebSocketTransport(WebSocketTransport):
                 pass
         finally:
             generation += 1
+            if renewal_task:
+                renewal_task.cancel()
+                await asyncio.gather(renewal_task, return_exceptions=True)
+            if read_task:
+                read_task.cancel()
+                await asyncio.gather(read_task, return_exceptions=True)
             if cancellation:
                 cancellation.set()
             if ack_task and not ack_task.done():

@@ -96,6 +96,8 @@ class DiagnosisSession:
         self.busy = False
         self.inflight = 0
         self.cleanup_inflight = 0
+        self.renewing = False
+        self.lease_epoch = 0
 
     def is_settled(self):
         with self.lock:
@@ -243,8 +245,42 @@ class DiagnosisSession:
         del self.begin_identity, self.begin_epoch
         self.grant_deadline = expires
         self.state = 'active'
-        self._arm(min(expires, now + 30))
+        self.idle_deadline = now + 30
+        self._arm(min(expires, self.idle_deadline))
         return {'plan': copy.deepcopy(plan), 'capabilities': capabilities}
+
+    def renew_grant(self):
+        """Refresh only an active local-test session; a late response cannot reopen it."""
+        with self.lock:
+            if self.state != 'active' or self.busy or self.renewing:
+                return False
+            self.renewing = True
+            self.inflight += 1
+            identity = (self.account, self.session, self.grant)
+            epoch = self.lease_epoch
+        try:
+            fresh = self.api.renew_grant(*identity)
+            now = self.clock()
+            if not verify_grant(self.secret, fresh, identity[0], identity[1], now=now):
+                raise ValueError('invalid renewal')
+            body = base64.urlsafe_b64decode(fresh.split('.')[0] + '===')
+            expires = int(body.decode('ascii').split(':')[2])
+            if expires - now > 300:
+                raise ValueError('invalid renewal lifetime')
+            with self.lock:
+                now = self.clock()
+                if (self.state != 'active' or self.lease_epoch != epoch or self.busy
+                        or self.grant != identity[2] or now >= self.deadline):
+                    return False
+                if not verify_grant(self.secret, fresh, identity[0], identity[1], now=now) or expires < self.grant_deadline:
+                    raise ValueError('renewal reduced grant lifetime')
+                self.grant, self.grant_deadline = fresh, expires
+                self._arm(min(expires, self.idle_deadline))
+                return True
+        finally:
+            with self.lock:
+                self.renewing = False
+                self.inflight -= 1
 
     @_locked
     def media(self, data):
@@ -258,7 +294,8 @@ class DiagnosisSession:
             self._local.cleanup.append(session)
             self.close()
             raise
-        self._arm(min(self.grant_deadline, self.clock() + 30))
+        self.idle_deadline = self.clock() + 30
+        self._arm(min(self.grant_deadline, self.idle_deadline))
 
     @_locked
     def observe(self, points):
@@ -270,7 +307,8 @@ class DiagnosisSession:
             raise ValueError('invalid evidence')
         if points:
             self._external(self.bridge.provider.observe, list(points))
-        self._arm(min(self.grant_deadline, self.clock() + 30))
+        self.idle_deadline = self.clock() + 30
+        self._arm(min(self.grant_deadline, self.idle_deadline))
 
     @_locked
     def complete(self, finish_request, report_event):
@@ -404,13 +442,14 @@ class DiagnosisSession:
         if expected_generation is not None and expected_generation != self.generation:
             return
         self.generation += 1
+        self.lease_epoch += 1
         self._local.clear_provider = True
         if self.timer:
             self.timer.cancel()
             self.timer = None
         if hasattr(self, 'session'):
             self._local.cleanup.append(self.session)
-        for name in ('plan', 'report', 'finish_request', 'report_event', 'account', 'session', 'deadline', 'grant_deadline', 'grant', 'epoch', 'begin_identity', 'begin_epoch'):
+        for name in ('plan', 'report', 'finish_request', 'report_event', 'account', 'session', 'deadline', 'idle_deadline', 'grant_deadline', 'grant', 'epoch', 'begin_identity', 'begin_epoch'):
             if hasattr(self, name):
                 delattr(self, name)
         self.state = 'closed'
