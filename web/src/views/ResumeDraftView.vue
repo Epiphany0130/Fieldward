@@ -15,6 +15,7 @@ import {
   type ResumeLayout, type ResumePanel, type ResumeSection, type ResumeSubmission, type Skill,
 } from '../resumeDraft'
 import { account, forgetSession } from '../session'
+import { createResumeDraftOwner } from '../resumeDraftOwner.mjs'
 
 type Row<T> = { key: number; value: T }
 const experiencePrompts: Record<ExperienceType, string> = {
@@ -52,6 +53,7 @@ const saveError = ref('')
 const conflict = ref(false)
 const checkBasics = ref(false)
 let nextKey = 1
+const owner = createResumeDraftOwner(() => account.value?.id)
 
 const content = computed<ResumeContent>(() => {
   const [education, ...additional] = educationRows.value.map(({ value }) => value)
@@ -182,32 +184,32 @@ async function loadDraft() {
   if (loading.value || action.value) return
   loading.value = true
   loadError.value = ''
-  try {
-    const draft = await api<ResumeDraft>('/resume/draft')
-    if (draft.accountId !== account.value?.id) {
-      throw new ApiError(403, '当前登录账号已变更，请刷新页面以打开当前账号的草稿。')
-    }
-    profile.value = draft.content.profile
-    educationRows.value = [draft.content.education, ...draft.content.additionalEducation].map(row)
-    experiences.value = draft.content.experiences.map(row)
-    skills.value = draft.content.skills.map(row)
-    layout.value = { ...draft.content.layout, sections: activeSections(draft.content) }
-    if (optionalSection.value && !layout.value.sections.includes(optionalSection.value.id)) selectPanel('PROFILE')
-    savedContent.value = fingerprint.value
-    base.value = draft
-    saveError.value = ''
-    conflict.value = false
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401 && !base.value) {
-      forgetSession()
-      await router.replace({ name: 'login' })
-    } else {
-      const target = base.value ? saveError : loadError
-      target.value = errorMessage(error)
-    }
-  } finally {
-    loading.value = false
-  }
+  await owner.load(
+    () => api<ResumeDraft>('/resume/draft'),
+    (draft) => {
+      if (draft.accountId !== account.value?.id) throw new ApiError(403, '当前登录账号已变更，请刷新页面以打开当前账号的草稿。')
+      profile.value = draft.content.profile
+      educationRows.value = [draft.content.education, ...draft.content.additionalEducation].map(row)
+      experiences.value = draft.content.experiences.map(row)
+      skills.value = draft.content.skills.map(row)
+      layout.value = { ...draft.content.layout, sections: activeSections(draft.content) }
+      if (optionalSection.value && !layout.value.sections.includes(optionalSection.value.id)) selectPanel('PROFILE')
+      savedContent.value = fingerprint.value
+      base.value = draft
+      saveError.value = ''
+      conflict.value = false
+    },
+    async (error) => {
+      if (error instanceof ApiError && error.status === 401 && !base.value) {
+        forgetSession()
+        await router.replace({ name: 'login' })
+      } else {
+        const target = base.value ? saveError : loadError
+        target.value = errorMessage(error)
+      }
+    },
+    () => { loading.value = false },
+  )
 }
 
 async function writeResume(nextAction: 'save' | 'submit') {
@@ -226,34 +228,29 @@ async function writeResume(nextAction: 'save' | 'submit') {
   const snapshot = fingerprint.value
   action.value = nextAction
   saveError.value = ''
-  try {
-    if (dirty.value) {
-      base.value = await api<ResumeDraft>('/resume/draft', 'PUT', {
-        accountId: base.value.accountId,
-        revision: base.value.revision,
-        content: JSON.parse(snapshot),
-      })
-      savedContent.value = snapshot
-    }
-    if (nextAction === 'submit') {
-      const submission = await api<ResumeSubmission>('/resume/submit', 'POST', {
-        accountId: base.value.accountId,
-        revision: base.value.revision,
-      })
-      base.value.submittedDraftVersion = submission.version
-      if (!base.value.submission || submission.version > base.value.submission.version) {
-        base.value.submission = submission
-      }
+  const shouldSave = dirty.value
+  const original = base.value
+  await owner.write<ResumeDraft, ResumeSubmission>({
+    save: shouldSave ? () => api<ResumeDraft>('/resume/draft', 'PUT', {
+      accountId: original.accountId, revision: original.revision, content: JSON.parse(snapshot),
+    }) : undefined,
+    onSaved: (draft) => { base.value = draft; savedContent.value = snapshot },
+    submit: nextAction === 'submit' ? () => api<ResumeSubmission>('/resume/submit', 'POST', {
+      accountId: original.accountId, revision: base.value!.revision,
+    }) : undefined,
+    onSubmitted: async (submission) => {
+      base.value!.submittedDraftVersion = submission.version
+      if (!base.value!.submission || submission.version > base.value!.submission.version) base.value!.submission = submission
       if (submission.version === 1) await router.replace({ name: 'career-direction' })
-    }
-  } catch (error) {
-    conflict.value = error instanceof ApiError && error.status === 409
-    saveError.value = error instanceof ApiError && error.status === 401
-      ? '登录已失效。请在另一个标签页重新登录该账号，再回到这里继续。'
-      : errorMessage(error)
-  } finally {
-    action.value = null
-  }
+    },
+    onError: (error) => {
+      conflict.value = error instanceof ApiError && error.status === 409
+      saveError.value = error instanceof ApiError && error.status === 401
+        ? '登录已失效。请在另一个标签页重新登录该账号，再回到这里继续。'
+        : errorMessage(error)
+    },
+    onFinally: () => { action.value = null },
+  })
 }
 
 function reloadSavedDraft() {
@@ -271,8 +268,27 @@ watch(dirty, (value) => {
   else window.removeEventListener('beforeunload', warnBeforeUnload)
 }, { flush: 'sync' })
 onBeforeRouteLeave(() => !account.value || confirmDiscardDraft())
-onMounted(loadDraft)
+watch(() => account.value?.id, () => {
+  owner.invalidate()
+  base.value = undefined
+  profile.value = emptyProfile()
+  educationRows.value = [{ key: 0, value: emptyEducation() }]
+  experiences.value = []
+  skills.value = []
+  layout.value = { theme: 'RULED', density: 'STANDARD', sections: ['COURSEWORK', 'SKILLS'], titles: {}, hiddenSections: [], appearance: defaultAppearance() }
+  savedContent.value = ''
+  panel.value = 'PROFILE'
+  loading.value = false
+  action.value = null
+  loadError.value = ''
+  saveError.value = ''
+  conflict.value = false
+  checkBasics.value = false
+  if (account.value) void loadDraft()
+}, { flush: 'sync' })
+onMounted(() => { if (account.value) void loadDraft() })
 onBeforeUnmount(() => {
+  owner.invalidate()
   window.removeEventListener('beforeunload', warnBeforeUnload)
   draftHasUnsavedChanges.value = false
 })
