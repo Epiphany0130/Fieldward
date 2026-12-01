@@ -252,6 +252,48 @@ class RecoveryTest(unittest.TestCase):
             second.close()
 
 class LifecycleRecoveryTest(unittest.TestCase):
+    def test_abrupt_exit_during_completion_recovers_generated_report_without_raw_media(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            script = '''
+import os,sys,uuid
+from diagnosis_recovery import DiagnosisRecovery
+from diagnosis_session import DiagnosisSession
+from fake_provider import FakeProvider
+from test_diagnosis_session import Api, Planner, grant
+class Crashing(Api):
+    def register_diagnosis_operation(self,*args): return {'epoch':0}
+    def complete_diagnosis(self,*args): os._exit(73)
+class InputPlanner(Planner):
+    def observe(self, points): self.transient = points
+s=DiagnosisRecovery(sys.argv[1]); secret=b'x'*32; session=str(uuid.uuid4())
+d=DiagnosisSession(secret,Crashing(),FakeProvider(),InputPlanner(),lambda *a:None,recovery=s)
+d.begin(3,session,grant(secret,3,session),'PHONE')
+d.media(b'UNIQUE_MEDIA_4c6a72'); d.media_provider.cache(session,b'UNIQUE_MEDIA_4c6a72','UNIQUE_TRANSCRIPT_08eb92')
+d.observe(['UNIQUE_TRANSCRIPT_08eb92']); d.complete('finish','event')
+'''
+            child = subprocess.run([sys.executable, '-c', script, path], env={**os.environ, 'PYTHONPATH': '.:tests'})
+            self.assertEqual(child.returncode, 73)
+            with open(path, 'rb') as stored:
+                before = stored.read()
+            self.assertIn(b'Practice', before)  # The concise staged report exists.
+            self.assertNotIn(b'UNIQUE_MEDIA_4c6a72', before)
+            self.assertNotIn(b'UNIQUE_TRANSCRIPT_08eb92', before)
+            class Recover(Api):
+                def recover_diagnosis(self, *args):
+                    self.calls.append(args)
+                    return {'sessionId': args[1]}
+            recovery, api = DiagnosisRecovery(path), Recover()
+            self.assertTrue(recovery.retry_pending(api))
+            self.assertEqual(api.calls[0][3:5], ('finish', 'event'))
+            self.assertEqual(api.calls[0][5]['summary'], 'Practice')
+            with open(path, 'rb') as stored:
+                data = stored.read()
+            self.assertNotIn(b'private', data)
+            self.assertNotIn(b'Practice', data)
+            recovery.close()
     def test_report_is_staged_before_network_completion(self):
         from diagnosis_session import DiagnosisSession
         from fake_provider import FakeProvider
