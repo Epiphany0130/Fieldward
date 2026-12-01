@@ -1,36 +1,19 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
+import { createDevicePreview } from '../realtimeDevicePreview.mjs'
 
 const mode = ref<'PHONE' | 'VIDEO'>('PHONE')
 const status = ref('请选择电话或视频，检查设备权限。')
 const preview = ref<HTMLVideoElement | null>(null)
 const busy = ref(false)
-let stream: MediaStream | undefined
-let generation = 0
-
-function stop() {
-  generation++
-  stream?.getTracks().forEach(track => track.stop())
-  stream = undefined
-  if (preview.value) preview.value.srcObject = null
-}
-async function check() {
-  stop()
-  const current = generation
-  busy.value = true
-  try {
-    const acquired = await navigator.mediaDevices.getUserMedia({ audio: true, video: mode.value === 'VIDEO' })
-    if (current !== generation) { acquired.getTracks().forEach(track => track.stop()); return }
-    stream = acquired
-    if (preview.value) preview.value.srcObject = acquired
-    status.value = mode.value === 'VIDEO' ? '麦克风和摄像头已授权。' : '麦克风已授权。'
-  } catch {
-    if (current === generation) status.value = '无法使用设备，请检查浏览器权限和设备连接后重试。'
-  } finally {
-    busy.value = false
-  }
-}
-onBeforeUnmount(stop)
+const device = createDevicePreview({
+  request: constraints => navigator.mediaDevices.getUserMedia(constraints),
+  state: next => { busy.value = next.busy; status.value = next.status },
+  preview: stream => { if (preview.value) preview.value.srcObject = stream },
+})
+function stop() { device.stop() }
+function check() { return device.check(mode.value) }
+onBeforeUnmount(() => device.dispose())
 </script>
 
 <template>
