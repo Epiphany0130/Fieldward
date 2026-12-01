@@ -73,7 +73,12 @@ class RealtimeDisabledTest {
         var account = mock(com.fieldward.account.AccountPrincipal.class);
         when(account.accountId()).thenReturn(42L);
         var controller = new RealtimeController(sessions, authorization, diagnosis, true);
-        controller.start(account, new RealtimeController.Start("DIAGNOSIS", "PHONE", "request", "java-backend"));
+        assertThatThrownBy(() -> controller.start(account, new RealtimeController.Start("DIAGNOSIS", "PHONE", "wrong", "java-backend", null, null, "43")))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.start(account, new RealtimeController.Start("SKILLS", "PHONE", "wrong", null, null, null, "43")))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verifyNoInteractions(diagnosis);
+        controller.start(account, new RealtimeController.Start("DIAGNOSIS", "PHONE", "request", "java-backend", null, null, "42"));
         verify(diagnosis).start(42, "java-backend", "PHONE", "request");
         verifyNoInteractions(sessions);
     }

@@ -42,12 +42,12 @@ class RealtimeController {
     @PostMapping
     RealtimeSessionService.SessionView start(@AuthenticationPrincipal AccountPrincipal account, @Valid @RequestBody Start input) {
         requireEnabled();
+        if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "当前登录账号已变更");
         if ("DIAGNOSIS".equals(input.purpose())) {
             if (input.directionId() == null || input.directionId().isBlank()) throw new IllegalArgumentException("missing direction");
             return diagnosis.start(account.accountId(), input.directionId(), input.mode(), input.requestId());
         }
         if ("INTERVIEW".equals(input.purpose())) {
-            if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "当前登录账号已变更");
             if (input.resumeVersion()==null) throw new IllegalArgumentException("missing resume version");
             return interviews.start(account.accountId(),input.mode(),input.requestId(),input.resumeVersion(),input.jobVersion(),input.directionId());
         }
