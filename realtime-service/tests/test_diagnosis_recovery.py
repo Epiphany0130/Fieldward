@@ -18,6 +18,22 @@ class Api:
 
 
 class RecoveryTest(unittest.TestCase):
+    def test_staged_report_rejects_nested_raw_data_in_field_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = DiagnosisRecovery(os.path.join(directory, 'outbox'))
+            operation = str(uuid.uuid4())
+            store.remember(3, str(uuid.uuid4()), operation)
+            base = {'directionId': 'java', 'summary': 'brief', 'findings': [], 'presentationAdvice': None}
+            for invalid in (
+                {**base, 'summary': {'transcript': 'private'}},
+                {**base, 'directionId': {'media': 'private'}},
+                {**base, 'presentationAdvice': ['private']},
+                {**base, 'findings': [{'capabilityId': 'java', 'outcome': 'PASSED', 'highlight': {'transcript': 'private'}}]},
+            ):
+                with self.assertRaises(ValueError):
+                    store.stage_report(operation, 'finish', 'event', 1, invalid)
+            self.assertEqual(store.db.execute('SELECT count(*) FROM staged').fetchone()[0], 0)
+            store.close()
     def test_terminal_report_recovery_discards_outbox_but_transient_error_preserves_it(self):
         from urllib.error import HTTPError
         with tempfile.TemporaryDirectory() as directory:

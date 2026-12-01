@@ -59,11 +59,19 @@ class DiagnosisRecovery:
 
     def stage_report(self, operation, request, event, epoch, report):
         operation = str(uuid.UUID(operation))
+        def text(value, maximum):
+            return isinstance(value, str) and len(value.encode('utf-16-le', errors='surrogatepass')) // 2 <= maximum
         if (not all(isinstance(v, str) and v.strip() and len(v) <= 150 for v in (request, event))
                 or type(epoch) is not int or epoch < 0 or not isinstance(report, dict)
                 or set(report) != {'directionId', 'summary', 'findings', 'presentationAdvice'}
-                or not isinstance(report['findings'], list)
-                or any(not isinstance(f, dict) or set(f) != {'capabilityId', 'outcome', 'highlight'} for f in report['findings'])):
+                or not text(report['directionId'], 200) or not report['directionId'].strip()
+                or not text(report['summary'], 2000)
+                or (report['presentationAdvice'] is not None and not text(report['presentationAdvice'], 500))
+                or not isinstance(report['findings'], list) or len(report['findings']) > 100
+                or any(not isinstance(f, dict) or set(f) != {'capabilityId', 'outcome', 'highlight'}
+                       or not text(f['capabilityId'], 200) or not f['capabilityId'].strip()
+                       or f['outcome'] not in ('PASSED', 'NEEDS_PRACTICE', 'PENDING')
+                       or not text(f['highlight'], 500) for f in report['findings'])):
             raise ValueError('invalid staged report')
         encoded = json.dumps(report, ensure_ascii=False, separators=(',', ':'))
         if len(encoded.encode('utf-8')) > 262144:
