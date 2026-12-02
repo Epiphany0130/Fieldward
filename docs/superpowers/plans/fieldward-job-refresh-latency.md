@@ -56,3 +56,29 @@ mvn -o -f "$probe_dir/pom.xml" -Dtest=JobRefreshLatencyIT -Dfieldward.probe-firs
 ```
 
 [验收探针](../../../api/src/test/java/com/fieldward/jobs/JobRefreshLatencyIT.java) · [页面轮询实现](../../../web/src/views/JobsView.vue)
+
+## 登录后的 Chrome 岗位页
+
+2026-12-02 使用 Chrome 158.0.8127.89、Node 22.15.0 和前述双岗位数据，按顺序启动三个独立数据库、Spring 服务和浏览器用户目录。学生通过登录表单和 CSRF 取得会话，打开岗位页后始终停留在同一文档。岗位抽取和个人分析的调度周期均为 5 秒，页面保留 15 秒刷新周期以及自动请求缺失个人分析的行为。
+
+基线要求页面依次显示 A 100%、B 50%，两张岗位卡均给出 SQL 通过证据。提交 A 的岗位改版后，等待 B 50%、A 0% 出现在此顺序。再提交能力证据变更，等待 A 100%、B 50%，且两张卡的证据链接都显示本次事务新增的 Python 通过证据编号。B 的百分比保持 50%，这条证据链接用来识别其解释是否也已更新。
+
+每段从 Java 写入事务返回后开始计时，直到 Chrome 中已渲染的卡片满足分数、排列和证据条件并通知 Java。探针每 75 毫秒读取一次页面，还验证文档未重新加载且浏览器已完成新的岗位列表请求。耗时包括等待页面轮询、模型替身和后台工作的耗时、页面渲染及跨进程观察误差。测量使用合成模型和本机网络，起点在岗位版本或能力证据提交之后。外部来源变动的发现时延、实际模型服务时间和生产负载仍未测量。
+
+| 从变更事务提交到同一页面显示更新结果 | 第 1 轮 | 第 2 轮 | 第 3 轮 |
+| --- | ---: | ---: | ---: |
+| 岗位 A 改版，显示 B 50%、A 0% | 14.867 s | 14.857 s | 14.868 s |
+| 能力证据更新，显示 A 100%、B 50% 和新证据编号 | 14.978 s | 14.992 s | 15.017 s |
+
+两种变更都紧随上一种结果在页面可见之后提交，因此采样位置接近下一次页面轮询的完整等待周期。这三轮足以复验自动更新，不能用于推算生产环境的时延分位数。
+
+在另一个临时源码副本中移除页面的 15 秒定时器，初始分数及顺序仍可见，岗位改版后 38 秒内未出现新排序，验收按预期失败。正常测量使用仓库原有页面代码。[浏览器观察脚本](../../../realtime-service/browser-test/job-refresh-browser.mjs) · [事务与计时探针](../../../api/src/test/java/com/fieldward/jobs/JobRefreshBrowserProbe.java)
+
+在仓库根目录运行以下命令可复现一次。先安装 web 项目的依赖，并确保本机可启动 Chrome。命令创建临时 API 副本来隔离 Maven 编译输出，Vite 缓存和浏览器用户目录由探针单独创建。可通过 `CHROME_PATH` 指定 Chrome 可执行文件。
+
+```sh
+repo_root=$(pwd -P)
+probe_api=$(mktemp -d "${TMPDIR:-/tmp}/fieldward-job-browser-api.XXXXXXXX")
+cp -R api/pom.xml api/src "$probe_api/"
+mvn -o -f "$probe_api/pom.xml" -Dtest=JobRefreshLatencyIT -Dfieldward.job-browser-root="$repo_root" test
+```

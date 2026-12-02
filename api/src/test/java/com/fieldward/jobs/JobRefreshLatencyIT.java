@@ -91,6 +91,17 @@ class JobRefreshLatencyIT extends PostgresIntegrationTest {
         db.update("INSERT INTO diagnosis_reports(session_id,account_id,request_id,input,report) VALUES (?,?,'fixture','{}','{}')", session, owner);
         evidence(owner, "sql", "PASSED", "initial-sql");
         evidence(owner, PYTHON, "NEEDS_PRACTICE", "initial-python");
+        String browserRoot = System.getProperty("fieldward.job-browser-root");
+        if (browserRoot != null) {
+            tx.executeWithoutResult(status -> { save("A", "SQL"); save("B", "SQL；Python"); });
+            JobRefreshBrowserProbe.measure(java.nio.file.Path.of(browserRoot), port, EMAIL, PASSWORD,
+                    () -> tx.executeWithoutResult(status -> save("A", "Python")),
+                    () -> tx.execute(status -> {
+                        evidence(owner, "sql", "NEEDS_PRACTICE", "recheck-sql");
+                        return evidence(owner, PYTHON, "PASSED", "recheck-python");
+                    }));
+            return;
+        }
         var csrf = get("/api/auth/csrf");
         send(request("/api/auth/login").header(csrf.path("headerName").asString(), csrf.path("token").asString())
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("email", EMAIL, "password", PASSWORD)))).build());
