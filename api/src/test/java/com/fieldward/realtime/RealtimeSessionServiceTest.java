@@ -16,6 +16,16 @@ class RealtimeSessionServiceTest extends PostgresIntegrationTest {
         return db.queryForObject("INSERT INTO accounts(email, display_name, password_hash, role) VALUES (?, 'Test', 'hash', 'STUDENT') RETURNING id", Long.class, UUID.randomUUID() + "@example.test");
     }
 
+    @Test void lookupDiagnosisStartIsReadOnlyAndAccountScoped() {
+        long owner = account(), other = account();
+        String request = UUID.randomUUID().toString();
+        var session = sessions.start(owner, "DIAGNOSIS", "PHONE", request);
+        assertThat(sessions.findDiagnosisStart(owner, request).id()).isEqualTo(session.id());
+        assertThatThrownBy(() -> sessions.findDiagnosisStart(other, request)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> sessions.findDiagnosisStart(owner, "absent")).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?", String.class, "realtime:" + session.id() + ":0")).isEqualTo("ACTIVE");
+    }
+
     @Test void preProviderAbortReleasesOnceAndStartedProviderCannotBeRefunded() {
         long owner = account(), other = account();
         var first = sessions.start(owner, "DIAGNOSIS", "PHONE", UUID.randomUUID().toString());

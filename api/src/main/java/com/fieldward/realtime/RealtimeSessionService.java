@@ -24,6 +24,13 @@ public class RealtimeSessionService {
     }
     @Transactional(readOnly = true)
     public SessionView get(long accountId, UUID id) { return read(accountId, id, false); }
+    @Transactional(readOnly = true)
+    public SessionView findDiagnosisStart(long accountId, String requestId) {
+        valid(requestId);
+        return db.query("SELECT id, purpose, mode, status, revision, summary FROM realtime_sessions WHERE account_id=? AND start_request=? AND purpose='DIAGNOSIS'",
+            (rs, n) -> new SessionView(rs.getObject("id", UUID.class), rs.getString("purpose"), rs.getString("mode"), rs.getString("status"), rs.getInt("revision"), rs.getString("summary")), accountId, requestId)
+            .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "会话不存在"));
+    }
     /** Acquire before account locks when composing session creation with other operations. */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void lockStartRequest(String requestId) {

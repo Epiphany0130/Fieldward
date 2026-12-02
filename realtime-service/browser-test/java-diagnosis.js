@@ -1,5 +1,5 @@
 // Local experiments only. Java and Python production realtime remain disabled.
-export async function startDiagnosis({ post, pcm, accountId, directionId, requestId, port, isCurrent, signal }) {
+export async function startDiagnosis({ post, get, pcm, accountId, directionId, requestId, port, isCurrent, signal }) {
   const account = Number(accountId)
   if (typeof accountId !== 'string' || !/^[1-9]\d*$/.test(accountId) || !Number.isSafeInteger(account) ||
       typeof directionId !== 'string' || !directionId.trim() || typeof requestId !== 'string' || !requestId.trim() ||
@@ -26,6 +26,13 @@ export async function startDiagnosis({ post, pcm, accountId, directionId, reques
   } catch {
     pcm.stop?.()
     let compensation = 'unconfirmed'
+    if (!sessionId && startAttempted && signal?.aborted && isCurrent() && typeof get === 'function') {
+      try {
+        const query = new URLSearchParams({ accountId, requestId })
+        const recovered = await get(`/api/realtime/diagnosis-by-request?${query}`)
+        if (isCurrent() && validId(recovered?.id)) sessionId = recovered.id
+      } catch { /* missing may mean the original request is still in flight */ }
+    }
     if (!sessionId && startAttempted && !cancelled()) {
       try {
         const recovered = await post('/api/realtime', startBody)

@@ -75,3 +75,13 @@ test('cancelled pending start never retries a request that may create a reservat
   await assert.rejects(pending, error => error.compensation === 'unconfirmed' && error.sessionId === undefined)
   assert.equal(calls, 1)
 })
+
+test('cancelled lost response uses only a read-only lookup and safe abort', async () => {
+  const controller = new AbortController(), calls = []; let rejectStart
+  const post = (path, body) => { calls.push(['POST',path,body]); if (path === '/api/realtime') return new Promise((_,reject) => { rejectStart=reject }); return Promise.resolve({id:sid,status:'PAUSED'}) }
+  const get = async path => { calls.push(['GET',path]); return {id:sid,status:'ACTIVE'} }
+  const pending = startDiagnosis({...options,post,get,signal:controller.signal,pcm:{connectReady:async()=>{},stop(){}}})
+  controller.abort(); rejectStart(Error('lost'))
+  await assert.rejects(pending, error => error.compensation === 'confirmed')
+  assert.deepEqual(calls.map(c=>c[0]), ['POST','GET','POST'])
+})

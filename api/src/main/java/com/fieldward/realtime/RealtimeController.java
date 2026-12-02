@@ -54,6 +54,12 @@ class RealtimeController {
         }
         return sessions.start(account.accountId(), input.purpose(), input.mode(), input.requestId());
     }
+    @GetMapping("/diagnosis-by-request")
+    RealtimeSessionService.SessionView findDiagnosisStart(@AuthenticationPrincipal AccountPrincipal account, @RequestParam String accountId, @RequestParam String requestId) {
+        requireEnabled();
+        if (!Long.toString(account.accountId()).equals(accountId)) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "当前登录账号已变更");
+        return sessions.findDiagnosisStart(account.accountId(), requestId);
+    }
     @GetMapping("/{id}")
     RealtimeSessionService.SessionView get(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id) { return sessions.get(account.accountId(), id); }
     @PostMapping("/{id}/checkpoint")
