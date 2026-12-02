@@ -8,18 +8,26 @@ export class PcmClient {
     this.readyReject?.(Error('connection stopped')); this.readyResolve = this.readyReject = undefined
     this.stopAudio?.()
     clearTimeout(this.endTimer); this.ending = false
-    this.captureAbort?.abort(); this.captureAbort = undefined
+    clearTimeout(this.completionTimer); this.completionTimer = undefined
+    this.releaseCapture()
     this.recording = false; this.busy = false; this.ignoring = false
-    this.capture?.stop(); this.capture = undefined
-    this.stream?.getTracks().forEach(track => track.stop()); this.stream = undefined
     if (this.socket) {
       this.socket.onmessage = this.socket.onclose = this.socket.onerror = null
-      if (this.socket.readyState === 1) this.socket.send(JSON.stringify({ type: 'close' }))
+      if (this.socket.readyState === 1 && !this.completing) this.socket.send(JSON.stringify({ type: 'close' }))
       this.socket.close(); this.socket = undefined
     }
+    this.completing = false
     this.output = []; this.outputBytes = 0
   }
-  fail() { this.stop(); this.onStatus('测试连接或媒体采集失败，设备已关闭。') }
+  releaseCapture() {
+    this.captureAbort?.abort(); this.captureAbort = undefined
+    this.capture?.stop(); this.capture = undefined
+    this.stream?.getTracks().forEach(track => track.stop()); this.stream = undefined
+  }
+  fail() {
+    const status = this.completing ? '诊断报告状态未确认，请查看报告记录。' : '测试连接或媒体采集失败，设备已关闭。'
+    this.stop(); this.onStatus(status)
+  }
   connectReady(args) {
     this.stop()
     const ready = new Promise((resolve, reject) => {
@@ -53,6 +61,8 @@ export class PcmClient {
             this.capture = capture; this.onStatus('已连接本地 PCM 假服务。')
             clearTimeout(this.readyTimer); this.readyTimer = undefined
             this.readyResolve?.(); this.readyResolve = this.readyReject = undefined
+          } else if (message.type === 'completed' && this.completing) {
+            this.stop(); this.onStatus('诊断报告已完成。')
           } else if (message.type === 'interrupted') {
             this.busy = false; this.ignoring = false; this.output = []; this.outputBytes = 0
           } else if (message.type === 'audio_chunk') {
@@ -75,7 +85,7 @@ export class PcmClient {
     } catch { if (generation === this.generation) this.fail() }
   }
   startTurn() {
-    if (!this.capture || this.recording || this.busy || this.socket?.readyState !== 1) return
+    if (!this.capture || this.recording || this.busy || this.completing || this.socket?.readyState !== 1) return
     this.output = []; this.outputBytes = 0; this.sequence = 0; this.inputBytes = 0; this.recording = true; this.busy = true
     this.socket.send(JSON.stringify({ type: 'pcm_start', encoding: 'pcm_s16le', sample_rate: 16000, channels: 1 }))
   }
@@ -93,7 +103,19 @@ export class PcmClient {
   endTurn() {
     if (this.recording && !this.ending) { this.ending = true; this.endTimer = setTimeout(() => this.finishTurn(), 600) }
   }
+  completeDiagnosis() {
+    if (!this.capture || this.busy || this.ignoring || this.completing || this.socket?.readyState !== 1) return
+    this.completing = true
+    this.releaseCapture()
+    try {
+      this.socket.send(JSON.stringify({ type: 'complete', finish_request: crypto.randomUUID(), report_event: crypto.randomUUID() }))
+      // Allow time for the server's 30-second report deadline and the acknowledgement.
+      this.completionTimer = setTimeout(() => this.fail(), 35000)
+      this.onStatus('正在生成诊断报告。')
+    } catch { this.fail() }
+  }
   interrupt() {
+    if (this.completing) return
     this.stopAudio?.()
     clearTimeout(this.endTimer); this.ending = false
     if (this.socket?.readyState === 1) this.socket.send(JSON.stringify({ type: 'interrupt' }))

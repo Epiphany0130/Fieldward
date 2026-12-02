@@ -59,6 +59,12 @@ class PythonJavaHttpIntegrationTest extends PostgresIntegrationTest {
         runDiagnosisProbe("java_pcm_http_probe.py");
     }
 
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "fieldward.browser-pcm", matches = "true")
+    void browserCaptureCompletesRealJavaDiagnosis() throws Exception {
+        runDiagnosisProbe("browser_pcm_http_probe.py");
+    }
+
     private void runDiagnosisProbe(String probe) throws Exception {
         long owner = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?, 'Synthetic','hash','STUDENT') RETURNING id", Long.class, UUID.randomUUID()+"@test.invalid");
         db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')",owner);

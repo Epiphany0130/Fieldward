@@ -14,7 +14,6 @@ from test_diagnosis_session import Planner
 from test_pcm_diagnosis import FakeTurn
 from test_websocket_transport import WebSocketTransportTest
 
-base, account, session, grant = sys.argv[1:]
 secret = '01234567890123456789012345678901'
 
 class SyntheticPlanner(Planner):
@@ -31,6 +30,7 @@ class SyntheticPlanner(Planner):
         self.evidence = list(evidence)
 
 async def main():
+    base, account, session, grant = sys.argv[1:]
     api = JavaApi(base, secret)
     with tempfile.TemporaryDirectory(prefix='fieldward-pcm-probe-') as directory:
         service = LocalPcmDiagnosisService(secret.encode(), api, FakeTurn, SyntheticPlanner,
@@ -69,4 +69,5 @@ async def main():
                 await writer.wait_closed()
             await service.close()
 
-asyncio.run(main())
+if __name__ == '__main__':
+    asyncio.run(main())

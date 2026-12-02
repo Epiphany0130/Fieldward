@@ -1,7 +1,7 @@
 <!doctype html><html lang="zh"><meta charset="utf-8"><title>本地诊断连接实验</title>
 <h1>本地诊断连接实验</h1><p>仅用于本地合成测试。需要同源代理到已登录的测试 Java 服务；生产实时功能保持关闭。连接可能预留测试积分。此页不监听其他标签页的登录状态变化，切换账号时请立即断开并更新账户 ID；若预留状态未确认，请先核实，不要刷新页面或重新连接。</p>
 <form id="form"><label>账户 ID <input name="account" required></label><label>方向 ID <input name="direction" required></label><label>本地端口 <input name="port" type="number" min="1" max="65535" required></label><button>连接</button></form>
-<button id="start">开始说话</button><button id="end">结束说话</button><button id="interrupt">中断</button><button id="stop">断开</button><p role="status" id="status"></p>
+<button id="start">开始说话</button><button id="end">结束说话</button><button id="interrupt">中断</button><button id="complete">完成诊断</button><button id="stop">断开</button><p role="status" id="status"></p>
 <script type="module">
 import { PcmClient, makePcmCapture } from './pcm-client.js'
 import { startIntentDiagnosis } from './java-diagnosis.js'
@@ -17,6 +17,7 @@ form.onsubmit=e=>{e.preventDefault();demo.start({accountId:form.elements.account
 document.querySelector('#start').onclick=()=>pcm.startTurn()
 document.querySelector('#end').onclick=()=>pcm.endTurn()
 document.querySelector('#interrupt').onclick=()=>pcm.interrupt()
+document.querySelector('#complete').onclick=()=>pcm.completeDiagnosis()
 document.querySelector('#stop').onclick=()=>demo.stop()
 window.addEventListener('pagehide',()=>demo.stop())
 </script></html>

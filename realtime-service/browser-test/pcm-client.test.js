@@ -171,3 +171,67 @@ test('old capture rejection cannot close a newer connection', async () => {
   assert.equal(sockets[1].readyState, 1)
   client.stop()
 })
+
+test('completing a diagnosis sends one request while idle and closes devices before acknowledgement', async () => {
+  const frames = [], statuses = []
+  let stopped = false
+  const socket = { readyState: 1, send(value) { frames.push(JSON.parse(value)) }, close() { this.readyState = 3 } }
+  const client = new PcmClient({
+    getMedia: async () => ({ getTracks: () => [{ stop() { stopped = true } }] }),
+    makeSocket: () => socket, makeCapture: async () => ({ stop() {} }),
+    onStatus: status => statuses.push(status), playAudio() {},
+  })
+  await client.connect({ port: 1 })
+  await socket.onmessage({ data: '{"type":"opened"}' })
+  client.startTurn()
+  client.completeDiagnosis()
+  assert.equal(frames.some(frame => frame.type === 'complete'), false)
+  client.sendChunk(new Uint8Array([1, 2]))
+  client.finishTurn()
+  await socket.onmessage({ data: '{"type":"turn_complete"}' })
+  client.completeDiagnosis()
+  client.completeDiagnosis()
+  client.interrupt()
+  client.startTurn()
+  assert.equal(stopped, true)
+  assert.equal(socket.readyState, 1)
+  const complete = frames.at(-1)
+  assert.equal(complete.type, 'complete')
+  assert.equal(frames.filter(frame => frame.type === 'complete').length, 1)
+  assert.match(complete.finish_request, /^[a-f0-9-]{36}$/)
+  assert.match(complete.report_event, /^[a-f0-9-]{36}$/)
+  await socket.onmessage({ data: '{"type":"completed"}' })
+  assert.equal(stopped, true)
+  assert.equal(socket.readyState, 3)
+  assert.match(statuses.at(-1), /诊断报告已完成/)
+})
+
+
+test('report timeout closes the socket and a late acknowledgement cannot affect a new session', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']})
+  const sockets = [], statuses = []
+  const client = new PcmClient({
+    getMedia: async () => ({getTracks: () => []}),
+    makeSocket: () => {
+      const socket = {readyState: 1, send() {}, close() { this.readyState = 3 }}
+      sockets.push(socket)
+      return socket
+    },
+    makeCapture: async () => ({stop() {}}),
+    onStatus: value => statuses.push(value),
+  })
+  await client.connect({port: 1})
+  const lateMessage = sockets[0].onmessage
+  await lateMessage({data: '{"type":"opened"}'})
+  client.completeDiagnosis()
+  t.mock.timers.tick(36000)
+  assert.equal(sockets[0].readyState, 3)
+  assert.match(statuses.at(-1), /报告.*未确认/)
+  await client.connect({port: 2})
+  await sockets[1].onmessage({data: '{"type":"opened"}'})
+  const status = statuses.at(-1)
+  await lateMessage({data: '{"type":"completed"}'})
+  assert.equal(sockets[1].readyState, 1)
+  assert.equal(statuses.at(-1), status)
+  client.stop()
+})

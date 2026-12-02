@@ -8,6 +8,8 @@ Replay protection is process-local and lasts only until grant expiry. It does no
 
 Run `python3 -m unittest discover -s tests` from this directory. The transport tests require permission to bind a loopback socket.
 
+From `api/`, run `mvn -Dfieldward.browser-pcm=true -Dtest=PythonJavaHttpIntegrationTest test` to exercise the browser diagnosis client with headless Chrome. Set `CHROME_PATH` for a nonstandard browser location. Java creates a synthetic session and grant in isolated PostgreSQL. Chrome generates a 440 Hz tone with Web Audio, sends PCM over a real loopback WebSocket, receives synthetic reply audio and requests the diagnosis report. The test checks report acknowledgement, microphone-track cleanup, one stored report, one credit consumption and a settled reservation.
+
 ## Local browser fake (test only)
 
 `browser_demo.py` starts a separate WebSocket adapter bound to `127.0.0.1`, backed by the same in-memory fake and grant validation. It generates an ephemeral secret and prints a fresh, one-minute, session-bound test grant when Enter is pressed. The secret is never sent to the browser. In a second terminal, from `realtime-service/browser-test`, run `python3 -m http.server 5173 --bind 127.0.0.1`, then open `http://127.0.0.1:5173/`. Enter the displayed port, account, session and grant. Choose VIDEO to request camera and microphone permission; PHONE requests only microphone. The browser sends MediaRecorder chunks to the fake, which discards them. Disconnect or leaving the page stops tracks. Reconnect with a fresh grant. The browser harness is outside the web application and is not shipped as a product feature.
