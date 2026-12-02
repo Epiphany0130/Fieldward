@@ -1,5 +1,26 @@
 # Fieldward MVP acceptance results
 
+## 电脑端网页验收（12 月 2 日更新）
+
+本期交付电脑端网页。移动端适配及真机联调延期。下文的移动端记录属于此前的实验。
+
+最终桌面回归在 `77148e4` 上执行。Java/Chrome 共发现 461 项，458 项通过，3 项条件用例跳过，失败和错误均为 0。此轮关闭付费供应商与移动端开关。Python 259 项、前端与实时客户端 130 项全部通过，Vue 生产构建及 OpenSpec 严格校验通过。付费模式的独立验收结果见下表。
+
+```sh
+mvn -f api/pom.xml -Dfieldward.browser-product=true -Dfieldward.browser-pcm=true \
+  '-Dtest=*Test,BeginnerBrowserJourneyIT,ExperiencedBrowserJourneyIT,DirectionChatBrowserIT,TopicLearningBrowserIT,ReturningStudentBrowserIT,ForgetChatBrowserIT' test
+```
+
+| 场景 | 桌面 Chrome 验收结果 | 边界 |
+| --- | --- | --- |
+| 首次诊断 | 已登录用户用虚构 Spring Boot 简历和两段合成回答接通 MiMo，从五个候选模块中选中 SQL 和 HTTP/Spring Boot。联合索引的回答引出最左前缀追问，校验的回答引出请求对象追问。报告引用对应轮次，学生可打开学习路线，会话仅结算一次。 | 仅在本地验收模式传送固定虚构素材。服务端在至少一轮成功传回客户端后才允许完成。 |
+| 模拟面试 | 岗位电话和方向视频两条路径均曾接通 MiMo 并保存面经，按题进入复习旁聊。另一次真实视频复测在第二轮超时。模拟语音播报超时时，文本反馈和面经仍可使用。 | 真实学生语音和简历尚未启用，视频复测的超时原因未确认。 |
+| 遗忘 | 临时数据库中，学生在主对话预览、取消、重新确认。确认前可下载附件、旧简历及当前简历。确认后前两项返回 404，当前简历返回 200。检查了聊天、OCR、全文检索、模型上下文和其他账号的同字节原件。预览后恢复出新版本或草稿副本，会阻止旧确认。 | 仅测试启动器提供限定资料的清理能力，生产账号尚未开放。 |
+| 岗位匹配 | 可核验的百分比降序排列，其余岗位有待核验提示。两页虚构来源共 102 条，8 个岗位符合收录条件。修改其中 1 条，Chrome 两次分别在 14.87 秒和 15.37 秒显示修订后的排序。更新能力证据后的两次耗时为 15.04 秒和 13.98 秒。即使新分析额度为零或选项接口返回 503，已缓存的分数仍可打开对应证据。 | 使用真实分页解析、同步与后台任务。本次来源调度 1 秒、后台处理 5 秒、页面刷新 15 秒。来源 HTTP 响应及分析模型均在本机模拟。 |
+| 清理与费用 | 媒体结束和断线时释放，公开进度接口只保存服务端定义的进度标签。恢复库启动或定期重试会清除已过 24 小时的暂存报告，保留费用核对标识。 | 成本基准来自 22 次有用量记录的请求，按公布费率估算为 ¥0.0266266。账号账单、供应商留存仍待核对。 |
+
+[桌面通话测试](../../../api/src/test/java/com/fieldward/realtime/ProductDiagnosisBrowserTest.java) · [遗忘测试](../../../api/src/test/java/com/fieldward/mentor/ForgetChatBrowserIT.java) · [岗位刷新测试](../../../api/src/test/java/com/fieldward/jobs/JobRefreshLatencyIT.java) · [费用测算](fieldward-realtime-cost-evaluation.md)
+
 ## Local acceptance on December 2
 
 At 22:59 (UTC+08:00), the final application sources at `ece3171` passed **448 Java tests** with zero failures, errors or skips. This combined run included Spring HTTP, PostgreSQL, Python and Chrome. It covered beginner, experienced and returning students, direction changes, local phone/video diagnosis and interviews, topic learning, privacy, billing recovery and marketplace refresh. **242 Python tests** and **125 web and realtime-client tests** passed. The Vue production build and strict OpenSpec validation also passed.

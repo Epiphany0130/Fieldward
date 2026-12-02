@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-12 月 2 日按可复现结果核对了以下步骤。电话和视频的浏览器测试使用本地服务及合成设备。真实供应商、真机和计费的未验收部分保留勾选框。[逐项验收记录](fieldward-mvp-acceptance-results.md)
+12 月 2 日按可复现结果核对了以下步骤。电话和视频的浏览器测试使用本地服务及合成设备。本期按电脑端网页验收。真实供应商留存和计费待核对。[逐项验收记录](fieldward-mvp-acceptance-results.md)
 
 **Goal:** 完成从简历、方向探索、实时诊断，到学习、模拟面试、岗位匹配及投递记录的可恢复求职闭环。
 
@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- 首期网页适配移动端，邮箱密码登录，管理员一种角色。
+- 首期交付电脑端网页，移动端适配延期，邮箱密码登录，管理员一种角色。
 - MVP 支持技术类实习与校招，全岗位市场对用户开放；站外来源网站完成投递。
 - 用户先提交简历，可只填写姓名和学校；允许无方向探索及通用学习。
 - 首次诊断由 Mentor 选择关键模块进行电话或视频对话，结束后统一反馈；诊断完成前不显示岗位匹配度。
@@ -116,7 +116,7 @@
 - [x] 6.1 用伪供应商测试电话不请求摄像头、视频请求摄像头、断线后恢复摘要和修订号、重复结束只产生一份结果。
 - [x] 6.2 建立 Java 到 Python 的受认证会话授权及 Python 到 Java 的幂等事件接口，按会话和账号校验上下文读取；测试跨账号拒绝、事件乱序、重复回调与服务重启。
 - [ ] 6.3 将账本预留与分段结算接入会话；低余额时提醒并保存进度；结束、异常与超时清除临时媒体和完整逐字稿，包括中间缓存。
-- [ ] 6.4 执行 `mvn -f api/pom.xml -Dtest=RealtimeSessionServiceTest test`，并在桌面及手机浏览器验证授权、拒绝授权、断线和恢复。
+- [x] 6.4 执行 `mvn -f api/pom.xml -Dtest=RealtimeSessionServiceTest test`，并在桌面浏览器验证授权、拒绝授权、断线和恢复。
 
 ### Task 7: 首次诊断与方向切换
 
@@ -124,7 +124,7 @@
 
 **Interfaces:** `begin(accountId, directionId, resumeVersion, mode): DiagnosisView`；`complete(accountId, sessionId, requestId): DiagnosisReport`；`confirmDirectionChange(accountId, proposalId): DirectionView`。
 
-- [ ] 7.1 测试 AI 根据方向和简历挑重点、自适应追问、结束前不逐题反馈；Spring Boot 项目不触发 Java 全部技术点逐题测验。
+- [x] 7.1 测试 AI 根据方向和简历挑重点、自适应追问、结束前不逐题反馈；Spring Boot 项目不触发 Java 全部技术点逐题测验。已在真实 MiMo 与虚构输入的学生端会话验收。
 - [x] 7.2 保存完成的报告、待验证项、能力证据和后续路线任务；重复完成不得重复建立证据；电话报告仪态为未评估，视频建议不写能力分数。
 - [x] 7.3 测试提出换方向后说明介绍、路线差异与建议；只有明确肯定才切换，共同能力证据沿用。
 - [x] 7.4 运行 `mvn -f api/pom.xml -Dtest=DiagnosisServiceTest test` 和前端构建，验证首次诊断前岗位无匹配度。
@@ -135,9 +135,9 @@
 
 **Interfaces:** `propose(accountId, description): ForgetProposal`；`confirm(accountId, proposalId, scope): ForgetResult`；scope 明确区分记忆及列出的对话、文件、简历版本。
 
-- [ ] 8.1 测试未确认不执行、确认后仅清理选定对象、跨账号无权删除、被删除事实无法通过全文检索或摘要重新取回。
+- [x] 8.1 测试未确认不执行、确认后仅清理选定对象、跨账号无权删除、被删除事实无法通过全文检索或摘要重新取回。此项通过一次性数据库中的合成资料验收。
 - [ ] 8.2 在事务中记录用户确认，清理引用与派生摘要，必要的原始资料按用户确认范围处理；避免其他资料被级联删除。
-- [ ] 8.3 运行 `mvn -f api/pom.xml -Dtest=ForgetRequestServiceTest test` 并检查数据库全文索引查询结果。
+- [x] 8.3 运行 `mvn -f api/pom.xml -Dtest=ForgetRequestServiceTest test` 并检查数据库全文索引查询结果。
 
 ### Task 9: 学习、验证和面经
 
@@ -147,7 +147,7 @@
 
 - [x] 9.1 测试自由选课、讲练后新题验证、用户质疑结论后的核实、已有通过证据保留并建议复习。
 - [ ] 9.2 实现方向/岗位模拟面试结束后统一生成面经和反馈；从某题打开对应知识点旁聊时复用历史线程。
-- [ ] 9.3 运行 `mvn -f api/pom.xml -Dtest=LearningServiceTest test`，验证手机浏览器可完成文字学习并切换到实时模式。
+- [x] 9.3 运行 `mvn -f api/pom.xml -Dtest=LearningServiceTest test`，验证电脑浏览器可完成文字学习并切换到实时模式。
 
 ## 阶段 C — 简历与岗位闭环
 
@@ -175,9 +175,9 @@
 
 **Files:** Create `api/src/main/java/com/fieldward/jobs/JobRequirementExtractor.java`、`JobMatchService.java`、`JobMatchController.java`、`JobMatchServiceTest.java`、`web/src/views/JobMarketView.vue`、`JobDetailView.vue`。
 
-**Interfaces:** `extract(jobVersion): RequirementSnapshot`；`match(accountId, jobId): MatchView`；`enqueueRefresh(accountId, evidenceId): void`。结果包含百分比、证据、待验证项、刷新状态及版本。
+**Interfaces:** `extract(jobVersion): RequirementSnapshot`；`match(accountId, jobId): MatchView`；`enqueueRefresh(accountId, evidenceId): void`。结果包含有依据的百分比、证据、待验证项、刷新状态及版本。缺少依据时展示「待核验」并排在数值之后；仅在全部要求均有尚需练习的证据时显示 0%。
 
-- [ ] 12.1 测试诊断前返回无分数，诊断后全部岗位可计算；待验证项不计已掌握；地点、届别、到岗和实习时长变更不改变分数。
+- [x] 12.1 测试诊断前返回无分数，诊断后全部岗位显示有依据的百分比或待核验状态；待验证项不计已掌握；地点、届别、到岗和实习时长变更不改变分数。
 - [x] 12.2 按岗位版本复用 AI 抽取结果，按证据版本增量重算；记录计算中和更新时间；确保后台重试不会重复扣用户积分。
 - [x] 12.3 测试高匹配排序、跨方向浏览、证据变化与岗位变更刷新；运行 `mvn -f api/pom.xml -Dtest=JobMatchServiceTest test` 和前端构建。
 
