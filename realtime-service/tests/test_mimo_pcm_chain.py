@@ -26,7 +26,7 @@ class Handler(BaseHTTPRequestHandler):
             message = {'audio': {'data': base64.b64encode(output_wav()).decode()}}
         elif isinstance(body['messages'][0]['content'], list):
             message = {'content': json.dumps({'question': 'Next?', 'evidence': ['Synthetic observation']})}
-        elif 'Plan a career' in body['messages'][0]['content']:
+        elif 'route' in json.loads(body['messages'][-1]['content']):
             message = {'content': json.dumps({'modules': ['java:core'], 'question': 'Question?'})}
         else:
             message = {'content': json.dumps({'summary': 'Synthetic', 'findings': [{'capabilityId': 'java:core', 'outcome': 'PASSED', 'highlight': 'Synthetic observation', 'evidence': [0]}]})}
@@ -48,7 +48,7 @@ class ChainTest(unittest.IsolatedAsyncioTestCase):
                     message = {'audio': {'data': base64.b64encode(output_wav()).decode()}}
                 elif isinstance(body['messages'][0]['content'], list):
                     message = {'content': json.dumps({'question': 'Next?', 'evidence': ['Synthetic']})}
-                elif 'Plan a career' in body['messages'][0]['content']:
+                elif 'route' in json.loads(body['messages'][-1]['content']):
                     message = {'content': json.dumps({'modules': ['java:core'], 'question': 'Question?'})}
                 else:
                     message = {'content': json.dumps({'summary': 'Synthetic', 'findings': [{'capabilityId': 'java:core', 'outcome': 'PASSED', 'highlight': 'Synthetic', 'evidence': [0]}]})}
