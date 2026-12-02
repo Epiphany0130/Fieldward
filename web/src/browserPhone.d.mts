@@ -1,0 +1,15 @@
+export function browserPhone(events: {
+  onPlaybackError(): void
+  onStatus(text: string): void
+  onQuestion?(text: string): void
+  onTurnComplete?(question: string): void
+  onCompleted?(): void
+  reportLabels?: { uncertain: string; completed: string; generating: string }
+}): {
+  connectReady(connection: { port: number; account: number; session: string; grant: string }): Promise<void>
+  stop(): void
+  startTurn(): void
+  endTurn(): void
+  completeDiagnosis(): void
+  readonly socket?: WebSocket
+}

@@ -26,11 +26,21 @@ class RealtimeGrantConsumption {
         if (!authorization.verify(grant, account, session)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         byte[] body = java.util.Base64.getUrlDecoder().decode(grant.split("\\.", -1)[0]);
         long expires = Long.parseLong(new String(body, StandardCharsets.UTF_8).split(":", -1)[2]);
-        String hash;
-        try { hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body)); }
-        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+        String hash = hash(body);
         if (db.update("INSERT INTO realtime_consumed_grants(grant_hash,session_id,account_id,expires_at) VALUES (?,?,?,?) ON CONFLICT DO NOTHING", hash, session, account, expires) != 1)
             throw new ResponseStatusException(HttpStatus.CONFLICT, "授权已使用");
+    }
+    private String hash(byte[] body) {
+        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body)); }
+        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    /** The caller has already verified signature and expiry for this owner and session. */
+    void requireAdmitted(long account, UUID session, String verifiedGrant) {
+        byte[] body = java.util.Base64.getUrlDecoder().decode(verifiedGrant.split("\\.", -1)[0]);
+        if (!Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM realtime_consumed_grants WHERE grant_hash=? AND account_id=? AND session_id=?)
+                """, Boolean.class, hash(body), account, session))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
     @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${fieldward.realtime.consumed-cleanup-interval-ms:60000}", initialDelayString="${fieldward.realtime.consumed-cleanup-initial-delay-ms:60000}")
     @Transactional

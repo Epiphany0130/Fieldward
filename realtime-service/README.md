@@ -21,6 +21,17 @@ Use an isolated local Fieldward database and a synthetic student account with a 
 
 The browser obtains its account, creation intent, session and short-lived grant from the signed-in Java service. The Python process uses the synthetic-turn permission and database-backed admission. Disconnecting a registered synthetic operation releases its unused reservation. If the browser leaves before registration, the next local start can reclaim the hold once its five-minute creation intent expires. A reservation with unknown external cost remains protected and blocks a second hold. Production builds omit this route.
 
+## Signed-in student phone interview
+
+Start the Java API on `server.address=127.0.0.1` with the `local-interview` Spring profile and its isolated test database. Share a randomly generated `FIELDWARD_REALTIME_SECRET` of at least 32 bytes between Java and Python. Use a student with a submitted résumé and test credits.
+
+1. Run `python3 realtime-service/local_interview.py --java-port 18080` from the repository root.
+2. Set `VITE_FIELDWARD_INTERVIEW_PORT` to the printed port when starting Vite. Use HTTP on `127.0.0.1` or `localhost`. Set `FIELDWARD_API_PORT` for Vite if the API uses a different port.
+3. Open **准备模拟面试** from the workspace, select a résumé version and a job or career direction, then choose **电话**. Answer two displayed questions with the microphone. The local runner plays a synthetic tone after each turn and chooses a follow-up according to the first answer’s duration.
+4. Choose **完成面试**. Java settles one test reservation and stores both questions with generic review suggestions in a single transaction. Open **在旁聊中复习** to return to the saved question’s own conversation. The simulation creates zero capability findings.
+
+A user cancellation releases the reservation. If the browser or runner exits abruptly, the local profile checks every minute for abandoned reservations older than six minutes. To run both signed-in browser journeys using freshly generated test credentials, execute `mvn -f api/pom.xml -Dfieldward.browser-product=true -Dtest=ProductDiagnosisBrowserTest test`.
+
 ## Local browser fake (test only)
 
 `browser_demo.py` starts a separate WebSocket adapter bound to `127.0.0.1`, backed by the same in-memory fake and grant validation. It generates an ephemeral secret and prints a fresh, one-minute, session-bound test grant when Enter is pressed. The secret is never sent to the browser. In a second terminal, from `realtime-service/browser-test`, run `python3 -m http.server 5173 --bind 127.0.0.1`, then open `http://127.0.0.1:5173/`. Enter the displayed port, account, session and grant. Choose VIDEO to request camera and microphone permission; PHONE requests only microphone. The browser sends MediaRecorder chunks to the fake, which discards them. Disconnect or leaving the page stops tracks. Reconnect with a fresh grant. The browser harness is outside the web application and is not shipped as a product feature.

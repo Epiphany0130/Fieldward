@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { terminate } from './pcm-e2e-checks.js'
 
+const interview = process.argv[3] === "interview"
 const apiPort = Number(process.argv[2])
 assert(Number.isInteger(apiPort) && apiPort > 0 && apiPort <= 65535)
 const { FIELDWARD_TEST_EMAIL: email, FIELDWARD_TEST_PASSWORD: password, FIELDWARD_REALTIME_SECRET: secret } = process.env
@@ -19,7 +20,7 @@ delete process.env.FIELDWARD_TEST_EMAIL
 delete process.env.FIELDWARD_TEST_PASSWORD
 delete process.env.FIELDWARD_REALTIME_SECRET
 const web = fileURLToPath(new URL('../../web/', import.meta.url))
-const runner = fileURLToPath(new URL('../local_diagnosis.py', import.meta.url))
+const runner = fileURLToPath(new URL(interview ? '../local_interview.py' : '../local_diagnosis.py', import.meta.url))
 const temp = await mkdtemp(path.join(tmpdir(), 'fieldward-product-diagnosis-'))
 let python, vite, chrome
 
@@ -90,7 +91,7 @@ function devTools(browser) {
 }
 
 try {
-  python = spawn('python3', ['-u', runner, '--java-port', String(apiPort), '--outbox', path.join(temp, 'outbox.sqlite')], {
+  python = spawn('python3', ['-u', runner, '--java-port', String(apiPort), ...(interview ? [] : ['--outbox', path.join(temp, 'outbox.sqlite')])], {
     env: {...process.env, FIELDWARD_REALTIME_SECRET: secret, PYTHONDONTWRITEBYTECODE: '1'}, stdio: ['ignore', 'pipe', 'inherit'],
   })
   let output = ''
@@ -98,10 +99,11 @@ try {
   await once(python, 'spawn')
   const pcmPort = await until('local diagnosis listener', () => {
     assert.equal(python.exitCode, null, 'Python diagnosis runner stopped')
-    return output.match(/Local diagnosis port: (\d+)/)?.[1]
+    return output.match(/Local (?:diagnosis|interview) port: (\d+)/)?.[1]
   })
   process.env.FIELDWARD_API_PORT = String(apiPort)
   process.env.VITE_FIELDWARD_DIAGNOSIS_PORT = pcmPort
+  if (interview) process.env.VITE_FIELDWARD_INTERVIEW_PORT = pcmPort
   process.chdir(web)
   const vitePath = createRequire(path.join(web, 'package.json')).resolve('vite')
   const {createServer} = await import(pathToFileURL(vitePath))
@@ -131,26 +133,47 @@ try {
   }
   await evaluate(`document.querySelector('button[type="submit"]').click()`)
   await until('authenticated student workspace', () => evaluate(`location.pathname === '/workspace' && document.body.innerText.includes('学生工作台')`))
-  await until('diagnosis link on the student workspace', () => evaluate(`!!document.querySelector('main a[href="/workspace/diagnosis"]')`))
-  await evaluate(`document.querySelector('main a[href="/workspace/diagnosis"]').click()`)
-  await until('diagnosis page', () => evaluate(`location.pathname === '/workspace/diagnosis'`))
+  const route = interview ? '/workspace/interview' : '/workspace/diagnosis'
+  await until('workspace link', () => evaluate(`!!document.querySelector('main a[href="${route}"]')`))
+  await evaluate(`document.querySelector('main a[href="${route}"]').click()`)
+  await until('selected page', () => evaluate(`location.pathname === '${route}'`))
   async function clickButton(label) {
     await until(label, () => evaluate(`(() => { const button = [...document.querySelectorAll('button')].find(b => !b.disabled && b.textContent.trim() === ${JSON.stringify(label)}); if (button) button.click(); return !!button; })()`))
   }
   function waitForFrame(direction, type, count = 1) {
     return until(type, () => (browser.frames.get(`Network.webSocketFrame${direction}/${type}`) || 0) >= count)
   }
-  await clickButton('开始电话诊断')
+  if (interview) {
+    await until('job selection', () => evaluate(`(() => { const choice = document.querySelector('input[value="job"]'); if (choice) choice.click(); return !!choice })()`))
+    await until('synthetic job option', () => evaluate(`(() => {
+      const option = [...document.querySelectorAll('option')].find(o => o.textContent.includes('后端实习合成岗位'));
+      if (!option) return false;
+      option.parentElement.value = option.value; option.parentElement.dispatchEvent(new Event('change', {bubbles:true})); return true;
+    })()`))
+  }
+  await clickButton(interview ? '开始模拟面试' : '开始电话诊断')
   await waitForFrame('Received', 'opened')
   await clickButton('开始说话')
   await waitForFrame('Sent', 'pcm_chunk', 3)
   await clickButton('结束说话')
   await waitForFrame('Received', 'turn_complete')
-  await clickButton('完成诊断')
+  if (interview) {
+    await until('visible follow-up', () => evaluate(`[...document.querySelectorAll('main p')].some(p => p.textContent.startsWith('追问：'))`))
+    const chunks = browser.frames.get('Network.webSocketFrameSent/pcm_chunk')
+    await clickButton('开始说话')
+    await waitForFrame('Sent', 'pcm_chunk', chunks + 3)
+    await clickButton('结束说话')
+    await waitForFrame('Received','turn_complete',2)
+  }
+  await clickButton(interview ? '完成面试' : '完成诊断')
   await waitForFrame('Received', 'completed')
-  await until('visible diagnosis completion', () => evaluate(`document.querySelector('main [role="status"]')?.textContent.includes('诊断报告已完成')`))
+  if (interview) {
+    await until('saved report with job title', () => evaluate(`location.pathname === '/workspace/interview-reports' && document.querySelector('article h2')?.textContent === '后端实习合成岗位' && document.querySelectorAll('article section').length === 2 && document.body.innerText.includes('回答要点')`))
+    await clickButton('在旁聊中复习')
+    await until('topic review conversation', () => evaluate(`location.pathname === '/workspace' && new URLSearchParams(location.search).has('side') && document.body.innerText.includes('面经复习')`))
+  } else await until('visible diagnosis completion', () => evaluate(`document.querySelector('main [role="status"]')?.textContent.includes('诊断报告已完成')`))
   await until('released audio device', () => evaluate(`capturedTracks.length === 1 && capturedTracks[0].kind === 'audio' && capturedTracks[0].readyState === 'ended'`))
-  console.log('Student login, workspace diagnosis, synthetic audio turn, report acknowledgement and audio cleanup passed.')
+  console.log(interview ? 'Job interview, two audio turns, saved report and topic chat passed.' : 'Phone diagnosis, report and audio cleanup passed.')
 } finally {
   try { await terminate(chrome) }
   finally {

@@ -20,11 +20,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** Opt-in Chrome journey with a real session cookie, CSRF checks, and an isolated PostgreSQL database. */
 @EnabledIfSystemProperty(named = "fieldward.browser-product", matches = "true")
-@ActiveProfiles("local-diagnosis")
+@ActiveProfiles({"local-diagnosis","local-interview"})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "server.address=127.0.0.1", "server.servlet.session.cookie.secure=false",
         "fieldward.admin.email=", "fieldward.admin.password=", "fieldward.mentor.api-key=",
-        "fieldward.jobs.lever-china-enabled=false", "fieldward.jobs.lever-wing-enabled=false"})
+        "fieldward.jobs.sync-initial-delay-ms=86400000", "fieldward.jobs.lever-china-enabled=true", "fieldward.jobs.lever-wing-enabled=false"})
 class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
     private static final String SERVICE_SECRET = UUID.randomUUID().toString() + UUID.randomUUID();
     @LocalServerPort int port;
@@ -38,6 +38,14 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
     }
 
     @Test void studentOpensDiagnosisFromWorkspaceAndCompletesOneBilledTurn() throws Exception {
+        runStudentJourney(false);
+    }
+
+    @Test void studentCompletesJobInterviewAndOpensQuestionReview() throws Exception {
+        runStudentJourney(true);
+    }
+
+    private void runStudentJourney(boolean interview) throws Exception {
         var email = UUID.randomUUID() + "@test.invalid";
         var password = UUID.randomUUID().toString();
         long owner = db.queryForObject("""
@@ -52,8 +60,13 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
                       "skills":[],"roadmap":[],"analysisVersion":4,"topicSuggestions":{}}') RETURNING id
                 """, Long.class, owner, "a".repeat(64));
         db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)", owner, assessment);
+        if (interview) {
+            db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('lever-weride','测试来源',true) ON CONFLICT(id) DO UPDATE SET authorized=true");
+            long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('lever-weride',?) RETURNING id", Long.class, UUID.randomUUID().toString());
+            db.update("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'后端实习合成岗位','Java and SQL','https://jobs.lever.co/weride/test')",job);
+        }
         var probe = Path.of("..", "realtime-service", "browser-test", "product-diagnosis-e2e.mjs");
-        var command = new ProcessBuilder("node", probe.toAbsolutePath().toString(), Integer.toString(port));
+        var command = new ProcessBuilder("node", probe.toAbsolutePath().toString(), Integer.toString(port), interview ? "interview" : "diagnosis");
         command.environment().put("FIELDWARD_REALTIME_SECRET", SERVICE_SECRET);
         command.environment().put("FIELDWARD_TEST_EMAIL", email);
         command.environment().put("FIELDWARD_TEST_PASSWORD", password);
@@ -69,6 +82,12 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
                 descendants.forEach(ProcessHandle::destroyForcibly);
                 child.waitFor();
             }
+        }
+        if (interview) {
+            assertThat(db.queryForObject("SELECT r.report->>'target' FROM interview_reports r JOIN interview_session_context c ON c.session_id=r.session_id WHERE r.account_id=? AND c.resume_version=1 AND c.job_version_id IS NOT NULL", String.class, owner)).isEqualTo("后端实习合成岗位");
+            assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=? AND source_type='INTERVIEW'",Integer.class,owner)).isZero();
+            assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,owner)).isOne();
+            return;
         }
         UUID session = db.queryForObject("""
                 SELECT session_id FROM diagnosis_creation_intents WHERE account_id=? AND state='CONSUMED'

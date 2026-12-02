@@ -2,6 +2,8 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, errorMessage } from '../api'
+import { localDiagnosisPort } from '../localDiagnosis.mjs'
+import LocalInterviewControls from '../components/LocalInterviewControls.vue'
 import { account } from '../session'
 import { createWorkspaceOwnerGuard } from '../workspaceOwnerGuard.mjs'
 import { initialInterviewSelection, watchInterviewTarget, type InterviewSelection } from '../interviewSetup.mjs'
@@ -11,6 +13,10 @@ interface Direction { id: string; title: string }
 interface Career { accountId: string; current: { directionId: string } | null; directions: Direction[] }
 interface Job { job: { title: string }; match: { jobVersion: number } }
 const route=useRoute()
+const interviewPort=import.meta.env.DEV
+  ? localDiagnosisPort(true,window.location.protocol,window.location.hostname,import.meta.env.VITE_FIELDWARD_INTERVIEW_PORT)
+  : undefined
+const busy=ref(false)
 const guard=createWorkspaceOwnerGuard(() => account.value?.id)
 const resumes=ref<Resume[]>([]), directions=ref<Direction[]>([]), jobs=ref<Job[]>([])
 const selection=ref<InterviewSelection>({ resumeVersion:undefined,kind:'direction',jobVersion:undefined,directionId:'',unavailable:false })
@@ -49,20 +55,23 @@ onBeforeUnmount(() => guard.invalidate())
     <p v-if="error" role="alert">{{ error }} <button type="button" @click="load">重试</button></p>
     <template v-if="!loading && !error">
       <p v-if="selection.unavailable" role="alert">所选岗位已更新或不再开放，请重新选择岗位。</p>
-      <label>简历版本 <select v-model="selection.resumeVersion"><option :value="undefined">请选择简历</option><option v-for="item in resumes" :key="item.version" :value="item.version">版本 {{ item.version }}</option></select></label>
+      <label>简历版本 <select v-model="selection.resumeVersion" :disabled="busy"><option :value="undefined">请选择简历</option><option v-for="item in resumes" :key="item.version" :value="item.version">版本 {{ item.version }}</option></select></label>
       <p v-if="!resumes.length">请先创建或上传简历。</p>
-      <fieldset><legend>面试目标</legend>
+      <fieldset :disabled="busy"><legend>面试目标</legend>
         <label><input v-model="selection.kind" type="radio" value="direction"> 职业方向</label>
         <label><input v-model="selection.kind" type="radio" value="job"> 具体岗位</label>
         <label v-if="selection.kind==='direction'">选择方向 <select v-model="selection.directionId"><option value="">请选择</option><option v-for="item in directions" :key="item.id" :value="item.id">{{ item.title }}</option></select></label>
         <label v-else>选择岗位 <select v-model="selection.jobVersion" @change="selection.unavailable=false"><option :value="undefined">请选择</option><option v-for="item in jobs" :key="item.match.jobVersion" :value="item.match.jobVersion">{{ item.job.title }}</option></select></label>
       </fieldset>
-      <fieldset><legend>面试方式</legend>
+      <fieldset :disabled="busy"><legend>面试方式</legend>
         <label><input v-model="mode" type="radio" value="PHONE"> 电话</label>
         <label><input v-model="mode" type="radio" value="VIDEO"> 视频</label>
       </fieldset>
+      <LocalInterviewControls v-if="interviewPort" :key="account?.id" :port="interviewPort" :mode="mode" :selection="selection" @busy="busy=$event" />
+      <template v-else>
       <p role="status">实时模拟面试尚未开放，当前不会开始会话或扣除积分。</p>
       <button type="button" disabled>开始模拟面试</button>
+      </template>
       <RouterLink :to="{name:'realtime-preview'}">检查音视频设备</RouterLink>
     </template>
   </main>

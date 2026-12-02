@@ -1,7 +1,7 @@
 import { observeSessionChanges } from './sessionSignal.mjs'
 import { startIntentDiagnosis } from '../../realtime-service/browser-test/java-diagnosis.js'
 import { javaHttp } from '../../realtime-service/browser-test/java-http.js'
-import { PcmClient, makePcmCapture } from '../../realtime-service/browser-test/pcm-client.js'
+import { browserPhone } from './browserPhone.mjs'
 
 export function localDiagnosisPort(dev, protocol, hostname, value) {
   if (!dev || protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(hostname) || !/^[1-9]\d{0,4}$/.test(value)) return
@@ -61,25 +61,9 @@ async function readSessionAccount() {
 }
 
 export function browserDiagnosis({ port, getAccount, onState, onInvalidated, verifyAccount = readSessionAccount }) {
-  let audio, url, connected = false
-  function stopAudio() {
-    audio?.pause()
-    audio = undefined
-    if (url) URL.revokeObjectURL(url)
-    url = undefined
-  }
-  const pcm = new PcmClient({
-    getMedia: constraints => navigator.mediaDevices.getUserMedia(constraints),
-    makeSocket: address => new WebSocket(address),
-    makeCapture: makePcmCapture,
-    stopAudio,
-    playAudio(bytes) {
-      stopAudio()
-      url = URL.createObjectURL(new Blob([bytes], {type:'audio/wav'}))
-      const current = audio = new Audio(url)
-      current.onended = () => { if (audio === current) stopAudio() }
-      current.play().catch(() => { if (audio === current) onState('浏览器阻止了音频播放。', true) })
-    },
+  let connected = false
+  const pcm = browserPhone({
+    onPlaybackError: () => onState('浏览器阻止了音频播放。', true),
     onStatus(text) {
       if (!connected) return
       if (!pcm.socket) flow.stop()

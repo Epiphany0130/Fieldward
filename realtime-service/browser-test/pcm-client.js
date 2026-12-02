@@ -25,7 +25,7 @@ export class PcmClient {
     this.stream?.getTracks().forEach(track => track.stop()); this.stream = undefined
   }
   fail() {
-    const status = this.completing ? '诊断报告状态未确认，请查看报告记录。' : '测试连接或媒体采集失败，设备已关闭。'
+    const status = this.completing ? (this.reportLabels?.uncertain ?? '诊断报告状态未确认，请查看报告记录。') : '测试连接或媒体采集失败，设备已关闭。'
     this.stop(); this.onStatus(status)
   }
   connectReady(args) {
@@ -58,11 +58,11 @@ export class PcmClient {
               if (generation === this.generation) this.sendChunk(bytes)
             }, this.captureAbort.signal)
             if (generation !== this.generation) { capture.stop(); return }
-            this.capture = capture; this.onStatus('已连接本地 PCM 假服务。')
+            this.capture = capture; this.onQuestion?.(message.question); this.onStatus('已连接本地 PCM 假服务。')
             clearTimeout(this.readyTimer); this.readyTimer = undefined
             this.readyResolve?.(); this.readyResolve = this.readyReject = undefined
           } else if (message.type === 'completed' && this.completing) {
-            this.stop(); this.onStatus('诊断报告已完成。')
+            this.stop(); this.onStatus(this.reportLabels?.completed ?? '诊断报告已完成。'); this.onCompleted?.()
           } else if (message.type === 'interrupted') {
             this.busy = false; this.ignoring = false; this.output = []; this.outputBytes = 0
           } else if (message.type === 'audio_chunk') {
@@ -74,6 +74,7 @@ export class PcmClient {
           } else if (message.type === 'turn_complete') {
             if (this.ignoring) return
             this.busy = false
+            this.onTurnComplete?.(message.question)
             const audio = new Uint8Array(this.outputBytes); let offset = 0
             for (const bytes of this.output) { audio.set(bytes, offset); offset += bytes.length }
             this.output = []; this.outputBytes = 0; this.playAudio(audio)
@@ -91,10 +92,12 @@ export class PcmClient {
   }
   sendChunk(bytes) {
     if (!this.recording) return
-    if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 45000 || (this.inputBytes += bytes.length) > MAX_INPUT || this.socket.bufferedAmount > 65536) { this.fail(); return }
-    let binary = ''; bytes.forEach(byte => { binary += String.fromCharCode(byte) })
+    if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 45000 || this.socket.bufferedAmount > 65536) { this.fail(); return }
+    const chunk = bytes.subarray(0, MAX_INPUT - this.inputBytes)
+    this.inputBytes += chunk.length
+    let binary = ''; chunk.forEach(byte => { binary += String.fromCharCode(byte) })
     this.socket.send(JSON.stringify({ type: 'pcm_chunk', sequence: this.sequence++, data: btoa(binary) }))
-    if (this.ending) this.finishTurn()
+    if (this.ending || this.inputBytes === MAX_INPUT) this.finishTurn()
   }
   finishTurn() {
     clearTimeout(this.endTimer); this.ending = false
@@ -111,7 +114,7 @@ export class PcmClient {
       this.socket.send(JSON.stringify({ type: 'complete', finish_request: crypto.randomUUID(), report_event: crypto.randomUUID() }))
       // Allow time for the server's 30-second report deadline and the acknowledgement.
       this.completionTimer = setTimeout(() => this.fail(), 35000)
-      this.onStatus('正在生成诊断报告。')
+      this.onStatus(this.reportLabels?.generating ?? '正在生成诊断报告。')
     } catch { this.fail() }
   }
   interrupt() {

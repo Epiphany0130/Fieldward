@@ -235,3 +235,28 @@ test('report timeout closes the socket and a late acknowledgement cannot affect 
   assert.equal(statuses.at(-1), status)
   client.stop()
 })
+
+test('ten seconds ends the current answer at the PCM boundary and keeps the call available', async () => {
+  const frames = []
+  const socket = { readyState: 1, send(data) { frames.push(JSON.parse(data)) }, close() { this.readyState = 3 } }
+  let capture
+  const client = new PcmClient({
+    getMedia: async () => ({ getTracks: () => [] }), makeSocket: () => socket,
+    makeCapture: async (_, emit) => { capture = emit; return { stop() {} } },
+    onStatus() {}, playAudio() {},
+  })
+  await client.connect({ port: 1 })
+  await socket.onmessage({ data: '{"type":"opened"}' })
+  client.startTurn()
+  for (let i = 0; i < 41; i++) capture(new Uint8Array(8192).fill(i))
+  const chunks = frames.filter(frame => frame.type === 'pcm_chunk')
+  assert.equal(chunks.length, 40)
+  assert.deepEqual(Buffer.from(chunks[39].data,'base64'), Buffer.alloc(512,39))
+  assert.equal(frames.filter(frame => frame.type === 'pcm_end').length, 1)
+  assert.equal(frames.at(-1).type, 'pcm_end')
+  assert.equal(socket.readyState, 1)
+  await socket.onmessage({data:'{"type":"turn_complete"}'})
+  client.startTurn()
+  assert.equal(frames.at(-1).type, 'pcm_start')
+  client.stop()
+})
