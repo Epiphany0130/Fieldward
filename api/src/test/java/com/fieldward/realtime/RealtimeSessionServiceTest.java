@@ -7,13 +7,30 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import static org.assertj.core.api.Assertions.*;
 
+@org.springframework.test.context.TestPropertySource(properties={
+    "fieldward.realtime.learning-cleanup-initial-delay-ms=100","fieldward.realtime.learning-cleanup-interval-ms=100"})
 class RealtimeSessionServiceTest extends PostgresIntegrationTest {
     @Autowired RealtimeSessionService sessions;
     @Autowired JdbcTemplate db;
+    @Autowired org.springframework.context.ApplicationContext application;
     @Autowired com.fieldward.credits.CreditService credits;
 
     private long account() {
         return db.queryForObject("INSERT INTO accounts(email, display_name, password_hash, role) VALUES (?, 'Test', 'hash', 'STUDENT') RETURNING id", Long.class, UUID.randomUUID() + "@example.test");
+    }
+
+    @Test void recoveryRunsAfterRestartWithoutEnablingLocalLearningRoutes() {
+        long owner=account();
+        var session=sessions.startLearning(owner,"PHONE","local-learning:"+UUID.randomUUID(),true);
+        db.update("UPDATE realtime_sessions SET status='PAUSED',local_synthetic=true,updated_at=now()-interval '8 minutes' WHERE id=?",session.id());
+        db.update("UPDATE realtime_provider_gate SET state='STARTED' WHERE session_id=?",session.id());
+        assertThat(application.getBeansOfType(LocalLearningController.class)).isEmpty();
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(8), () -> {
+            while ("ACTIVE".equals(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?",String.class,
+                    "realtime:"+session.id()+":0"))) Thread.sleep(50);
+        });
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?",String.class,
+            "realtime:"+session.id()+":0")).isEqualTo("RELEASED");
     }
 
     @Test void lookupDiagnosisStartIsReadOnlyAndAccountScoped() {

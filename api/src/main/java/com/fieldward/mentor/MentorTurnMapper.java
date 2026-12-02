@@ -33,14 +33,15 @@ interface MentorTurnMapper {
     Long lockConversation(long accountId);
 
     @Select("""
-            SELECT side.id::text AS id, side.title, session.assessment_id::text AS verification_id
+            SELECT side.id::text AS id, side.title, session.assessment_id::text AS verification_id, topic.capability_id
             FROM mentor_side_chats side
+            LEFT JOIN learning_topic_chats topic ON topic.side_chat_id=side.id AND topic.conversation_id=side.conversation_id
             LEFT JOIN career_skill_sessions session ON session.conversation_id = side.conversation_id
                 AND session.side_chat_id = side.id
                 AND EXISTS (SELECT 1 FROM mentor_main_conversations c WHERE c.id = side.conversation_id AND c.account_id = session.account_id)
             WHERE side.conversation_id = #{conversation} ORDER BY side.id DESC
             """)
-    List<Side> sides(long conversation);
+    List<ListedSide> sides(long conversation);
 
     @Select("""
             SELECT title FROM mentor_side_chats WHERE conversation_id = #{conversation} AND id = #{side}
@@ -212,6 +213,7 @@ interface MentorTurnMapper {
     record TurnView(String id, String requestId, String studentMessage, String mentorReply,
                     Status status, OffsetDateTime createdAt, List<MentorMemory.Source> sources, DirectionChangeService.ChatAction directionChange) {}
 
+    record ListedSide(String id, String title, String verificationId, String capabilityId) {}
     record Side(String id, String title, String verificationId) {}
 
     record Recall(long id, Long sideChatId, String title, String studentMessage, String mentorReply,

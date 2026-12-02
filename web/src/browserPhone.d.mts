@@ -1,4 +1,6 @@
 export function browserPhone(events: {
+  readyTimeoutMs?: number
+  previewVideo?(stream: MediaStream | null): void
   onPlaybackError(): void
   onStatus(text: string): void
   onQuestion?(text: string): void

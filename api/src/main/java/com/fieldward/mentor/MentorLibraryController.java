@@ -99,6 +99,6 @@ class MentorLibraryController {
         }
     }
 
-    record SideList(String accountId, List<MentorTurnMapper.Side> sides) {}
+    record SideList(String accountId, List<MentorTurnMapper.ListedSide> sides) {}
     record NewSide(@NotBlank @Pattern(regexp = "[0-9]{1,19}") String accountId, @NotBlank @Size(max = 80) String title) {}
 }

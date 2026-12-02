@@ -13,7 +13,8 @@ import {registerStudent} from './student-browser-actions.mjs'
 import { terminate } from './pcm-e2e-checks.js'
 
 const scenario = process.argv[3] || 'diagnosis'
-assert(['diagnosis','interview','beginner','experienced','direction-chat','video-interview','video-diagnosis','video-diagnosis-mobile','paused-diagnosis'].includes(scenario))
+const learning = scenario === 'learning'
+assert(['learning','diagnosis','interview','beginner','experienced','direction-chat','video-interview','video-diagnosis','video-diagnosis-mobile','paused-diagnosis'].includes(scenario))
 const beginner = ['beginner','direction-chat'].includes(scenario) ? await import('./beginner-journey.mjs') : null
 const videoInterview = scenario === 'video-interview'
 const videoDiagnosis = scenario.startsWith('video-diagnosis')
@@ -123,7 +124,7 @@ function devTools(browser) {
 }
 
 async function startLocalService(kind) {
-  const script = fileURLToPath(new URL(kind === 'interview' ? '../local_interview.py' : '../local_diagnosis.py', import.meta.url))
+  const script = fileURLToPath(new URL('../local_' + kind + '.py', import.meta.url))
   const args = ['-u', script, '--java-port', String(apiPort)]
   if (kind === 'diagnosis') args.push('--outbox', path.join(temp,'outbox.sqlite'))
   const child = spawn('python3', args, {
@@ -135,13 +136,14 @@ async function startLocalService(kind) {
   await once(child, 'spawn')
   return until('local ' + kind + ' listener', () => {
     assert.equal(child.exitCode,null)
-    return output.match(/Local (?:diagnosis|interview) port: (\d+)/)?.[1]
+    return output.match(/Local (?:diagnosis|interview|learning) port: (\d+)/)?.[1]
   })
 }
 
-try {
+async function runJourney() {
   process.env.FIELDWARD_API_PORT = String(apiPort)
-  if (!interview) process.env.VITE_FIELDWARD_DIAGNOSIS_PORT = await startLocalService('diagnosis')
+  if (learning) process.env.VITE_FIELDWARD_LEARNING_PORT = await startLocalService('learning')
+  if (!interview && !learning) process.env.VITE_FIELDWARD_DIAGNOSIS_PORT = await startLocalService('diagnosis')
   if (interview || experienced) process.env.VITE_FIELDWARD_INTERVIEW_PORT = await startLocalService('interview')
   process.chdir(web)
   const vitePath = createRequire(path.join(web, 'package.json')).resolve('vite')
@@ -162,12 +164,12 @@ try {
   chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-pipe', '--disable-background-networking',
     '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required',
     ...proxyFlags,
-    '--use-fake-device-for-media-stream', ...(videoCall ? [] : ['--use-fake-ui-for-media-stream']), '--user-data-dir=' + path.join(temp, 'chrome')],
+    '--use-fake-device-for-media-stream', ...(videoCall || learning ? [] : ['--use-fake-ui-for-media-stream']), '--user-data-dir=' + path.join(temp, 'chrome')],
     {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']})
   await once(chrome, 'spawn')
   const browser = devTools(chrome)
   await browser.attach()
-  if (['direction-chat','video-diagnosis-mobile'].includes(scenario)) await browser.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true})
+  if (['learning','direction-chat','video-diagnosis-mobile'].includes(scenario)) await browser.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true})
   const mobile = process.env.FIELDWARD_TEST_MOBILE === '1'
   if (mobile) {
     await browser.call('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:3,mobile:true})
@@ -183,7 +185,7 @@ try {
   await browser.call('Page.navigate', {url: base + '/login'})
   await until('login form', () => evaluate(`!!document.querySelector('#password')`))
   await checkMobilePage('login')
-  if (beginner || experienced) await registerStudent({evaluate, until}, email, password)
+  if (beginner || experienced || learning) await registerStudent({evaluate, until}, email, password)
   await evaluate(`(() => {
     const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     window.capturedTracks = [];
@@ -204,6 +206,10 @@ try {
   }
   await evaluate(`document.querySelector('button[type="submit"]').click()`)
   const driver = {...browser, until, expectedSource}
+  if (learning) {
+    await (await import('./topic-learning.mjs')).exerciseTopicLearning(driver)
+    return
+  }
   if (experienced) await experienced.enterExperiencedJourney(driver,upload)
   if (beginner) await beginner.enterBeginnerJourney({evaluate, until})
   await until('authenticated student workspace', () => evaluate(`location.pathname === '/workspace' && document.body.innerText.includes('学生工作台')`))
@@ -302,6 +308,10 @@ try {
     const {checkReturningMentor} = await import('./returning-mentor.mjs')
     await checkReturningMentor(driver,email,password)
   }
+}
+
+try {
+  await runJourney()
   console.log(scenario + ' student browser journey passed.')
 } finally {
   try { await terminate(chrome) }

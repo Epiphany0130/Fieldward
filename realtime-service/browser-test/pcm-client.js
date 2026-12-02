@@ -20,6 +20,7 @@ export class PcmClient {
     this.output = []; this.outputBytes = 0
   }
   releaseCapture() {
+    this.previewVideo?.(null)
     this.videoSampleAbort?.abort(); this.videoSampleAbort = undefined
     this.captureAbort?.abort(); this.captureAbort = undefined
     this.capture?.stop(); this.capture = undefined
@@ -33,7 +34,7 @@ export class PcmClient {
     this.stop()
     const ready = new Promise((resolve, reject) => {
       this.readyResolve = resolve; this.readyReject = reject
-      this.readyTimer = setTimeout(() => this.fail(), 15000)
+      this.readyTimer = setTimeout(() => this.fail(), this.readyTimeoutMs ?? 15000)
     })
     const connecting = this.connect(args, true)
     connecting.catch(() => this.fail())
@@ -43,12 +44,13 @@ export class PcmClient {
     if (!alreadyStopped) this.stop()
     const generation = this.generation
     try {
-      if (mode !== 'PHONE' && (mode !== 'VIDEO' || !this.sampleLighting)) throw Error('unsupported call mode')
+      if (mode !== 'PHONE' && (mode !== 'VIDEO' || (!this.sampleLighting && !this.previewVideo))) throw Error('unsupported call mode')
       const stream = await this.getMedia({ audio: true, video: mode === 'VIDEO' })
       if (generation !== this.generation) { stream.getTracks().forEach(track => track.stop()); return }
       this.stream = stream
       let lighting
-      if (mode === 'VIDEO') {
+      if (mode === 'VIDEO' && this.previewVideo) this.previewVideo(stream)
+      else if (mode === 'VIDEO') {
         const sample = this.videoSampleAbort = new AbortController()
         try { lighting = await this.sampleLighting(stream,sample.signal) }
         finally { stream.getVideoTracks().forEach(track => track.stop()) }
@@ -57,7 +59,7 @@ export class PcmClient {
         if (!['DARK','BRIGHT','BACKLIT','EVEN'].includes(lighting)) throw Error('invalid lighting sample')
       }
       const socket = this.socket = this.makeSocket(`ws://127.0.0.1:${port}/`)
-      socket.onopen = () => socket.send(JSON.stringify({ type: 'open', account_id: account, session_id: session, grant, mode, ...(mode === 'VIDEO' ? {lighting} : {}) }))
+      socket.onopen = () => socket.send(JSON.stringify({ type: 'open', account_id: account, session_id: session, grant, mode, ...(lighting ? {lighting} : {}) }))
       socket.onmessage = async event => {
         if (generation !== this.generation) return
         try {

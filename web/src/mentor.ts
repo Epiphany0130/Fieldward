@@ -24,6 +24,7 @@ export interface MentorSource {
 }
 
 export interface SideChat {
+  capabilityId?: string | null
   id: string
   title: string
   verificationId: string | null

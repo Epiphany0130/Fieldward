@@ -41,8 +41,16 @@ public class RealtimeSessionService {
     }
     @Transactional
     public SessionView start(long accountId, String purpose, String mode, String requestId) {
+        if (!Set.of("DIAGNOSIS", "INTERVIEW", "SKILLS").contains(purpose)) throw new IllegalArgumentException("invalid session purpose");
+        return start(accountId, purpose, mode, requestId, purpose);
+    }
+    @Transactional
+    public SessionView startLearning(long accountId, String mode, String requestId, boolean generateLesson) {
+        return start(accountId, "LEARNING", mode, requestId, generateLesson ? "FREE" : null);
+    }
+    private SessionView start(long accountId, String purpose, String mode, String requestId, String creditStage) {
         valid(requestId);
-        if (!Set.of("DIAGNOSIS", "INTERVIEW", "SKILLS").contains(purpose) || !Set.of("PHONE", "VIDEO").contains(mode)) throw new IllegalArgumentException("invalid session");
+        if (!Set.of("PHONE", "VIDEO").contains(mode)) throw new IllegalArgumentException("invalid session");
         lockStartRequest(requestId);
         var existing = db.queryForList("SELECT id, account_id, purpose, mode FROM realtime_sessions WHERE start_request = ?", requestId);
         if (!existing.isEmpty()) {
@@ -52,7 +60,7 @@ public class RealtimeSessionService {
         }
         UUID id = UUID.randomUUID();
         db.update("INSERT INTO realtime_sessions(id, account_id, start_request, purpose, mode, status) VALUES (?, ?, ?, ?, ?, 'ACTIVE')", id, accountId, requestId, purpose, mode);
-        credits.reserveAi(accountId, "realtime:" + id + ":0", purpose);
+        if (creditStage != null) credits.reserveAi(accountId, "realtime:" + id + ":0", creditStage);
         db.update("INSERT INTO realtime_provider_gate(session_id,segment,state) VALUES (?,0,'NOT_STARTED')", id);
         return read(accountId, id, false);
     }
@@ -242,7 +250,10 @@ public class RealtimeSessionService {
         }
         if (current.status().equals("ACTIVE")) {
             int segment = db.queryForObject("SELECT segment FROM realtime_sessions WHERE id = ?", Integer.class, id);
-            credits.settleAi("realtime:" + id + ":" + segment);
+            String reservation = "realtime:" + id + ":" + segment;
+            // Learning bills a newly generated text lesson at admission. Saving or replaying a note is free.
+            if (current.purpose().equals("LEARNING")) credits.releaseIfPresent(reservation);
+            else credits.settleAi(reservation);
         }
         db.update("UPDATE realtime_sessions SET status = 'COMPLETED', finish_request = ?, updated_at = now() WHERE id = ?", requestId, id);
         return read(accountId, id, false);

@@ -5,6 +5,8 @@ import { diagnosisPort } from '../diagnosisConfig'
 import { ApiError, api, errorMessage } from '../api'
 import { account, forgetSession } from '../session'
 import MentorChat from '../components/MentorChat.vue'
+import LocalLearningCall from '../components/LocalLearningCall.vue'
+import { localDiagnosisPort } from '../localDiagnosis.mjs'
 import type { SideChat } from '../mentor'
 import type { CareerAssessment } from '../career'
 import { createWorkspaceOwnerGuard } from '../workspaceOwnerGuard.mjs'
@@ -17,6 +19,10 @@ interface Workspace {
   careerOnboardingRequired: boolean
 }
 
+const learningPort = import.meta.env.DEV
+  ? localDiagnosisPort(true, window.location.protocol, window.location.hostname, import.meta.env.VITE_FIELDWARD_LEARNING_PORT)
+  : undefined
+const chat = ref<InstanceType<typeof MentorChat>>()
 const router = useRouter()
 const route = useRoute()
 const workspace = ref<Workspace>()
@@ -164,8 +170,10 @@ onBeforeUnmount(() => ownerGuard.invalidate())
               <p v-else>创建于 <time :datetime="workspace.createdAt">{{ dateFormat.format(new Date(workspace.createdAt)) }}</time></p>
             </div>
           </header>
+          <LocalLearningCall v-if="learningPort && account && selectedSide?.capabilityId" :key="account.id+':'+selectedSide.id"
+                             :owner="account.id" :side="selectedSide.id" :port="learningPort" @saved="chat?.reloadHistory()" />
           <KeepAlive :max="8">
-            <MentorChat v-if="account" :key="`${workspace.conversationId}:${selectedSide?.id ?? 'main'}`"
+            <MentorChat v-if="account" ref="chat" :key="`${workspace.conversationId}:${selectedSide?.id ?? 'main'}`"
                         :account-id="account.id" :side-id="selectedSide?.id ?? null" @expired="chatExpired" @direction-changed="loadWorkspace" />
           </KeepAlive>
         </section>

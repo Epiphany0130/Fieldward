@@ -248,7 +248,7 @@ class MentorTurns {
                 MentorTurnMapper.Status.INTERRUPTED, turn.createdAt(), List.of(), null);
     }
 
-    List<MentorTurnMapper.Side> sides(long accountId) {
+    List<MentorTurnMapper.ListedSide> sides(long accountId) {
         return mapper.sides(requireConversation(mapper.findConversation(accountId)));
     }
 

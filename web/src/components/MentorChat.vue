@@ -171,6 +171,7 @@ function resumeEditing() {
   void nextTick(() => compose.value?.focus())
 }
 
+defineExpose({ reloadHistory })
 function reloadHistory() {
   loading.value = !ready.value
   message.value = ''

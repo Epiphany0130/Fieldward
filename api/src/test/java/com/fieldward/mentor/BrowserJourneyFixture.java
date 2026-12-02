@@ -100,6 +100,9 @@ abstract class BrowserJourneyFixture extends PostgresIntegrationTest {
                     "id", ((Map<?,?>)item).get("id"), "level", "MISSING", "quote", "", "technology", "", "foundation", "")).toList();
             return json.valueToTree(Map.of("skills",skills,"topics",List.of()));
         }
+        if (input.containsKey("recentTeaching"))
+            return json.valueToTree(Map.of("exercise","COUNT(*) 统计所有行。三行中有一个空年级，COUNT(*) 和 COUNT(年级) 各是多少？",
+                    "review","COUNT(*) 返回 3；COUNT(年级) 跳过 NULL，返回 2。"));
         if (input.containsKey("previousQuestions"))
             return json.valueToTree(Map.of("question","请写 SQL 统计 students 表行数。"));
         if (input.containsKey("answer")) {
