@@ -40,7 +40,7 @@ export async function requestApi(path: string, method: string, data?: object,
     const csrf = await api<CsrfToken>('/auth/csrf')
     headers.set(csrf.headerName, csrf.token)
   }
-  const body = data instanceof FormData ? data : data ? JSON.stringify(data) : undefined
+  const body = data instanceof FormData || data instanceof Blob ? data : data ? JSON.stringify(data) : undefined
   if (typeof body === 'string') headers.set('Content-Type', 'application/json')
 
   const response = await fetch(`/api${path}`, {

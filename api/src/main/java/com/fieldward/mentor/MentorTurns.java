@@ -110,7 +110,10 @@ class MentorTurns {
             if (completed == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "对话已过期");
             return completed;
         }
-        if (!applicationMessage) credits.reserveAi(accountId, creditRequest(turn), "FREE");
+        if (!applicationMessage) {
+            String stage = side != null && learning.context(conversation,side) != null ? "LEARNING" : "FREE";
+            credits.reserveAi(accountId,creditRequest(turn),stage);
+        }
         if (previous==null) memory.capture(turn);
         return turn;
     }

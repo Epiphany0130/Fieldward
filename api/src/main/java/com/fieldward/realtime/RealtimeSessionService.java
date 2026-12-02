@@ -46,7 +46,7 @@ public class RealtimeSessionService {
     }
     @Transactional
     public SessionView startLearning(long accountId, String mode, String requestId, boolean generateLesson) {
-        return start(accountId, "LEARNING", mode, requestId, generateLesson ? "FREE" : null);
+        return start(accountId, "LEARNING", mode, requestId, generateLesson ? "LEARNING" : null);
     }
     private SessionView start(long accountId, String purpose, String mode, String requestId, String creditStage) {
         valid(requestId);

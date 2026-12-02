@@ -188,6 +188,7 @@ onBeforeUnmount(() => { active = false; ownerGuard.invalidate(); window.clearTim
     <p v-if="!state && loading" role="status">正在读取职业方向…</p>
 
     <form v-if="state" @submit.prevent="choose(selected)">
+      <RouterLink v-if="current && !state.waitingForText" :to="{name:'diagnosis'}">进入当前方向诊断</RouterLink>
       <section v-if="pending || submitting" class="surface analysis-status" role="status">
         <div>
           <strong>{{ current?.status === 'WAITING_TEXT' ? '正在等待扫描件识别' : '正在分析简历' }}</strong>

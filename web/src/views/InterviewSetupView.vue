@@ -4,6 +4,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { api, errorMessage } from '../api'
 import { localDiagnosisPort } from '../localDiagnosis.mjs'
 import LocalInterviewControls from '../components/LocalInterviewControls.vue'
+import StudentInterviewCall from '../components/StudentInterviewCall.vue'
 import { account } from '../session'
 import { createWorkspaceOwnerGuard } from '../workspaceOwnerGuard.mjs'
 import { initialInterviewSelection, watchInterviewTarget, type InterviewSelection } from '../interviewSetup.mjs'
@@ -36,7 +37,7 @@ async function load() {
   finally { if (guard.current(token)) loading.value=false }
 }
 watch(() => account.value?.id, () => {
-  guard.invalidate(); resumes.value=[]; directions.value=[]; jobs.value=[]; error.value=''; loading.value=false
+  guard.invalidate(); busy.value=false; resumes.value=[]; directions.value=[]; jobs.value=[]; error.value=''; loading.value=false
   selection.value={resumeVersion:undefined,kind:'direction',jobVersion:undefined,directionId:'',unavailable:false}
   if (account.value) void load()
 }, {immediate:true,flush:'sync'})
@@ -68,10 +69,8 @@ onBeforeUnmount(() => guard.invalidate())
         <label><input v-model="mode" type="radio" value="VIDEO"> 视频</label>
       </fieldset>
       <LocalInterviewControls v-if="interviewPort" :key="account?.id" :port="interviewPort" :mode="mode" :selection="selection" @busy="busy=$event" />
-      <template v-else>
-      <p role="status">实时模拟面试尚未开放，当前不会开始会话或扣除积分。</p>
-      <button type="button" disabled>开始模拟面试</button>
-      </template>
+      <StudentInterviewCall v-else-if="account" :key="account.id" :owner="account.id" :mode="mode" :selection="selection"
+        @busy="busy=$event" @restore="(restored, restoredMode) => { selection=restored; mode=restoredMode }" />
       <RouterLink :to="{name:'realtime-preview'}">检查音视频设备</RouterLink>
     </template>
   </main>

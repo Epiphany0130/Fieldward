@@ -19,7 +19,7 @@ public final class LocalForgetSandbox {
     static final String FACT = "紫藤样本 VioletFixture";
 
     record Fixture(long owner, long conversation, long otherConversation, long origin, long cached, long note,
-                   long selectedFile, long otherFile, String fileHash, String password, ChatForgetAccess.Grant grant) {}
+                   long selectedFile, long otherFile, String fileHash, String password, ForgetRequestService.Scope scope) {}
 
     static ConfigurableApplicationContext start(EmbeddedPostgres postgres) {
         DataSource dataSource = postgres.getPostgresDatabase();
@@ -28,16 +28,9 @@ public final class LocalForgetSandbox {
         Fixture fixture = seed(new JdbcTemplate(dataSource));
         var app = new SpringApplication(FieldwardApplication.class);
         app.addInitializers(context -> {
-            var sandbox = (org.springframework.context.support.GenericApplicationContext) context;
-            sandbox.registerBean("sandboxForgetRequests", SandboxForgetRequestService.class,
-                    () -> new SandboxForgetRequestService(context.getBean(JdbcTemplate.class),
-                            context.getBean(tools.jackson.databind.json.JsonMapper.class),
-                            context.getBean(com.fieldward.credits.CreditService.class), fixture),
-                    definition -> definition.setPrimary(true));
             var beans = context.getBeanFactory();
             beans.registerSingleton("dataSource", dataSource);
             beans.registerSingleton("forgetFixture", fixture);
-            beans.registerSingleton("forgetAccess", (ChatForgetAccess) owner -> owner == fixture.owner() ? fixture.grant() : null);
         });
         return app.run("--server.address=127.0.0.1", "--server.port=0", "--spring.flyway.enabled=false",
                 "--server.servlet.session.cookie.secure=false", "--fieldward.mentor.api-key=", "--fieldward.admin.email=",
@@ -57,7 +50,7 @@ public final class LocalForgetSandbox {
                 INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body)
                 VALUES (?,?,'NOTE',?) RETURNING id
                 """, Long.class, conversation, origin, FACT);
-        byte[] original = samplePdf();
+        byte[] original = samplePdf("VioletFixtureOCR");
         String hash = db.queryForObject("SELECT encode(sha256(?),'hex')", String.class, original);
         long file = file(db, conversation, "紫藤样本.pdf", hash, original);
         long otherFile = file(db, otherConversation, "另一位学生的紫藤样本.pdf", hash, original);
@@ -79,10 +72,10 @@ public final class LocalForgetSandbox {
         turn(db, otherConversation, FACT, "其他学生的样本", "[]");
         var scope = new ForgetRequestService.Scope(List.of(note), List.of(origin, cached), List.of(file), List.of(2L));
         return new Fixture(owner, conversation, otherConversation, origin, cached, note, file, otherFile, hash, password,
-                new ChatForgetAccess.Grant(REQUEST, scope));
+                scope);
     }
 
-    private static byte[] samplePdf() {
+    static byte[] samplePdf(String label) {
         try (var document = new org.apache.pdfbox.pdmodel.PDDocument();
              var output = new java.io.ByteArrayOutputStream()) {
             var page = new org.apache.pdfbox.pdmodel.PDPage();
@@ -94,7 +87,7 @@ public final class LocalForgetSandbox {
                 text.fillRect(0, 0, scan.getWidth(), scan.getHeight());
                 text.setColor(java.awt.Color.BLACK);
                 text.setFont(new java.awt.Font("SansSerif", java.awt.Font.PLAIN, 24));
-                text.drawString("VioletFixtureOCR", 16, 40);
+                text.drawString(label, 16, 40);
             } finally {
                 text.dispose();
             }
@@ -153,7 +146,7 @@ public final class LocalForgetSandbox {
             System.out.printf("""
                     在 web 目录执行 FIELDWARD_API_PORT=%d npm run dev
                     使用 %s 登录，临时密码为 %s
-                    在 Mentor 主对话发送「%s」，查看范围后选择确认或取消。Ctrl+C 结束本次演示。
+                    在 Mentor 主对话发送「%s」，勾选样本的对话、记忆、附件和简历后预览，再选择确认或取消。Ctrl+C 结束本次演示。
                     %n""", port, EMAIL, fixture.password(), REQUEST);
             new java.util.concurrent.CountDownLatch(1).await();
         }

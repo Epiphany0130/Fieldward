@@ -22,7 +22,7 @@ export function classifyLighting(rgba) {
   return 'EVEN'
 }
 
-async function sampleLighting(stream, signal) {
+export async function sampleLighting(stream, signal) {
   const video=document.createElement('video')
   video.muted=true
   video.playsInline=true
@@ -90,3 +90,5 @@ export function browserPhone({ onPlaybackError, ...events }) {
     ...events,
   })
 }
+
+export { makePcmCapture }

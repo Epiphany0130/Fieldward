@@ -26,7 +26,7 @@ class ForgetChatBrowserIT {
                     SELECT conversation_id,gen_random_uuid(),'still-needed.pdf',content_type,sha256,extracted_text,file_bytes
                     FROM mentor_files WHERE id=? AND conversation_id=?
                     """, fixture.selectedFile(), fixture.conversation());
-            var scope = fixture.grant().scope();
+            var scope = fixture.scope();
             var preview = requests.propose(fixture.owner(), LocalForgetSandbox.REQUEST, scope);
             assertThat(preview.sharedSources()).extracting(ForgetRequestService.SharedSource::type).containsExactly("file");
             assertThatThrownBy(() -> requests.confirm(fixture.owner(), preview.id(), scope, true))
@@ -51,7 +51,7 @@ class ForgetChatBrowserIT {
                     INSERT INTO interview_session_context(session_id,account_id,resume_version,direction_id)
                     VALUES (?,?,2,'java-backend')
                     """, interview, fixture.owner());
-            var scope = fixture.grant().scope();
+            var scope = fixture.scope();
             var preview = requests.propose(fixture.owner(), LocalForgetSandbox.REQUEST, scope);
             assertThat(preview.references()).extracting(ForgetRequestService.Reference::type).contains("interview_session_context");
             assertThatThrownBy(() -> requests.confirm(fixture.owner(), preview.id(), scope, true))
@@ -66,10 +66,10 @@ class ForgetChatBrowserIT {
             var fixture = context.getBean(LocalForgetSandbox.Fixture.class);
             var requests = context.getBean(ForgetRequestService.class);
             var jdbc = context.getBean(JdbcTemplate.class);
+            var scope = fixture.scope();
+            var preview = requests.propose(fixture.owner(), LocalForgetSandbox.REQUEST, scope);
             jdbc.update("UPDATE mentor_document_ocr SET body='replacement fixture' WHERE account_id=? AND sha256=?",
                     fixture.owner(), fixture.fileHash());
-            var scope = fixture.grant().scope();
-            var preview = requests.propose(fixture.owner(), LocalForgetSandbox.REQUEST, scope);
             assertThatThrownBy(() -> requests.confirm(fixture.owner(), preview.id(), scope, true))
                     .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
             assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_files WHERE id=?", Integer.class, fixture.selectedFile())).isOne();
@@ -85,7 +85,7 @@ class ForgetChatBrowserIT {
             var fixture = context.getBean(LocalForgetSandbox.Fixture.class);
             var requests = context.getBean(ForgetRequestService.class);
             var jdbc = context.getBean(JdbcTemplate.class);
-            var scope = fixture.grant().scope();
+            var scope = fixture.scope();
             var preview = requests.propose(fixture.owner(), LocalForgetSandbox.REQUEST, scope);
             if (copy.equals("draft")) {
                 jdbc.update("""
@@ -160,6 +160,18 @@ class ForgetChatBrowserIT {
             assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_forget_requests WHERE account_id=? AND confirmed_at IS NOT NULL", Integer.class, fixture.owner())).isOne();
         }
     }
+    @Test void uploadedHistoricalResumeCanBeForgottenFromTheOrdinaryPicker() throws Exception {
+        try (var db = EmbeddedPostgres.start(); var context = LocalForgetSandbox.start(db)) {
+            var fixture = context.getBean(LocalForgetSandbox.Fixture.class);
+            runBrowser(context, fixture, "forget-chat-upload");
+            var jdbc = context.getBean(JdbcTemplate.class);
+            assertThat(jdbc.queryForList("SELECT version FROM resume_versions WHERE account_id=? ORDER BY version",
+                    Long.class, fixture.owner())).containsExactly(1L, 2L, 3L, 5L);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_uploads WHERE account_id=?", Integer.class,
+                    fixture.owner())).isZero();
+        }
+    }
+
     private void runBrowser(org.springframework.context.ConfigurableApplicationContext context,
                             LocalForgetSandbox.Fixture fixture, String scenario) throws Exception {
         var port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
@@ -168,6 +180,9 @@ class ForgetChatBrowserIT {
         builder.environment().put("FIELDWARD_TEST_EMAIL", LocalForgetSandbox.EMAIL);
         builder.environment().put("FIELDWARD_TEST_PASSWORD", fixture.password());
         builder.environment().put("FIELDWARD_REALTIME_SECRET", UUID.randomUUID().toString());
+        if (scenario.equals("forget-chat-upload"))
+            builder.environment().put("FIELDWARD_TEST_SCAN", java.util.Base64.getEncoder().encodeToString(
+                    LocalForgetSandbox.samplePdf("Archived sample")));
         var log = temp.resolve("browser.log");
         var process = builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {

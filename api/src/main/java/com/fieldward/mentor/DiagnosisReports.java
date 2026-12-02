@@ -52,7 +52,7 @@ public class DiagnosisReports {
         var resume = resumes.latestForAccount(account);
         if (resume == null || !resume.readable() || resume.body() == null || resume.body().isBlank())
             throw new ResponseStatusException(HttpStatus.CONFLICT, "简历文本尚未就绪");
-        db.update("INSERT INTO diagnosis_session_context(session_id,direction_id,resume_snapshot,route_version) VALUES (?,?,?,?)", session, direction, resume.body(), current[1]);
+        db.update("INSERT INTO diagnosis_session_context(session_id,direction_id,resume_snapshot,route_version,resume_version) VALUES (?,?,?,?,?)", session, direction, resume.body(), current[1],resume.version());
     }
     @Transactional(readOnly=true)
     public boolean hasCompleted(long account) { return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE account_id=?)", Boolean.class, account)); }

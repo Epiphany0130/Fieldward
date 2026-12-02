@@ -40,7 +40,7 @@ class LearningServiceTest extends PostgresIntegrationTest {
             .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=?", Integer.class, owner)).isEqualTo(2);
         assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, owner)).isEqualTo(2);
-        assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND stage='FREE'", Integer.class, owner)).isEqualTo(2);
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND stage='VERIFICATION'", Integer.class, owner)).isEqualTo(2);
     }
 
 

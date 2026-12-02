@@ -85,7 +85,7 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
                         new MentorChatController.StudentMessage(Long.toString(fixture.account()),UUID.randomUUID(),"请忘记我之前说过的测试代号")))).build();
             var response = client.send(request,HttpResponse.BodyHandlers.ofString());
             assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-            assertThat(response.body()).contains("event:notice","尚未开放","没有删除","长期记忆","原始对话","文件","简历版本","逐项确认")
+            assertThat(response.body()).contains("event:notice", path.contains("?") ? "请到主对话" : "请选择具体的原始对话")
                     .doesNotContain("测试代号","event:turn");
         }
         assertThat(db.queryForObject("SELECT count(*) FROM mentor_turns WHERE conversation_id=?",Integer.class,fixture.conversation())).isZero();

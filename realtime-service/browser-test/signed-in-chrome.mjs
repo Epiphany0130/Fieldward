@@ -40,8 +40,8 @@ function cdp(child) {
       sessionId = (await call('Target.attachToTarget',{targetId,flatten:true})).sessionId
     },
     navigate: url => call('Page.navigate',{url}),
-    async evaluate(expression) {
-      const result = await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true})
+    async evaluate(expression, userGesture=false) {
+      const result = await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true,userGesture})
       if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || 'Chrome evaluation failed')
       return result.result.value
     },
@@ -59,7 +59,7 @@ async function until(label,probe,timeout=38000) {
 }
 
 
-export async function withSignedInChrome(run) {
+export async function withSignedInChrome(run, {fakeDevices=false} = {}) {
   const [web, port] = process.argv.slice(2)
   const {FIELDWARD_TEST_EMAIL: email, FIELDWARD_TEST_PASSWORD: password} = process.env
   assert(web && email && password && /^[1-9]\d{0,4}$/.test(port))
@@ -76,7 +76,7 @@ export async function withSignedInChrome(run) {
     await vite.listen()
     const base = 'http://127.0.0.1:'+vite.httpServer.address().port
     const executable = process.env.CHROME_PATH || (process.platform==='darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'chromium')
-    chrome = spawn(executable,['--headless=new','--remote-debugging-pipe','--disable-background-networking',
+    chrome = spawn(executable,['--headless=new',...(fakeDevices ? ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'] : []),'--remote-debugging-pipe','--disable-background-networking',
       '--no-first-run','--no-default-browser-check','--user-data-dir='+path.join(temp,'chrome')],{stdio:['ignore','ignore','ignore','pipe','pipe']})
     await once(chrome,'spawn')
     const browser = cdp(chrome)

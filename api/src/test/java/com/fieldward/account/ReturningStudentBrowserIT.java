@@ -55,7 +55,7 @@ class ReturningStudentBrowserIT extends PostgresIntegrationTest {
         long job=db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('lever-weride',?) RETURNING id",Long.class,token);
         db.update("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,?,'SQL',?)",job,jobTitle,"https://jobs.lever.co/weride/"+token);
         assertThat(credits.callAvailability(owner,"FREE").balance()).isPositive();
-        for (String stage : List.of("DIAGNOSIS","SKILLS","INTERVIEW","FREE")) {
+        for (String stage : List.of("DIAGNOSIS","SKILLS","INTERVIEW","LEARNING","VERIFICATION","JOB_ANALYSIS","FREE")) {
             long available=credits.callAvailability(owner,stage).available();
             if (available>0) {
                 String request=token+"-"+stage;

@@ -1,0 +1,25 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import ts from 'typescript'
+
+test('signed-in student can navigate to diagnosis with every experiment disabled', async () => {
+  const source = readFileSync(new URL('../src/router.ts', import.meta.url),'utf8')
+  const compiled = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS}})
+  const module = {exports:{}}
+  let routes, guard
+  const load = name => {
+    if (name === 'vue-router') return {
+      createWebHistory(){}, createRouter(options){routes = options.routes; return {beforeEach(fn){guard=fn},afterEach(){}}}
+    }
+    if (name === './diagnosisConfig') return {diagnosisPort:undefined}
+    if (name === './session') return {account:{value:{role:'STUDENT'}},restoreSession:async () => {}}
+    if (name.endsWith('.vue')) return {default:name}
+    throw Error(name)
+  }
+  new Function('require','module','exports',compiled.outputText)(load,module,module.exports)
+  const diagnosis = routes.find(route => route.path === '/workspace/diagnosis')
+  assert.ok(diagnosis)
+  assert.equal(await guard(diagnosis),true)
+  assert.match((await diagnosis.component()).default,/StudentDiagnosisView/)
+})

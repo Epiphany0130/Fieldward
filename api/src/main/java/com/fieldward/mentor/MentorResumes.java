@@ -11,8 +11,6 @@ class MentorResumes {
     private static final Pattern VERSION_NUMBER = Pattern.compile(
             "第\\s*([0-9]{1,18}|[一二两三四五六七八九十百零]{1,7})\\s*(?:版|个版本)"
             + "|版本\\s*[vV]?\\s*([0-9]{1,18})|(?<![a-zA-Z0-9])[vV]([0-9]{1,18})(?![a-zA-Z0-9])");
-    private static final Pattern EMAIL = Pattern.compile("(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}");
-    private static final Pattern PHONE = Pattern.compile("(?<!\\d)(?:\\+?86[ -]?)?1[3-9]\\d(?:[ -]?\\d){8}(?!\\d)");
     private final MentorResumeMapper resumes;
 
     MentorResumes(MentorResumeMapper resumes) {
@@ -68,7 +66,7 @@ class MentorResumes {
     }
 
     static String redactContacts(String text) {
-        return PHONE.matcher(EMAIL.matcher(text).replaceAll("[邮箱已隐藏]")).replaceAll("[手机号已隐藏]");
+        return com.fieldward.resume.ResumeDocumentText.redactContacts(text);
     }
 
     static String clip(String text, int limit) {

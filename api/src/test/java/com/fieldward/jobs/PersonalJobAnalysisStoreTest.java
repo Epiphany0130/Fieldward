@@ -1,6 +1,5 @@
 package com.fieldward.jobs;
 
-import com.fieldward.PostgresIntegrationTest;
 import com.fieldward.credits.CreditService;
 import com.fieldward.mentor.MentorModel;
 import java.util.List;
@@ -12,7 +11,7 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
+class PersonalJobAnalysisStoreTest extends JobAnalysisIntegrationTest {
     @Autowired PersonalJobAnalysisService configuredService; @Autowired JdbcTemplate db; @Autowired CreditService credits; @Autowired com.fieldward.mentor.CapabilityService capabilities; @Autowired PersonalAnalysisCleanup cleanup; @Autowired TransactionTemplate tx; @Autowired JsonMapper json;
     @Test void evidenceIsRestrictedToItsOwner() {
         long a=db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('analysis-owner@test','x','x','STUDENT') RETURNING id",Long.class);
@@ -43,6 +42,7 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         var service=new PersonalJobAnalysisService(db,json,model,credits,tx,List.of(source),10,true);
         assertThat(service.cached(account,version)).isNull();
         var first=service.analyze(account,version);
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND stage='JOB_ANALYSIS' AND status='SETTLED'",Integer.class,account)).isOne();
         assertThat(service.cached(account,List.of(version)).get(version).percent()).isEqualTo(50);
         assertThat(service.cached(account,version).findings().get(1).resumeQuote()).isEqualTo("隐私项目描述");
         db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','SELF_REPORT','newer','PENDING')",account);

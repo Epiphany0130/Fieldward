@@ -13,6 +13,58 @@ class ProviderUsageTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate db;
     private final JsonMapper json = JsonMapper.builder().build();
 
+    @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
+
+    @Test void simultaneousDesktopRetriesShareOneRemainingSlotAndDispatchItOnlyOnce() throws Exception {
+        long owner = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,'trial','fixture','STUDENT') RETURNING id",
+                Long.class,UUID.randomUUID()+"@test.invalid");
+        String reservation = "realtime:"+UUID.randomUUID()+":0";
+        db.update("INSERT INTO credit_reservations(request_id,account_id,stage,max_points,status) VALUES (?,?,'INTERVIEW',1,'ACTIVE')",reservation,owner);
+        db.update("""
+                INSERT INTO ai_provider_calls(id,model,streaming,account_id,operation,created_at)
+                SELECT gen_random_uuid(),'fixture',false,?,'STUDENT_INTERVIEW',clock_timestamp()-
+                     CASE WHEN n=5 THEN interval '25 hours' ELSE interval '1 hour' END
+                FROM generate_series(1,5) n
+                """,owner);
+        var first = new MentorModel.UsageContext(owner,"STUDENT_INTERVIEW","session:1:1",reservation);
+        var second = new MentorModel.UsageContext(owner,"STUDENT_INTERVIEW","session:1:2",reservation);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var futures = new java.util.ArrayList<java.util.concurrent.Future<MentorModel.UsageContext>>();
+            for (var context : java.util.List.of(first,second)) futures.add(pool.submit(() -> {
+                go.await();
+                try {
+                    transactions.executeWithoutResult(status -> usage.admitDesktop(context));
+                    return context;
+                } catch (org.springframework.web.server.ResponseStatusException limit) {
+                    assertThat(limit.getStatusCode().value()).isEqualTo(429);
+                    return null;
+                }
+            }));
+            go.countDown();
+            var accepted = new java.util.ArrayList<MentorModel.UsageContext>();
+            for (var future : futures) {
+                var result = future.get(5,java.util.concurrent.TimeUnit.SECONDS);
+                if (result != null) accepted.add(result);
+            }
+            assertThat(accepted).hasSize(1);
+            var context = accepted.getFirst();
+            var call = usage.start("mimo-v2.6-pro",false,context);
+            assertThatThrownBy(() -> usage.start("mimo-v2.6-pro",false,context))
+                    .isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+            usage.observe(call,json.readTree("""
+                    {"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14,"prompt_tokens_details":{"cached_tokens":0}}}
+                    """));
+            assertThat(db.queryForObject("SELECT estimated_standard_cost FROM ai_provider_calls WHERE id=? AND dispatch_started_at IS NOT NULL",
+                    java.math.BigDecimal.class,call)).isEqualByComparingTo("0.000054");
+            String diagnosisReservation = "realtime:"+UUID.randomUUID()+":0";
+            db.update("INSERT INTO credit_reservations(request_id,account_id,stage,max_points,status) VALUES (?,?,'DIAGNOSIS',1,'ACTIVE')",diagnosisReservation,owner);
+            var diagnosis = new MentorModel.UsageContext(owner,"DESKTOP_DIAGNOSIS","session:plan",diagnosisReservation);
+            transactions.executeWithoutResult(status -> usage.admitDesktop(diagnosis));
+            assertThat(db.queryForObject("SELECT count(*) FROM ai_provider_calls WHERE account_id=? AND operation='STUDENT_INTERVIEW'",Integer.class,owner)).isEqualTo(6);
+        }
+    }
+
     @Test void rejectsPartialEstimateSnapshots() {
         UUID id = usage.start("mimo-v2.6-pro", false);
         usage.observe(id, json.readTree("{\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14,\"prompt_tokens_details\":{\"cached_tokens\":0}}}"));

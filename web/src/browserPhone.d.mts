@@ -18,3 +18,6 @@ export function browserPhone(events: {
   completeDiagnosis(): void
   readonly socket?: WebSocket
 }
+
+export function sampleLighting(stream: MediaStream, signal: AbortSignal): Promise<{lighting:string;framing:string}>
+export function makePcmCapture(stream: MediaStream, emit:(chunk:Uint8Array)=>void, signal:AbortSignal):Promise<{stop():void}>

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { diagnosisPort } from '../diagnosisConfig'
 import { ApiError, api, errorMessage } from '../api'
 import { account, forgetSession } from '../session'
 import MentorChat from '../components/MentorChat.vue'
@@ -128,7 +127,7 @@ onBeforeUnmount(() => ownerGuard.invalidate())
 <template>
   <main id="main" tabindex="-1" class="page workspace-page" :aria-busy="loading">
     <nav class="workspace-links workspace-shortcuts" aria-label="工作台快捷入口">
-      <RouterLink v-if="diagnosisPort" :to="{ name: 'diagnosis' }">开始方向诊断</RouterLink>
+      <RouterLink :to="{ name: 'diagnosis' }">开始方向诊断</RouterLink>
       <RouterLink to="/workspace/credits">我的积分</RouterLink>
       <RouterLink :to="{ name: 'interview-reports' }">我的面经</RouterLink>
       <RouterLink :to="{ name: 'interview-setup' }">准备模拟面试</RouterLink>
@@ -186,6 +185,7 @@ onBeforeUnmount(() => ownerGuard.invalidate())
           <p v-if="forgetNotice" class="notice chat-notice" role="status">{{ forgetNotice }}</p>
           <KeepAlive :key="historyEpoch" :max="8">
             <MentorChat v-if="account" ref="chat" :key="`${workspace.conversationId}:${selectedSide?.id ?? 'main'}`"
+                        :topic-title="!learningPort && selectedSide?.capabilityId ? selectedSide.title : undefined"
                         :account-id="account.id" :side-id="selectedSide?.id ?? null" @expired="chatExpired" @direction-changed="loadWorkspace" @refresh-after-forget="refreshAfterForget" />
           </KeepAlive>
         </section>

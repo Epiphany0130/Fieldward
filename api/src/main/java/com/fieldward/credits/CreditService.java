@@ -24,8 +24,18 @@ public class CreditService {
     }
     @Transactional
     public Reservation reserveAi(long accountId, String requestId, String stage) {
-        return reserve(accountId, requestId, stage, aiPoints);
+        return reserve(accountId, requestId, billingStage(accountId, requestId, stage), aiPoints);
     }
+    // Older accounts keep their original FREE reservations and any custom FREE protection.
+    private String billingStage(long accountId, String requestId, String stage) {
+        if (!java.util.Set.of("LEARNING","VERIFICATION","JOB_ANALYSIS").contains(stage)) return stage;
+        return db.queryForObject("""
+                SELECT COALESCE((SELECT stage FROM credit_reservations WHERE account_id=? AND request_id=?
+                                 AND stage IN ('FREE',?)),
+                                (SELECT stage FROM credit_stage_reserves WHERE account_id=? AND stage=?), 'FREE')
+                """, String.class, accountId, requestId, stage, accountId, stage);
+    }
+
     @Transactional
     public LedgerEntry settleAi(String requestId) {
         Reservation reservation = find(requestId);
@@ -63,7 +73,7 @@ public class CreditService {
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public CallAvailability callAvailability(long accountId, String stage) {
         long balance = db.queryForObject("SELECT balance FROM credit_accounts WHERE account_id=?", Long.class, accountId);
-        long available = availablePoints(accountId, stage, balance);
+        long available = availablePoints(accountId, billingStage(accountId, null, stage), balance);
         return new CallAvailability(balance, available, aiPoints, available < aiPoints);
     }
 

@@ -119,6 +119,7 @@ onBeforeUnmount(() => { request++ })
           <p v-else-if="!report.route">以下为本版简历的技能分析与练习建议。</p>
         </div>
         <div class="result-actions">
+          <RouterLink class="button button-primary" :to="{ name: 'diagnosis' }">开始当前方向诊断</RouterLink>
           <RouterLink class="button button-quiet open-chat" :to="{ name: 'learning-route', params: { directionId: assessment.directionId } }">方向课程与诊断结果 · 自由选择知识点</RouterLink>
 
           <RouterLink v-if="assessment.needsReanalysis" class="button button-primary"

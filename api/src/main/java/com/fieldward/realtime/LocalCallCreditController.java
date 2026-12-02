@@ -24,6 +24,6 @@ class LocalCallCreditController {
             @RequestParam String accountId, @RequestParam Stage stage) {
         if (!Long.toString(principal.accountId()).equals(accountId))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        return credits.callAvailability(principal.accountId(), stage == Stage.LEARNING ? "FREE" : stage.name());
+        return credits.callAvailability(principal.accountId(), stage.name());
     }
 }

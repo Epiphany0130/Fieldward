@@ -14,6 +14,7 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
     @Autowired tools.jackson.databind.json.JsonMapper json;
     @Autowired ForgetRequestService service;
     @Autowired MentorLibraryController controller;
+    @Autowired ChatForgetRequests chat;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
     @Autowired MentorGenerationBarrier generationBarrier;
     @Autowired javax.sql.DataSource dataSource;
@@ -457,7 +458,7 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_forget_requests WHERE account_id=?", Integer.class, owner)).isZero();
     }
     @Test
-    void fileConfirmationRemainsDisabledAndPreservesSharedSources() {
+    void fileConfirmationRejectsSharedSources() {
         long owner = account("forget-file-confirm"), conversation = conversation(owner);
         String hash = "b".repeat(64);
         long first = jdbc.queryForObject("INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes) VALUES (?,?,'one.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id", Long.class, conversation, java.util.UUID.randomUUID(), hash);
@@ -466,14 +467,14 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
         var scope = new ForgetRequestService.Scope(List.of(), List.of(), List.of(first), List.of());
         var preview = service.propose(owner, "forget", scope);
         assertThatThrownBy(() -> service.confirm(owner, preview.id(), scope, true))
-                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(503));
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_files WHERE id=?", Integer.class, first)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_files WHERE id=?", Integer.class, second)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_document_ocr WHERE account_id=? AND sha256=?", Integer.class, owner, hash)).isEqualTo(1);
     }
 
     @Test
-    void resumeConfirmationRemainsDisabledAndPreservesOriginalUpload() {
+    void resumeConfirmationProtectsOriginalUpload() {
         long owner = account("forget-resume-confirm"), conversation = conversation(owner);
         String hash = "c".repeat(64);
         var upload = java.util.UUID.randomUUID();
@@ -483,11 +484,163 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
         var scope = new ForgetRequestService.Scope(List.of(), List.of(), List.of(), List.of(2L));
         var preview = service.propose(owner, "forget", scope);
         assertThatThrownBy(() -> service.confirm(owner, preview.id(), scope, true))
-                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(503));
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_versions WHERE account_id=? AND version=2", Integer.class, owner)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_uploads WHERE account_id=? AND request_id=?", Integer.class, owner, upload)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_document_ocr WHERE account_id=? AND sha256=?", Integer.class, owner, hash)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT resume_version_high_water FROM accounts WHERE id=?", Long.class, owner)).isEqualTo(2);
+    }
+
+    @Test
+    void mainChatConfirmsOnlyTheChosenOwnersAttachmentAndItsSearchAndOcr() {
+        long owner = account("ordinary-forget-file"), other = account("ordinary-forget-control");
+        long conversation = conversation(owner), control = conversation(other);
+        String hash = "3".repeat(64);
+        String fileSql = """
+                INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes)
+                VALUES (?,gen_random_uuid(),'会议记录.pdf','application/pdf',?,'',decode('01','hex')) RETURNING id
+                """;
+        long file = jdbc.queryForObject(fileSql, Long.class, conversation, hash);
+        long otherFile = jdbc.queryForObject(fileSql, Long.class, control, hash);
+        for (long account : List.of(owner, other)) jdbc.update("""
+                INSERT INTO mentor_document_ocr(account_id,sha256,status,attempt,available_at,body)
+                VALUES (?,?,'READY',1,now(),'orchidmeeting')
+                """, account, hash);
+        String select = "预览遗忘 附件 #" + file;
+        assertThat(chat.matches(select)).isTrue();
+        var preview = chat.handle(owner, null, select);
+        assertThat(preview.text()).contains("会议记录.pdf", "OCR");
+        assertThatThrownBy(() -> chat.handle(other, null, select)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> chat.handle(other, null, "确认遗忘 " + preview.forgetProposal())).isInstanceOf(ResponseStatusException.class);
+        chat.handle(owner, null, "取消遗忘 " + preview.forgetProposal());
+        assertThatThrownBy(() -> chat.handle(owner, null, "确认遗忘 " + preview.forgetProposal())).isInstanceOf(ResponseStatusException.class);
+        var renewed = chat.handle(owner, null, select);
+        assertThat(chat.handle(owner, null, "确认遗忘 " + renewed.forgetProposal()).historyChanged()).isTrue();
+        assertThatThrownBy(() -> chat.handle(owner, null, "确认遗忘 " + renewed.forgetProposal())).isInstanceOf(ResponseStatusException.class);
+        assertThat(jdbc.queryForList("SELECT id FROM mentor_files WHERE id IN (?,?)", Long.class, file, otherFile)).containsExactly(otherFile);
+        assertThat(jdbc.queryForList("SELECT account_id FROM mentor_document_ocr WHERE sha256=? AND mentor_search_vector(body) @@ to_tsquery('simple','orchidmeeting')", Long.class, hash)).containsExactly(other);
+    }
+
+    @Test
+    void mainChatCanPreviewMemoriesFromOneMessageWithoutListingTheirPrivateText() {
+        long owner = account("ordinary-forget-memory"), conversation = conversation(owner);
+        long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,gen_random_uuid(),'原始留言','INTERRUPTED',1) RETURNING id", Long.class, conversation);
+        jdbc.update("INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body) VALUES (?,?,'NOTE','internal-note-body')", conversation, turn);
+        var preview = chat.handle(owner, null, "预览遗忘 本轮记忆 #" + turn);
+        assertThat(preview.text()).contains("长期记忆").doesNotContain("internal-note-body");
+        assertThat(chat.handle(owner, null, "确认遗忘 " + preview.forgetProposal()).historyChanged()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_turns WHERE id=?", Integer.class, turn)).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_memory_notes WHERE source_turn_id=?", Integer.class, turn)).isZero();
+    }
+
+    @Test
+    void changingTheNotesBoundToTheSelectedMessageRequiresANewPreview() {
+        long owner = account("ordinary-forget-memory-change"), conversation = conversation(owner);
+        long turn = jdbc.queryForObject("INSERT INTO mentor_turns(conversation_id,request_id,student_message,status,attempt) VALUES (?,gen_random_uuid(),'自述','INTERRUPTED',1) RETURNING id", Long.class, conversation);
+        String insert = "INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body) VALUES (?,?,'NOTE',?)";
+        jdbc.update(insert, conversation, turn, "第一条");
+        var preview = chat.handle(owner, null, "预览遗忘 本轮记忆 #" + turn);
+        jdbc.update(insert, conversation, turn, "新增一条");
+        assertThatThrownBy(() -> chat.handle(owner, null, "确认遗忘 " + preview.forgetProposal()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, error -> assertThat(error.getStatusCode().value()).isEqualTo(409));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_memory_notes WHERE source_turn_id=?", Integer.class, turn)).isEqualTo(2);
+    }
+
+    @Test
+    void mainChatCanForgetAnArchivedVersionAndProtectsEditedDraftCopies() {
+        long owner = account("ordinary-forget-resume");
+        conversation(owner);
+        jdbc.update("""
+                INSERT INTO resume_versions(account_id,version,draft_revision,content)
+                VALUES (?,2,2,'{"profile":{"name":"Aster"},"education":{"school":"Synthetic Academy"}}'),(?,3,3,'{}')
+                """, owner, owner);
+        var preview = chat.handle(owner, null, "预览遗忘 简历 #2");
+        assertThat(preview.forgetProposal()).isNotNull();
+        jdbc.update("""
+                INSERT INTO resume_drafts(account_id,revision,content)
+                VALUES (?,3,'{"profile":{"name":"Aster"},"skills":["SQL"],"layout":{"theme":"RULED"}}')
+                """, owner);
+        assertThatThrownBy(() -> chat.handle(owner, null, "确认遗忘 " + preview.forgetProposal())).isInstanceOf(ResponseStatusException.class);
+        assertThat(chat.handle(owner, null, "预览遗忘 简历 #2").forgetProposal()).isNull();
+        jdbc.update("UPDATE resume_drafts SET content='{}', revision=4 WHERE account_id=?", owner);
+        var next = chat.handle(owner, null, "预览遗忘 简历 #2");
+        assertThat(chat.handle(owner, null, "确认遗忘 " + next.forgetProposal()).historyChanged()).isTrue();
+        assertThat(jdbc.queryForList("SELECT version FROM resume_versions WHERE account_id=? ORDER BY version", Long.class, owner)).containsExactly(1L,3L);
+    }
+
+    private java.util.UUID archivedUpload(long owner, String hash) {
+        conversation(owner);
+        var id = java.util.UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO resume_uploads(account_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes)
+                VALUES (?,?,'历史作品集.pdf','application/pdf',?,'',decode('01','hex'))
+                """, owner, id, hash);
+        jdbc.update("INSERT INTO resume_versions(account_id,version,upload_request_id) VALUES (?,2,?)", owner, id);
+        jdbc.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,3,3,'{}')", owner);
+        jdbc.update("INSERT INTO mentor_document_ocr(account_id,sha256,status,attempt,available_at,body) VALUES (?,?,'READY',1,now(),'private project summary')", owner, hash);
+        return id;
+    }
+
+    @Test void chatClearsOneHistoricalUploadAndItsOcrOnlyAfterMatchingConfirmation() {
+        long owner = account("archived-upload-selected"), other = account("archived-upload-control");
+        String hash = "e".repeat(64);
+        var id = archivedUpload(owner, hash);
+        var otherId = archivedUpload(other, hash);
+        var preview = chat.handle(owner, null, "预览遗忘 简历 #2");
+        assertThat(preview.text()).contains("简历版本 #2", "历史作品集.pdf", "上传原件", "提取正文", "OCR")
+                .doesNotContain("private project summary");
+        assertThat(preview.forgetProposal()).isNotNull();
+        String confirm = "确认遗忘 " + preview.forgetProposal();
+        assertThatThrownBy(() -> chat.handle(other, null, confirm)).isInstanceOf(ResponseStatusException.class);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_uploads WHERE account_id=? AND request_id=?", Integer.class, owner, id)).isOne();
+        assertThat(chat.handle(owner, null, confirm).historyChanged()).isTrue();
+        assertThat(jdbc.queryForList("SELECT version FROM resume_versions WHERE account_id=? ORDER BY version", Long.class, owner))
+                .containsExactly(1L, 3L);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_uploads WHERE account_id=? AND request_id=?", Integer.class, owner, id)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_document_ocr WHERE account_id=? AND sha256=?", Integer.class, owner, hash)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_uploads WHERE account_id=? AND request_id=?", Integer.class, other, otherId)).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_document_ocr WHERE account_id=? AND sha256=?", Integer.class, other, hash)).isOne();
+        assertThatThrownBy(() -> chat.handle(owner, null, confirm)).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void changedUploadOrConvertedCopyKeepsTheOriginalAfterPreview() {
+        long owner = account("archived-upload-change");
+        var id = archivedUpload(owner, "f".repeat(64));
+        var preview = chat.handle(owner, null, "预览遗忘 简历 #2");
+        assertThat(preview.forgetProposal()).isNotNull();
+        jdbc.update("UPDATE resume_uploads SET file_bytes=decode('02','hex') WHERE account_id=? AND request_id=?", owner, id);
+        assertThatThrownBy(() -> chat.handle(owner, null, "确认遗忘 " + preview.forgetProposal()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        var fresh = chat.handle(owner, null, "预览遗忘 简历 #2");
+        assertThat(fresh.forgetProposal()).isNotNull();
+        jdbc.update("""
+                INSERT INTO resume_versions(account_id,version,content,draft_revision) VALUES (?,4,
+                '{"experiences":[{"title":"原件正文（请核对并整理）","contribution":"private project summary"}]}',4)
+                """, owner);
+        assertThatThrownBy(() -> chat.handle(owner, null, "确认遗忘 " + fresh.forgetProposal()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        assertThat(chat.handle(owner, null, "预览遗忘 简历 #2").forgetProposal()).isNull();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_versions WHERE account_id=? AND version=2", Integer.class, owner)).isOne();
+    }
+
+    @Test void newAttachmentSharingHistoricalUploadInvalidatesConfirmation() {
+        long owner = account("archived-upload-shared-after-preview");
+        String hash = "c".repeat(64);
+        archivedUpload(owner, hash);
+        var preview = chat.handle(owner, null, "预览遗忘 简历 #2");
+        assertThat(preview.forgetProposal()).isNotNull();
+        jdbc.update("""
+                INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes)
+                SELECT id,gen_random_uuid(),'副本.pdf','application/pdf',?,'',decode('01','hex')
+                FROM mentor_main_conversations WHERE account_id=?
+                """, hash, owner);
+        assertThatThrownBy(() -> chat.handle(owner, null, "确认遗忘 " + preview.forgetProposal()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        var blocked = chat.handle(owner, null, "预览遗忘 简历 #2");
+        assertThat(blocked.forgetProposal()).isNull();
+        assertThat(blocked.text()).contains("相同来源");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM resume_uploads WHERE account_id=?", Integer.class, owner)).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mentor_document_ocr WHERE account_id=?", Integer.class, owner)).isOne();
     }
 
     private long note(long conversation, String body) { return jdbc.queryForObject("INSERT INTO mentor_memory_notes(conversation_id,category,body) VALUES (?, 'NOTE', ?) RETURNING id", Long.class, conversation, body); }

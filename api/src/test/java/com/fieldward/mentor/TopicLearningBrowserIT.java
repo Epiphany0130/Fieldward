@@ -16,7 +16,7 @@ class TopicLearningBrowserIT extends BrowserJourneyFixture {
             .containsExactly("PHONE","VIDEO");
         assertThat(db.queryForList("""
                 SELECT r.status FROM credit_reservations r JOIN realtime_sessions s ON r.request_id='realtime:' || s.id || ':0'
-                WHERE s.account_id=? AND s.purpose='LEARNING' AND r.stage='FREE' ORDER BY r.status
+                WHERE s.account_id=? AND s.purpose='LEARNING' AND r.stage='LEARNING' ORDER BY r.status
                 """,String.class,owner)).containsExactly("RELEASED","SETTLED","SETTLED");
         assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=? AND source_type='LEARNING'",Integer.class,owner)).isZero();
         assertThat(db.queryForObject("""

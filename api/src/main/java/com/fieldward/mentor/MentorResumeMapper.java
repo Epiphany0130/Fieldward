@@ -1,5 +1,6 @@
 package com.fieldward.mentor;
 
+import com.fieldward.resume.ResumeDocumentText;
 import java.time.OffsetDateTime;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -11,10 +12,7 @@ interface MentorResumeMapper {
     String VERSIONS = """
             FROM mentor_main_conversations mentor
             JOIN resume_versions version ON version.account_id = mentor.account_id
-            LEFT JOIN resume_uploads upload ON upload.account_id = version.account_id
-                                           AND upload.request_id = version.upload_request_id
-            LEFT JOIN mentor_document_ocr ocr ON ocr.account_id = version.account_id AND ocr.sha256 = upload.sha256
-            """;
+            """ + ResumeDocumentText.UPLOAD_JOINS;
     String ITEM = """
             version.version, version.submitted_at, upload.file_name,
             COALESCE(upload.content_type, 'application/json') AS content_type,
@@ -22,7 +20,7 @@ interface MentorResumeMapper {
             CASE WHEN upload.content_type = 'application/pdf' AND upload.extracted_text = ''
                 THEN COALESCE(ocr.status, 'PENDING') END AS ocr_status
             """;
-    String DOCUMENT_BODY = ", COALESCE(NULLIF(upload.extracted_text, ''), ocr.body, mentor_resume_body(version.content), '') AS body ";
+    String DOCUMENT_BODY = " , " + ResumeDocumentText.BODY + " AS body ";
 
     @Select("SELECT " + ITEM + VERSIONS + """
             WHERE mentor.id = #{conversationId}
@@ -34,8 +32,7 @@ interface MentorResumeMapper {
 
     @Select("SELECT " + ITEM + DOCUMENT_BODY + """
             FROM resume_versions version
-            LEFT JOIN resume_uploads upload ON upload.account_id=version.account_id AND upload.request_id=version.upload_request_id
-            LEFT JOIN mentor_document_ocr ocr ON ocr.account_id=version.account_id AND ocr.sha256=upload.sha256
+            """ + ResumeDocumentText.UPLOAD_JOINS + """
             WHERE version.account_id=#{accountId} ORDER BY version.version DESC LIMIT 1
             """)
     @org.apache.ibatis.annotations.Options(useCache = false, flushCache = org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)

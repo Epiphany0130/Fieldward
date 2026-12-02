@@ -16,7 +16,7 @@ const scenario = process.argv[3] || 'diagnosis'
 const fixtureInterview = ['fixture-interview','fixture-video-interview'].includes(scenario)
 const fixtureDiagnosis = scenario === 'fixture-diagnosis'
 const learning = scenario === 'learning'
-assert(fixtureDiagnosis || fixtureInterview || ['forget-chat','forget-chat-copy','learning','diagnosis','interview','beginner','experienced','direction-chat','video-interview','video-diagnosis','video-diagnosis-mobile','paused-diagnosis'].includes(scenario))
+assert(fixtureDiagnosis || fixtureInterview || ['forget-chat','forget-chat-copy','forget-chat-upload','learning','diagnosis','interview','beginner','experienced','direction-chat','video-interview','video-diagnosis','video-diagnosis-mobile','paused-diagnosis'].includes(scenario))
 const beginner = ['beginner','direction-chat'].includes(scenario) ? await import('./beginner-journey.mjs') : null
 const videoInterview = ['video-interview','fixture-video-interview'].includes(scenario)
 const videoDiagnosis = scenario.startsWith('video-diagnosis')
@@ -223,7 +223,9 @@ async function runJourney() {
   await evaluate(`document.querySelector('button[type="submit"]').click()`)
   const driver = {...browser, until, expectedSource}
   if (scenario.startsWith('forget-chat')) {
-    await (await import('./forget-chat.mjs')).exerciseForgetChat(driver, scenario === 'forget-chat-copy')
+    const forgetting = await import('./forget-chat.mjs')
+    if (scenario === 'forget-chat-upload') await forgetting.exerciseHistoricalUpload(driver, process.env.FIELDWARD_TEST_SCAN)
+    else await forgetting.exerciseForgetChat(driver, scenario === 'forget-chat-copy')
     return
   }
   if (learning) {

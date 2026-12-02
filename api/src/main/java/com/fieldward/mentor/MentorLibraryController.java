@@ -86,13 +86,13 @@ class MentorLibraryController {
     @PostMapping("/forget-requests")
     ForgetRequestService.ForgetProposal proposeForget(@AuthenticationPrincipal AccountPrincipal student,
                                                       @RequestBody @Valid ForgetInput input) {
-        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "遗忘功能尚未开放，请稍后再试");
+        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "请在 Mentor 主对话选择资料并确认遗忘预览");
     }
 
     @PostMapping("/forget-requests/{id}/confirm")
     ForgetRequestService.ForgetResult confirmForget(@AuthenticationPrincipal AccountPrincipal student,
                                                      @PathVariable String id, @RequestBody @Valid ForgetConfirmation input) {
-        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "遗忘功能尚未开放，请稍后再试");
+        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "请在 Mentor 主对话选择资料并确认遗忘预览");
     }
 
     record ForgetInput(@NotBlank @Size(max = 1000) String description) {}

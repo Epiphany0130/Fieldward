@@ -97,7 +97,7 @@ public class LearningService {
         expired.ifPresent(old -> credits.releaseIfPresent(creditId(old)));
         int count = db.update("UPDATE learning_verifications SET claim_id=?,lease_until=now()+interval '2 minutes' WHERE id=? AND account_id=? AND (claim_id IS NULL OR lease_until <= now())", token, id, account);
         if (count != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "正在核验，请稍后重试");
-        credits.reserveAi(account, creditId(token), "FREE");
+        credits.reserveAi(account, creditId(token), "VERIFICATION");
     }
     private void release(long account, Claim claim) {
         tx.executeWithoutResult(status -> {

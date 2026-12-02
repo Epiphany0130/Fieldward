@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef } from 'vue'
 import { ApiError, api, errorMessage } from '../api'
 import { streamMentor, type MentorHistory, type MentorTurn, type StudentMessage } from '../mentor'
 import MentorDirectionChange from './MentorDirectionChange.vue'
 import MentorMarkdown from './MentorMarkdown.vue'
+import DesktopCall from './DesktopCall.vue'
+import MentorForgetPicker from './MentorForgetPicker.vue'
 
-const props = defineProps<{ accountId: string; sideId: string | null; readOnly?: boolean }>()
+const props = defineProps<{ accountId: string; sideId: string | null; readOnly?: boolean; topicTitle?: string }>()
 const emit = defineEmits<{ expired: []; directionChanged: []; refreshAfterForget: [notice: string] }>()
 const turns = ref<MentorTurn[]>([])
 const loading = ref(true)
@@ -14,6 +16,7 @@ const ready = ref(false)
 const available = ref(false)
 const message = ref('')
 const capabilityNotice = ref('')
+const choosingScope = ref(false)
 const forgetProposal = ref<string>()
 const draft = ref('')
 const editSeed = ref<StudentMessage>()
@@ -28,6 +31,19 @@ const thread = ref<HTMLElement>()
 const compose = ref<HTMLTextAreaElement>()
 const busy = computed(() => Boolean(active.value || aborter.value))
 const canSend = computed(() => ready.value && !busy.value && !syncing.value && !pending.value && draft.value.trim())
+const mode = ref<'TEXT'|'PHONE'|'VIDEO'>('TEXT')
+const latestTutorReply = computed(() => [...turns.value].reverse().find(turn => turn.status==='COMPLETED' && turn.mentorReply))
+const lessonPrompt = computed(() => latestTutorReply.value?.mentorReply || `你想从「${props.topicTitle}」的哪一部分开始？`)
+const presentation = ref('')
+function changeMode(next: 'TEXT'|'PHONE'|'VIDEO') {
+  mode.value = next
+  presentation.value = ''
+}
+function submitPoints(points: string) {
+  if (!props.topicTitle || mode.value==='TEXT' || !available.value || pending.value || !points.trim()) return
+  void send({requestId:crypto.randomUUID(),content:points.trim()})
+}
+onDeactivated(() => changeMode('TEXT'))
 let poll: number | undefined
 let unmounted = false
 
@@ -105,6 +121,7 @@ async function send(input: StudentMessage) {
   if (busy.value || !ready.value || syncing.value) return
   message.value = ''
   capabilityNotice.value = ''
+  choosingScope.value = false
   forgetProposal.value = undefined
   if (!turns.value.some(({ requestId }) => requestId === input.requestId)) pending.value = input
   currentRequest.value = input.requestId
@@ -120,6 +137,7 @@ async function send(input: StudentMessage) {
       const shouldScroll = nearEnd()
       if (event.name === 'notice') {
         capabilityNotice.value = event.text
+        choosingScope.value = event.chooseScope === true
         forgetProposal.value = event.forgetProposal
         if (event.historyChanged) emit('refreshAfterForget', event.text)
         pending.value = null
@@ -153,6 +171,10 @@ async function send(input: StudentMessage) {
   }
 }
 
+function previewSelection(items: string[]) {
+  void send({ requestId: crypto.randomUUID(), content: '预览遗忘 ' + items.join('，') })
+}
+
 function decideForget(confirm: boolean) {
   if (forgetProposal.value) void send({
     requestId: crypto.randomUUID(),
@@ -182,6 +204,7 @@ function retry(turn: MentorTurn) {
 function resumeEditing() {
   if (!pending.value) return
   editSeed.value = pending.value
+  changeMode('TEXT')
   draft.value = pending.value.content
   pending.value = null
   message.value = ''
@@ -273,12 +296,31 @@ onBeforeUnmount(() => {
                 @click="decideForget(true)">确认遗忘所列资料</button>
       </div>
     </div>
+    <MentorForgetPicker v-if="choosingScope && !sideId && !readOnly" :account-id="accountId" :turns="turns"
+          :earlier="Boolean(nextBefore)" :busy="busy || syncing" @expired="emit('expired')" @close="choosingScope = false"
+          @earlier="nextBefore && syncHistory(undefined, nextBefore)"
+          @preview="previewSelection" />
     <div v-if="message" class="chat-notice">
       <p class="notice notice-error" role="alert">{{ message }}</p>
       <button v-if="!busy" type="button" class="button button-quiet" @click="reloadHistory">重新加载对话</button>
     </div>
-    <p v-if="ready && !available" class="notice chat-notice setup-notice" role="status">当前环境尚未配置 Mentor 模型。仍可发送明确的投递进度，例如“我已投递岗位全名”；其他消息暂时无法处理。</p>
-    <form v-if="!readOnly" class="composer" @submit.prevent="submit">
+    <p v-if="ready && !available" class="notice chat-notice setup-notice" role="status">当前环境尚未配置 Mentor 模型。仍可发送明确的投递进度，例如“我已投递岗位全名”；也可以预览要遗忘的资料。</p>
+    <section v-if="topicTitle && !readOnly" aria-label="知识点讲练方式" class="topic-call">
+      <div class="composer-actions" aria-label="讲练方式">
+        <button type="button" class="button button-quiet" :aria-pressed="mode==='TEXT'" @click="changeMode('TEXT')">文字讲练</button>
+        <button type="button" class="button button-quiet" :aria-pressed="mode==='PHONE'" :disabled="!available || !ready" @click="changeMode('PHONE')">电话讲练</button>
+        <button type="button" class="button button-quiet" :aria-pressed="mode==='VIDEO'" :disabled="!available || !ready" @click="changeMode('VIDEO')">视频讲练</button>
+      </div>
+      <template v-if="mode!=='TEXT'">
+        <p>确认的回答要点会发到这个知识点旁聊，每次 Mentor 回复按普通聊天结算积分。</p>
+        <DesktopCall :key="latestTutorReply?.requestId" :question="lessonPrompt" :mode="mode"
+          :busy="!ready || busy || syncing || Boolean(pending)" @answer="submitPoints"
+          @error="message=$event" @presentation="presentation=$event" />
+        <p v-if="presentation">视频练习建议：{{ presentation }}</p>
+        <button type="button" class="button" @click="changeMode('TEXT')">结束通话</button>
+      </template>
+    </section>
+    <form v-if="!readOnly && mode==='TEXT'" class="composer" @submit.prevent="submit">
       <label class="field">
         <span>给 Mentor 发消息</span>
         <textarea ref="compose" v-model="draft" rows="3" maxlength="4000" @keydown.enter="onEnter"
@@ -287,6 +329,8 @@ onBeforeUnmount(() => {
       <div class="composer-actions">
         <button v-if="!sideId" type="button" class="button button-quiet" :disabled="!ready || !available || busy || syncing || Boolean(pending)"
                 @click="startResumeReview">复盘当前简历</button>
+        <button v-if="!sideId && !choosingScope && !forgetProposal" type="button" class="button button-quiet"
+                :disabled="!ready || busy || syncing || Boolean(pending)" @click="choosingScope = true">选择要遗忘的资料</button>
         <span class="muted" role="status">{{ busy ? 'Mentor 正在处理本轮对话' : '' }}</span>
         <button v-if="aborter" type="button" class="button button-quiet" @click="aborter.abort()">停止接收</button>
         <button v-else type="submit" class="button button-primary" :disabled="!canSend">发送消息</button>
@@ -297,6 +341,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .forget-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+.topic-call { padding: 1rem; border-top: 1px solid var(--border); }
+.topic-call [aria-pressed="true"] { font-weight: 700; text-decoration: underline; }
 .mentor-chat { display: grid; min-width: 0; }
 .mentor-thread { min-height: 15rem; max-height: min(54dvh, 38rem); overflow: auto; padding: clamp(.9rem, 3vw, 1.35rem); }
 .mentor-thread:focus-visible { outline-offset: -4px; }

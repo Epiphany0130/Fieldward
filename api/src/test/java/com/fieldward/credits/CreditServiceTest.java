@@ -88,6 +88,49 @@ class CreditServiceTest extends PostgresIntegrationTest {
         credits.settleAi("ai-entry");
         assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE request_id = 'ai-entry'", Integer.class)).isEqualTo(1);
     }
+    @Test void factoryTrialSurvivesEarlierBrowsingAndCoversThePaidWorkflow() {
+        long owner=db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,'trial','x','STUDENT') RETURNING id",
+                Long.class,java.util.UUID.randomUUID()+"@test.invalid");
+        assertThat(credits.callAvailability(owner,"FREE").balance()).isEqualTo(50);
+        assertThat(credits.callAvailability(owner,"FREE").available()).isEqualTo(24);
+        for (int i=0;i<24;i++) {
+            var browsing=credits.reserveAi(owner,"trial-browsing-"+i,"FREE");
+            credits.settleAi(browsing.requestId());
+        }
+        assertThatThrownBy(() -> credits.reserveAi(owner,"blocked-extra-chat","FREE"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        // A first automatic match has its own allocation. Further background matches cannot spend lesson or interview protection.
+        var job=credits.reserveAi(owner,"trial-first-job","JOB_ANALYSIS");
+        credits.settleAi(job.requestId());
+        assertThatThrownBy(() -> credits.reserveAi(owner,"blocked-extra-job","JOB_ANALYSIS"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        for (String step : java.util.List.of("DIAGNOSIS","DIAGNOSIS","LEARNING","LEARNING","VERIFICATION","VERIFICATION","INTERVIEW")) {
+            var result=credits.reserveAi(owner,java.util.UUID.randomUUID().toString(),step);
+            credits.settleAi(result.requestId());
+        }
+        assertThat(credits.callAvailability(owner,"FREE").balance()).isEqualTo(18);
+    }
+
+    @Test @org.springframework.transaction.annotation.Transactional
+    void factoryMigrationPreservesCustomizedTemplatesAndPreviouslyRegisteredAccounts() throws Exception {
+        db.update("DELETE FROM credit_stage_config WHERE stage IN ('INTERVIEW','LEARNING','VERIFICATION','JOB_ANALYSIS')");
+        long old=db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,'old','fixture','STUDENT') RETURNING id",
+                Long.class,java.util.UUID.randomUUID()+"@test.invalid");
+        var resource = new org.springframework.core.io.ClassPathResource("db/migration/V67__new_student_trial_stage_reserves.sql");
+        String migration;
+        try (var stream = resource.getInputStream()) { migration = new String(stream.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8); }
+        db.update("UPDATE credit_stage_config SET points=7 WHERE stage='SKILLS'");
+        db.execute(migration);
+        assertThat(db.queryForList("SELECT stage FROM credit_stage_config",String.class)).containsExactlyInAnyOrder("DIAGNOSIS","SKILLS");
+        db.update("UPDATE credit_stage_config SET points=10 WHERE stage='SKILLS'");
+        db.execute(migration);
+        assertThat(db.queryForList("SELECT stage FROM credit_stage_reserves WHERE account_id=?",String.class,old))
+                .containsExactlyInAnyOrder("DIAGNOSIS","SKILLS");
+        assertThat(credits.reserveAi(old,"old-job","JOB_ANALYSIS").stage()).isEqualTo("FREE");
+        assertThat(credits.reserveAi(old,"old-lesson","LEARNING").stage()).isEqualTo("FREE");
+        assertThat(credits.reserveAi(old,"old-assessment","VERIFICATION").stage()).isEqualTo("FREE");
+    }
+
     @Test void registrationReceivesConfiguredProvisionalTrial() {
         assertThat(db.queryForObject("SELECT initial_points FROM credit_allocation_config WHERE id = true", Long.class)).isEqualTo(50L);
     }
