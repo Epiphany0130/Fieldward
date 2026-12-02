@@ -1,6 +1,8 @@
 package com.fieldward.jobs;
 
 import java.net.URI;
+import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -19,6 +21,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 @ConditionalOnProperty(name = "fieldward.jobs.lever-wing-enabled", havingValue = "true")
 class LeverJobSource implements JobSource {
+    private static final Duration PAGE_DEADLINE = Duration.ofSeconds(35);
     private static final int PAGE_SIZE = 100, MAX_PAGES = 11, MAX_BYTES = 2_000_000;
     interface Transport { String get(URI uri) throws Exception; }
     private final JsonMapper json;
@@ -26,7 +29,9 @@ class LeverJobSource implements JobSource {
     private final String board;
 
     @org.springframework.beans.factory.annotation.Autowired
-    LeverJobSource(JsonMapper json) { this(json, LeverJobSource::get); }
+    LeverJobSource(JsonMapper json, @org.springframework.beans.factory.annotation.Value("${fieldward.jobs.lever-http-proxy:}") String proxy) {
+        this(json, publicTransport(proxy));
+    }
     LeverJobSource(JsonMapper json, Transport transport) { this(json, transport, "getwingapp"); }
     LeverJobSource(JsonMapper json, Transport transport, String board) {
         if (!Set.of("getwingapp", "weride", "veeva").contains(board)) throw new IllegalArgumentException("Unknown board");
@@ -111,11 +116,47 @@ class LeverJobSource implements JobSource {
         if (!value.isString() || value.asText().isBlank()) throw new IllegalStateException("Missing Lever " + key);
         return value.asText();
     }
-    static String get(URI uri) throws Exception { return get(uri, Duration.ofSeconds(20)); }
+    static Transport publicTransport(String proxy) {
+        var builder = newClient();
+        if (proxy != null && !proxy.isBlank()) {
+            URI endpoint;
+            try { endpoint = URI.create(proxy.strip()); }
+            catch (IllegalArgumentException invalid) { throw invalidProxy(); }
+            if (!"http".equalsIgnoreCase(endpoint.getScheme()) || endpoint.getHost() == null
+                    || endpoint.getUserInfo() != null || endpoint.getQuery() != null || endpoint.getFragment() != null
+                    || !(endpoint.getPath().isEmpty() || endpoint.getPath().equals("/"))
+                    || endpoint.getPort() == 0 || endpoint.getPort() > 65535)
+                throw invalidProxy();
+            int port = endpoint.getPort() < 0 ? 80 : endpoint.getPort();
+            builder.proxy(ProxySelector.of(InetSocketAddress.createUnresolved(endpoint.getHost(), port)));
+        }
+        var client = builder.build();
+        return uri -> {
+            if (!"https".equals(uri.getScheme()) || !"api.lever.co".equals(uri.getRawAuthority())
+                    || !uri.getPath().startsWith("/v0/postings/"))
+                throw new IllegalArgumentException("Expected a public Lever postings URL");
+            return get(client, uri, PAGE_DEADLINE, new java.util.concurrent.CountDownLatch(1));
+        };
+    }
+
+    private static IllegalArgumentException invalidProxy() {
+        return new IllegalArgumentException("Lever proxy must be an HTTP proxy address without credentials, query or path");
+    }
+
+    private static HttpClient.Builder newClient() {
+        return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER);
+    }
+    static String get(URI uri) throws Exception { return get(uri, PAGE_DEADLINE); }
     static String get(URI uri, Duration deadline) throws Exception { return get(uri, deadline, new java.util.concurrent.CountDownLatch(1)); }
     static String get(URI uri, Duration deadline, java.util.concurrent.CountDownLatch workerDone) throws Exception {
-        var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
-        var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15)).header("Accept", "application/json").GET().build();
+        try (var client = newClient().build()) {
+            return get(client, uri, deadline, workerDone);
+        }
+    }
+
+    private static String get(HttpClient client, URI uri, Duration deadline, java.util.concurrent.CountDownLatch workerDone) throws Exception {
+        var request = HttpRequest.newBuilder(uri).timeout(PAGE_DEADLINE)
+                .header("Accept", "application/json").header("Accept-Encoding", "gzip").GET().build();
         var bodyRef = new java.util.concurrent.atomic.AtomicReference<java.io.InputStream>();
         var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         var bodyLock = new Object();
@@ -129,8 +170,15 @@ class LeverJobSource implements JobSource {
                     bodyRef.set(body);
                 }
                 if (response.statusCode() != 200) throw new IllegalStateException("Lever HTTP " + response.statusCode());
-                byte[] bytes = body.readNBytes(MAX_BYTES + 1);
-                if (bytes.length > MAX_BYTES) throw new IllegalStateException("Lever response too large");
+                byte[] bytes = boundedPage(body);
+                String encoding = response.headers().firstValue("Content-Encoding").orElse("identity");
+                if ("gzip".equalsIgnoreCase(encoding)) {
+                    try (var decoded = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(bytes))) {
+                        bytes = boundedPage(decoded);
+                    }
+                } else if (!"identity".equalsIgnoreCase(encoding)) {
+                    throw new IllegalStateException("Unsupported Lever response encoding");
+                }
                 return new String(bytes, StandardCharsets.UTF_8);
             }
             } finally { workerDone.countDown(); }
@@ -144,4 +192,10 @@ class LeverJobSource implements JobSource {
             executor.shutdownNow();
         }
     }
+    private static byte[] boundedPage(java.io.InputStream stream) throws java.io.IOException {
+        byte[] bytes = stream.readNBytes(MAX_BYTES + 1);
+        if (bytes.length > MAX_BYTES) throw new IllegalStateException("Lever response too large");
+        return bytes;
+    }
+
 }

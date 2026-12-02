@@ -96,6 +96,27 @@ class LeverJobSourceTest {
         var source = new LeverJobSource(new JsonMapper(), uri -> "[{\"id\":\"1\",\"text\":\"Intern\",\"hostedUrl\":\"https://jobs.lever.co/getwingapp/1\",\"lists\":[{\"text\":\"Requirements\",\"content\":\"<li>Java</li>\"}]}]");
         assertThat(source.fetchChanges(null).jobs().getFirst().requirements()).contains("Java");
     }
+    @Test void negotiatesGzipAndAppliesThePageLimitToDecodedBytes() throws Exception {
+        var accepted = new java.util.concurrent.atomic.AtomicReference<String>();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            accepted.set(exchange.getRequestHeaders().getFirst("Accept-Encoding"));
+            exchange.getResponseHeaders().set("Content-Encoding", "gzip");
+            exchange.sendResponseHeaders(200, 0);
+            try (var compressed = new java.util.zip.GZIPOutputStream(exchange.getResponseBody())) {
+                if (exchange.getRequestURI().getPath().equals("/large")) compressed.write(new byte[2_000_001]);
+                else compressed.write("[]".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        });
+        server.start();
+        try {
+            var base = java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+            assertThat(LeverJobSource.get(base.resolve("/small"))).isEqualTo("[]");
+            assertThat(accepted.get()).isEqualTo("gzip");
+            assertThatThrownBy(() -> LeverJobSource.get(base.resolve("/large")))
+                    .hasRootCauseMessage("Lever response too large");
+        } finally { server.stop(0); }
+    }
     @Test void httpRejectsErrorAndOversizedBodyAndTimesOutStalledBody() throws Exception {
         var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         var release = new java.util.concurrent.CountDownLatch(1);

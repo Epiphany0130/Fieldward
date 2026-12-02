@@ -39,6 +39,7 @@ springdoc:
 
 fieldward:
   jobs:
+    lever-http-proxy: ${FIELDWARD_LEVER_HTTP_PROXY:}
     lever-wing-enabled: ${FIELDWARD_LEVER_WING_ENABLED:false}
     lever-china-enabled: ${FIELDWARD_LEVER_CHINA_ENABLED:true}
 
