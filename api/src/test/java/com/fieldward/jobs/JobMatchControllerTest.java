@@ -14,7 +14,10 @@ class JobMatchControllerTest {
         var high=new JobMapper.JobView(2,"ok","b","ACTIVE","B","SQL","https://example.com/b",null);
         var pending=new JobMapper.JobView(3,"ok","c","ACTIVE","C","SQL","https://example.com/c",null);
         when(mapper.listActiveVersioned()).thenReturn(List.of(new JobMapper.VersionedJob(low,1),new JobMapper.VersionedJob(pending,3),new JobMapper.VersionedJob(high,2)));
-        for(long id=1;id<=3;id++) when(store.match(17,id)).thenReturn(new JobMatchStore.View("PENDING",id,0,null,new JobMatchService.Match(null,List.of(),List.of(),List.of())));
+        var versions = List.of(1L,3L,2L);
+        var views = new java.util.HashMap<Long, JobMatchStore.View>();
+        for (long id : versions) views.put(id, new JobMatchStore.View("PENDING",id,0,null,new JobMatchService.Match(null,List.of(),List.of(),List.of())));
+        when(store.matches(17,versions)).thenReturn(views);
         when(personal.cached(eq(17L),anyList())).thenReturn(java.util.Map.of(1L,new PersonalJobAnalysis.Result(30,List.of()),2L,new PersonalJobAnalysis.Result(80,List.of())));
         JobSource source=new JobSource() {
             public String id(){return "ok";} public boolean authorized(){return true;}
@@ -31,7 +34,7 @@ class JobMatchControllerTest {
         var good=new JobMapper.JobView(1,"ok","a","ACTIVE","A","SQL","https://example.com/a",null);
         var bad=new JobMapper.JobView(2,"ok","b","ACTIVE","B","SQL","https://evil.test/b",null);
         when(mapper.listActiveVersioned()).thenReturn(List.of(new JobMapper.VersionedJob(good,3L),new JobMapper.VersionedJob(bad,4L)));
-        when(store.match(17,3)).thenReturn(new JobMatchStore.View("PENDING",3,0,null,new JobMatchService.Match(null,List.of(),List.of(),List.of())));
+        when(store.matches(17,List.of(3L))).thenReturn(java.util.Map.of(3L,new JobMatchStore.View("PENDING",3,0,null,new JobMatchService.Match(null,List.of(),List.of(),List.of()))));
         JobSource source=new JobSource() {
             public String id(){return "ok";} public boolean authorized(){return true;}
             public java.util.Set<String> allowedHosts(){return java.util.Set.of("example.com");}
@@ -39,6 +42,6 @@ class JobMatchControllerTest {
         };
         var controller=new JobMatchController(mapper,store,personal,List.of(source));
         assertThat(controller.list(principal)).hasSize(1);
-        verify(store).match(17,3); verifyNoMoreInteractions(store);
+        verify(store).matches(17,List.of(3L)); verifyNoMoreInteractions(store);
     }
 }

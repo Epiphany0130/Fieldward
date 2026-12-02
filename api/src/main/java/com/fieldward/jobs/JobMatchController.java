@@ -20,9 +20,14 @@ class JobMatchController {
         var items=mapper.listActiveVersioned().stream()
                 .filter(item -> sources.stream().anyMatch(source -> source.id().equals(item.job().sourceId()) && JobSourcePolicy.permits(source,item.job().sourceUrl())))
                 .toList();
-        var analyses=personal.cached(principal.accountId(),items.stream().map(JobMapper.VersionedJob::version).toList());
+        if (items.isEmpty()) return List.of();
+        long account = principal.accountId();
+        var versions = items.stream().map(JobMapper.VersionedJob::version).toList();
+        var matches = store.matches(account, versions);
+        var analyses = matches.values().stream().anyMatch(view -> !view.status().equals("DIAGNOSIS_REQUIRED"))
+                ? personal.cached(account, versions) : java.util.Map.<Long, PersonalJobAnalysis.Result>of();
         return items.stream()
-                .map(item -> new Entry(item.job(),store.match(principal.accountId(),item.version()),analyses.get(item.version())))
+                .map(item -> new Entry(item.job(),matches.get(item.version()),analyses.get(item.version())))
                 .sorted(Comparator.comparing((Entry entry) -> entry.personalAnalysis() == null ? null : entry.personalAnalysis().percent(),Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
     }

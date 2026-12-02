@@ -1,9 +1,15 @@
 package com.fieldward.jobs;
 
 import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 @Repository
@@ -11,7 +17,17 @@ class JobMatchStore {
     private final JdbcTemplate db;
     private final JsonMapper json;
     private final JobMatchService service;
-    JobMatchStore(JdbcTemplate db, JsonMapper json, JobMatchService service) { this.db = db; this.json = json; this.service = service; }
+    private static final JobMatchService.Match EMPTY = new JobMatchService.Match(null, List.of(), List.of(), List.of());
+    private final TransactionTemplate readSnapshot;
+
+    JobMatchStore(JdbcTemplate db, JsonMapper json, JobMatchService service) {
+        this.db = db;
+        this.json = json;
+        this.service = service;
+        this.readSnapshot = new TransactionTemplate(new JdbcTransactionManager(java.util.Objects.requireNonNull(db.getDataSource())));
+        readSnapshot.setReadOnly(true);
+        readSnapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    }
     void saveRequirements(long version, List<JobMatchService.Requirement> requirements) {
         db.update("""
             INSERT INTO job_requirement_snapshots(job_version_id,status,requirements,updated_at) VALUES (?,'READY',CAST(? AS jsonb),now())
@@ -19,24 +35,78 @@ class JobMatchStore {
             """, version, json.writeValueAsString(requirements));
     }
     View match(long account, long version) {
-        boolean diagnosed = Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE account_id=?)", Boolean.class, account));
-        if (!diagnosed) return new View("DIAGNOSIS_REQUIRED", version, 0, null, service.calculate(false, List.of(), List.of()));
-        enqueue(version);
-        expireExhausted();
-        var snapshot = db.query("SELECT status,requirements::text,updated_at FROM job_requirement_snapshots WHERE job_version_id=?", (r,n)->new Snapshot(r.getString(1),r.getString(2),r.getObject(3,OffsetDateTime.class)),version).getFirst();
-        var evidence = db.query("SELECT id,capability_id,source_type,source_id,outcome FROM capability_evidence WHERE account_id=? ORDER BY id", (r,n)->new JobMatchService.Evidence(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),account);
-        String evidenceDigest;
-        try { evidenceDigest=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(evidence))); }
-        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
-        long evidenceVersion=evidence.stream().mapToLong(JobMatchService.Evidence::id).max().orElse(0);
-        if (!snapshot.status().equals("READY")) return new View(snapshot.status(),version,evidenceVersion,snapshot.updatedAt(),service.calculate(true,List.of(),List.of()),evidenceDigest);
-        List<JobMatchService.Requirement> requirements;
-        try { requirements = JobRequirementExtractor.validate(text(version), List.of(json.readValue(snapshot.requirements(), JobMatchService.Requirement[].class)), catalog().keySet()); }
-        catch (RuntimeException invalid) { return new View("UNVERIFIED",version,evidenceVersion,snapshot.updatedAt(),service.calculate(true,List.of(),List.of()),evidenceDigest); }
-        var calculated=service.calculate(true,requirements,evidence);
-        var tentative=new JobMatchService.Match(null,calculated.matched(),calculated.pending(),calculated.missing());
-        return new View("ESTIMATE",version,evidenceVersion,snapshot.updatedAt(),tentative,evidenceDigest);
+        return matches(account, List.of(version)).get(version);
     }
+
+    Map<Long, View> matches(long account, List<Long> versions) {
+        if (versions.isEmpty()) return Map.of();
+        boolean diagnosed = Boolean.TRUE.equals(db.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE account_id=?)", Boolean.class, account));
+        if (!diagnosed) return hidden(versions);
+
+        Long[] ids = versions.toArray(Long[]::new);
+        db.update("""
+                INSERT INTO job_requirement_snapshots(job_version_id,status)
+                SELECT v.id,'PENDING' FROM job_versions v WHERE v.id=ANY(?::bigint[])
+                  AND NOT EXISTS (SELECT 1 FROM job_requirement_snapshots s WHERE s.job_version_id=v.id)
+                ORDER BY v.id ON CONFLICT DO NOTHING
+                """, (Object) ids);
+        expireExhausted();
+        return readSnapshot.execute(tx -> readMatches(account, ids, versions));
+    }
+
+    private Map<Long, View> hidden(List<Long> versions) {
+        var views = new LinkedHashMap<Long, View>();
+        for (long version : versions) views.put(version, new View("DIAGNOSIS_REQUIRED", version, 0, null, EMPTY));
+        return views;
+    }
+
+    private Map<Long, View> readMatches(long account, Long[] ids, List<Long> versions) {
+        var snapshots = db.query("""
+                SELECT s.job_version_id,s.status,s.requirements::text,s.updated_at,v.requirements
+                FROM job_requirement_snapshots s JOIN job_versions v ON v.id=s.job_version_id
+                WHERE s.job_version_id=ANY(?::bigint[])
+                  AND EXISTS (SELECT 1 FROM diagnosis_reports WHERE account_id=?)
+                """, (r,n) -> new Snapshot(r.getLong(1), r.getString(2), r.getString(3),
+                        r.getObject(4,OffsetDateTime.class), r.getString(5)), ids, account);
+        if (snapshots.isEmpty()) return hidden(versions);
+        var evidence = db.query("""
+                SELECT id,capability_id,source_type,source_id,outcome FROM capability_evidence WHERE account_id=? ORDER BY id
+                """, (r,n) -> new JobMatchService.Evidence(r.getLong(1),r.getString(2),r.getString(3),
+                        r.getString(4),r.getString(5)), account);
+        String digest;
+        try { digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(evidence))); }
+        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+        long evidenceVersion = evidence.isEmpty() ? 0 : evidence.getLast().id();
+        boolean hasReady = snapshots.stream().anyMatch(s -> s.status().equals("READY"));
+        var latest = hasReady ? service.latestEvidence(evidence) : Map.<String, JobMatchService.Evidence>of();
+        Set<String> capabilities = hasReady ? catalog().keySet() : Set.of();
+        var views = new LinkedHashMap<Long, View>();
+        for (Snapshot snapshot : snapshots) {
+            views.put(snapshot.version(), toView(snapshot, evidenceVersion, digest, latest, capabilities));
+        }
+        return views;
+    }
+
+    private View toView(Snapshot snapshot, long evidenceVersion, String digest,
+                        Map<String, JobMatchService.Evidence> latest, Set<String> capabilities) {
+        String status = snapshot.status();
+        var result = EMPTY;
+        if (status.equals("READY")) {
+            List<JobMatchService.Requirement> requirements;
+            try {
+                requirements = JobRequirementExtractor.validate(snapshot.originalText(),
+                        List.of(json.readValue(snapshot.requirements(), JobMatchService.Requirement[].class)), capabilities);
+            } catch (RuntimeException invalid) {
+                return new View("UNVERIFIED", snapshot.version(), evidenceVersion, snapshot.updatedAt(), EMPTY, digest);
+            }
+            var match = service.calculate(requirements, latest);
+            result = new JobMatchService.Match(null, match.matched(), match.pending(), match.missing());
+            status = "ESTIMATE";
+        }
+        return new View(status, snapshot.version(), evidenceVersion, snapshot.updatedAt(), result, digest);
+    }
+
     void enqueue(long version) {
         db.update("INSERT INTO job_requirement_snapshots(job_version_id,status) VALUES (?,'PENDING') ON CONFLICT DO NOTHING",version);
     }
@@ -75,7 +145,7 @@ class JobMatchStore {
             (r,n)-> { String id=r.getString(1), url=r.getString(2); return sources.stream().anyMatch(source -> source.id().equals(id) && JobSourcePolicy.permits(source,url)); },claim.version()).stream().findFirst().orElse(false);
     }
     record Claim(long version, java.util.UUID token) {}
-    record Snapshot(String status,String requirements,OffsetDateTime updatedAt) {}
+    private record Snapshot(long version,String status,String requirements,OffsetDateTime updatedAt,String originalText) {}
     record View(String status,long jobVersion,long evidenceVersion,OffsetDateTime updatedAt,JobMatchService.Match result,String evidenceDigest) {
         View(String status,long jobVersion,long evidenceVersion,OffsetDateTime updatedAt,JobMatchService.Match result) { this(status,jobVersion,evidenceVersion,updatedAt,result,null); }
     }
