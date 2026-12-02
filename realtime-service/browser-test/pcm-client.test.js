@@ -2,6 +2,39 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PcmClient } from './pcm-client.js'
 
+test('connectReady waits for opened and completed capture setup', async () => {
+  const socket = { readyState: 1, send() {}, close() {} }
+  let captureReady
+  const client = new PcmClient({ getMedia: async () => ({ getTracks: () => [] }), makeSocket: () => socket,
+    makeCapture: () => new Promise(resolve => { captureReady = resolve }), onStatus() {} })
+  let settled = false
+  const pending = client.connectReady({ port: 1 }).then(() => { settled = true })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(settled, false)
+  socket.onmessage({ data: '{"type":"opened"}' })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(settled, false)
+  captureReady({ stop() {} }); await pending
+  assert.equal(settled, true)
+  client.stop()
+})
+
+test('connectReady rejects on device denial and explicit stop', async () => {
+  const denied = new PcmClient({ getMedia: async () => { throw Error('denied') }, onStatus() {} })
+  await assert.rejects(denied.connectReady({ port: 1 }))
+  let release
+  const client = new PcmClient({ getMedia: () => new Promise(resolve => { release = resolve }), onStatus() {} })
+  const pending = client.connectReady({ port: 1 })
+  client.stop()
+  await assert.rejects(pending)
+  release({ getTracks: () => [] })
+})
+
+test('connectReady rejects when media API throws synchronously', async () => {
+  const client = new PcmClient({ getMedia: () => { throw Error('missing media API') }, onStatus() {} })
+  await assert.rejects(client.connectReady({ port: 1 }))
+})
+
 test('late capture callback from a previous session cannot send audio to a new session', async () => {
   const callbacks = [], sockets = []
   const client = new PcmClient({

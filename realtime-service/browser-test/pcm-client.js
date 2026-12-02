@@ -4,6 +4,8 @@ export class PcmClient {
   constructor(dependencies) { Object.assign(this, dependencies); this.generation = 0 }
   stop() {
     this.generation++
+    clearTimeout(this.readyTimer); this.readyTimer = undefined
+    this.readyReject?.(Error('connection stopped')); this.readyResolve = this.readyReject = undefined
     this.stopAudio?.()
     clearTimeout(this.endTimer); this.ending = false
     this.captureAbort?.abort(); this.captureAbort = undefined
@@ -18,8 +20,18 @@ export class PcmClient {
     this.output = []; this.outputBytes = 0
   }
   fail() { this.stop(); this.onStatus('测试连接或媒体采集失败，设备已关闭。') }
-  async connect({ port, account, session, grant }) {
+  connectReady(args) {
     this.stop()
+    const ready = new Promise((resolve, reject) => {
+      this.readyResolve = resolve; this.readyReject = reject
+      this.readyTimer = setTimeout(() => this.fail(), 15000)
+    })
+    const connecting = this.connect(args, true)
+    connecting.catch(() => this.fail())
+    return ready
+  }
+  async connect({ port, account, session, grant }, alreadyStopped = false) {
+    if (!alreadyStopped) this.stop()
     const generation = this.generation
     try {
       const stream = await this.getMedia({ audio: true, video: false })
@@ -32,12 +44,15 @@ export class PcmClient {
         try {
           const message = JSON.parse(event.data)
           if (message.type === 'opened') {
+            if (this.captureAbort || this.capture) throw Error('duplicate handshake')
             this.captureAbort = new AbortController()
             const capture = await this.makeCapture(stream, bytes => {
               if (generation === this.generation) this.sendChunk(bytes)
             }, this.captureAbort.signal)
             if (generation !== this.generation) { capture.stop(); return }
             this.capture = capture; this.onStatus('已连接本地 PCM 假服务。')
+            clearTimeout(this.readyTimer); this.readyTimer = undefined
+            this.readyResolve?.(); this.readyResolve = this.readyReject = undefined
           } else if (message.type === 'interrupted') {
             this.busy = false; this.ignoring = false; this.output = []; this.outputBytes = 0
           } else if (message.type === 'audio_chunk') {
