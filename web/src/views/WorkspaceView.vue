@@ -120,8 +120,12 @@ onBeforeUnmount(() => ownerGuard.invalidate())
 
 <template>
   <main id="main" tabindex="-1" class="page workspace-page" :aria-busy="loading">
-    <RouterLink v-if="diagnosisPort" :to="{ name: 'diagnosis' }">开始方向诊断</RouterLink>
-    <RouterLink to="/workspace/credits">我的积分</RouterLink> · <RouterLink :to="{ name: 'interview-reports' }">我的面经</RouterLink> · <RouterLink :to="{ name: 'interview-setup' }">准备模拟面试</RouterLink>
+    <nav class="workspace-links workspace-shortcuts" aria-label="工作台快捷入口">
+      <RouterLink v-if="diagnosisPort" :to="{ name: 'diagnosis' }">开始方向诊断</RouterLink>
+      <RouterLink to="/workspace/credits">我的积分</RouterLink>
+      <RouterLink :to="{ name: 'interview-reports' }">我的面经</RouterLink>
+      <RouterLink :to="{ name: 'interview-setup' }">准备模拟面试</RouterLink>
+    </nav>
     <p v-if="loading" role="status" class="workspace-feedback">正在打开工作台…</p>
     <div v-else-if="message" class="surface workspace-feedback">
       <p class="notice notice-error" role="alert">{{ message }}</p>
@@ -235,6 +239,8 @@ onBeforeUnmount(() => ownerGuard.invalidate())
 .workspace-resume { display: grid; gap: 1rem; padding: 1rem; }
 .workspace-resume-name { overflow-wrap: anywhere; }
 .workspace-links { display: flex; flex-wrap: wrap; gap: .5rem; }
+.workspace-shortcuts { column-gap: 1rem; }
+.workspace-shortcuts a { display: inline-flex; align-items: center; min-height: 2.75rem; }
 .workspace-links .button { display: inline-flex; align-items: center; text-decoration: none; }
 .side-chats { display: grid; gap: .65rem; border-top: 1px solid var(--outline); padding-top: .9rem; }
 .side-chats nav { display: grid; gap: .25rem; max-height: 13rem; overflow: auto; }

@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import {actions, verifySql} from './student-browser-actions.mjs'
 
 export async function enterBeginnerJourney(driver) {
@@ -61,10 +62,30 @@ export async function finishBeginnerJourney(driver) {
   await click('main a', '进入个人学习路线')
   await verifySql(driver)
   await click('main a', '返回工作台')
+  await visible('main a', '开始方向诊断')
+  const linksSeparated = await driver.evaluate(`(() => {
+    const links = [...document.querySelectorAll('main a')];
+    const rect = text => links.find(a => a.textContent.trim() === text).getBoundingClientRect();
+    const diagnosis = rect('开始方向诊断'), credits = rect('我的积分');
+    return credits.left - diagnosis.right >= 8 || credits.top - diagnosis.bottom >= 8;
+  })()`)
   await click('main a', '浏览岗位')
   for (const [job, score] of [['合成数据实习', '100%'], ['合成后端实习', '50%']]) {
     await driver.until(job + ' evidence coverage', () => driver.evaluate(`[...document.querySelectorAll('article')].some(row =>
       row.querySelector('h2')?.innerText === ${JSON.stringify(job)}
       && row.innerText.includes(${JSON.stringify('证据覆盖率估算：' + score)}) && !!row.querySelector('a[href^="/api/jobs/personal-analysis/evidence/"]'))`), 35000)
   }
+  const issues = await driver.evaluate(`(() => {
+    const cards = [...document.querySelectorAll('main article')].filter(card => card.querySelector('h2'));
+    const issues = cards.filter(card => /无法计算(匹配度|覆盖率)/.test(card.innerText))
+      .map(card => card.querySelector('h2').innerText + ' 同时显示分数和无法计算');
+    if (window.innerWidth <= 680) {
+      const [a,b] = cards.map(card => card.getBoundingClientRect());
+      if (a.left < 12 || window.innerWidth - a.right < 12) issues.push('岗位卡片两侧缺少页边距');
+      if (b.top - a.bottom < 8) issues.push('岗位卡片相邻且没有间距');
+    }
+    return issues;
+  })()`)
+  if (!linksSeparated) issues.push('方向诊断和我的积分链接之间没有触摸间距')
+  assert.deepEqual(issues, [])
 }

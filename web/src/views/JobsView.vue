@@ -260,7 +260,7 @@ onMounted(() => { void loadHints(); void api<Options>('/jobs/personal-analysis/o
 onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
 </script>
 <template>
-  <main id="main" tabindex="-1" class="page-shell">
+  <main id="main" tabindex="-1" class="page jobs-page">
     <RouterLink to="/workspace">返回工作台</RouterLink>
     <h1>岗位</h1>
     <p v-if="analysisOptions && analysisOptions.dailyLimit > 0">岗位综合分析自动使用最近提交的简历和当前能力证据；每个新岗位与材料快照最多预留 {{ analysisOptions.pointsPerAnalysis }} 积分；无可核验评分时释放预留，相同快照不重复扣费，每 24 小时个人最多 {{ analysisOptions.dailyLimit }} 次，全站最多 {{ analysisOptions.globalDailyLimit }} 次（失败尝试也计入次数）；达到上限后将在额度恢复后继续。</p>
@@ -280,12 +280,14 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
       <p>岗位可能随时变动，请打开来源确认是否仍可投递。</p>
       <p v-if="match.status === 'DIAGNOSIS_REQUIRED'">完成首次诊断后查看能力证据覆盖率。</p>
       <p v-else-if="match.result.percent !== null">AI 估算的能力证据覆盖率：{{ match.result.percent }}% · 岗位版本 {{ match.jobVersion }}</p>
-      <p v-else-if="match.status === 'ESTIMATE'">岗位要求与能力证据的关联尚待核验，无法计算覆盖率。</p>
-      <p v-else-if="match.status === 'UNVERIFIED'">岗位要求尚待核验，暂无法计算匹配度。</p>
-      <p v-else-if="match.status === 'FAILED'">岗位要求暂时无法处理。</p>
-      <p v-else-if="match.status === 'READY'">暂无足够的岗位能力要求，无法计算匹配度。</p>
-      <p v-else-if="match.status === 'PROCESSING'">正在处理岗位要求…</p>
-      <p v-else>岗位要求等待核验，暂无法计算匹配度。</p>
+      <template v-else-if="!analysisOptions?.dailyLimit || analyses[job.id]?.percent == null">
+        <p v-if="match.status === 'ESTIMATE'">岗位要求与能力证据的关联尚待核验，无法计算覆盖率。</p>
+        <p v-else-if="match.status === 'UNVERIFIED'">岗位要求尚待核验，暂无法计算匹配度。</p>
+        <p v-else-if="match.status === 'FAILED'">岗位要求暂时无法处理。</p>
+        <p v-else-if="match.status === 'READY'">暂无足够的岗位能力要求，无法计算匹配度。</p>
+        <p v-else-if="match.status === 'PROCESSING'">正在处理岗位要求…</p>
+        <p v-else>岗位要求等待核验，暂无法计算匹配度。</p>
+      </template>
       <p v-if="match.status === 'ESTIMATE' && match.result.percent !== null">该比例基于 AI 提取和映射的能力要求，可能遗漏或误判，仅供参考，不代表综合岗位匹配。地点、毕业届别、到岗时间及实习时长未计入。</p>
       <p v-else-if="match.status === 'ESTIMATE'">以下要求和证据关联由 AI 提取，可能遗漏或误判，尚待核验。地点、毕业届别、到岗时间和实习时长请以岗位原文为准。</p>
       <details v-if="match.status === 'ESTIMATE'">
@@ -373,3 +375,14 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
     </section>
   </main>
 </template>
+
+<style scoped>
+.jobs-page > article {
+  margin-block: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--outline);
+  border-radius: .75rem;
+  overflow-wrap: anywhere;
+}
+.jobs-page fieldset { min-inline-size: 0; }
+</style>
