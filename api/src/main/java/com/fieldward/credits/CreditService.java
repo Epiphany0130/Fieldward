@@ -52,17 +52,30 @@ public class CreditService {
             if (old.accountId() != accountId || !old.stage().equals(stage) || old.maxPoints() != maxPoints) throw conflict("请求标识已使用");
             return old;
         }
-        long held = db.queryForObject("SELECT COALESCE(sum(max_points), 0) FROM credit_reservations WHERE account_id = ? AND status = 'ACTIVE'", Long.class, accountId);
-        long protectedPoints = db.queryForObject("SELECT COALESCE(sum(GREATEST(s.points - COALESCE((SELECT sum(r.max_points) FROM credit_reservations r WHERE r.account_id = s.account_id AND r.stage = s.stage AND r.status = 'ACTIVE'), 0), 0)), 0) FROM credit_stage_reserves s WHERE s.account_id = ? AND s.stage <> ?", Long.class, accountId, stage);
-        long ownProtection = db.queryForObject("SELECT COALESCE((SELECT points FROM credit_stage_reserves WHERE account_id = ? AND stage = ?), 0)", Long.class, accountId, stage);
-        // Underfunded stages share the available balance; unprotected chat has no such priority.
-        protectedPoints = Math.min(protectedPoints, Math.max(balance - ownProtection, 0));
-        if (maxPoints > balance - held - protectedPoints) throw conflict("积分不足");
+        if (maxPoints > availablePoints(accountId, stage, balance)) throw conflict("积分不足");
         // Global request ids are serialized even when different accounts race.
         try { db.update("INSERT INTO credit_reservations(request_id, account_id, stage, max_points, status) VALUES (?, ?, ?, ?, 'ACTIVE')", requestId, accountId, stage, maxPoints); }
         catch (org.springframework.dao.DuplicateKeyException e) { throw conflict("请求标识已使用"); }
         return find(requestId);
     }
+    public record CallAvailability(long balance, long available, long nextCost, boolean low) {}
+
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public CallAvailability callAvailability(long accountId, String stage) {
+        long balance = db.queryForObject("SELECT balance FROM credit_accounts WHERE account_id=?", Long.class, accountId);
+        long available = availablePoints(accountId, stage, balance);
+        return new CallAvailability(balance, available, aiPoints, available < aiPoints);
+    }
+
+    private long availablePoints(long accountId, String stage, long balance) {
+        long held = db.queryForObject("SELECT COALESCE(sum(max_points), 0) FROM credit_reservations WHERE account_id = ? AND status = 'ACTIVE'", Long.class, accountId);
+        long protectedPoints = db.queryForObject("SELECT COALESCE(sum(GREATEST(s.points - COALESCE((SELECT sum(r.max_points) FROM credit_reservations r WHERE r.account_id = s.account_id AND r.stage = s.stage AND r.status = 'ACTIVE'), 0), 0)), 0) FROM credit_stage_reserves s WHERE s.account_id = ? AND s.stage <> ?", Long.class, accountId, stage);
+        long ownProtection = db.queryForObject("SELECT COALESCE((SELECT points FROM credit_stage_reserves WHERE account_id = ? AND stage = ?), 0)", Long.class, accountId, stage);
+        // Underfunded stages share the available balance; unprotected chat has no such priority.
+        protectedPoints = Math.min(protectedPoints, Math.max(balance - ownProtection, 0));
+        return Math.max(0, balance - held - protectedPoints);
+    }
+
     @Transactional
     public LedgerEntry settle(String requestId, long actualPoints) {
         valid(requestId); if (actualPoints < 0) throw new IllegalArgumentException("invalid points");

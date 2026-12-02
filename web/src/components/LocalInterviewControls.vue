@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
+import CallCreditStatus from './CallCreditStatus.vue'
 import { account } from '../session'
 import { api, errorMessage } from '../api'
 import { browserPhone } from '../browserPhone.mjs'
@@ -128,6 +129,7 @@ onBeforeUnmount(() => {
   <p v-if="mode==='VIDEO'">视频模拟面试尚未开放。</p>
   <p v-if="question">{{ question }}</p>
   <p role="status">{{ status }}</p>
+  <CallCreditStatus v-if="account && phase!=='idle' && phase!=='starting' && phase!=='finishing'" :owner="account.id" stage="INTERVIEW" />
   <button v-if="phase==='idle'" type="button" :disabled="!canStartInterview(selection,mode==='PHONE')" @click="begin">开始模拟面试</button>
   <button v-if="phase==='ready'" type="button" @click="speak">开始说话</button>
   <button v-if="phase==='recording'" type="button" @click="endTurn">结束说话</button>

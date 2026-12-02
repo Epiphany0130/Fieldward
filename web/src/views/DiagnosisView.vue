@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '../api'
 import type { CareerState } from '../career'
+import CallCreditStatus from '../components/CallCreditStatus.vue'
 import { account } from '../session'
 import { diagnosisPort } from '../diagnosisConfig'
 import { browserDiagnosis } from '../localDiagnosis.mjs'
@@ -58,6 +59,7 @@ onBeforeUnmount(() => {
     <p role="status">{{ status }}</p>
     <button v-if="!connected" class="button button-primary" :disabled="!direction || connecting" @click="begin">开始电话诊断</button>
     <template v-if="connected && flow">
+      <CallCreditStatus v-if="account" :owner="account.id" stage="DIAGNOSIS" />
       <p>请简短介绍一个练习项目，每次说话控制在 10 秒内。</p>
       <button class="button" @click="flow.startTurn">开始说话</button>
       <button class="button" @click="flow.endTurn">结束说话</button>
