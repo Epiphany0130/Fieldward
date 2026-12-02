@@ -235,10 +235,10 @@ async function runJourney() {
       option.parentElement.value = option.value; option.parentElement.dispatchEvent(new Event('change', {bubbles:true})); return true;
     })()`))
   }
+  const camera = setting => browser.call('Browser.setPermission',{permission:{name:'camera'},setting,origin:base},null)
   if (videoCall) {
     await until('visible mode choice', () => evaluate(`!!document.querySelector('input[value="VIDEO"]')?.getClientRects().length && !!document.querySelector('input[value="PHONE"]:checked')`))
     await evaluate(`document.querySelector('input[value="VIDEO"]').click()`)
-    const camera = setting => browser.call('Browser.setPermission',{permission:{name:'camera'},setting,origin:base},null)
     await browser.call('Browser.setPermission',{permission:{name:'microphone'},setting:'granted',origin:base},null)
     await camera('denied')
     await clickButton(interview ? '开始模拟面试' : diagnosisStart)
@@ -246,14 +246,6 @@ async function runJourney() {
       document.querySelector('main [role="status"]')?.textContent.includes('设备权限') &&
       performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/cancel'))`))
     await camera('granted')
-  }
-  if (videoDiagnosis) {
-    await clickButton(diagnosisStart)
-    await waitForFrame('Received','opened')
-    await until('microphone ready', () => evaluate(`document.querySelector('main [role="status"]')?.textContent.includes('已连接')`))
-    await clickButton('断开')
-    await until('released devices after explicit disconnect', () => evaluate(`sampledCameraFrames===1 &&
-      capturedTracks.length===2 && capturedTracks.every(t=>t.readyState==='ended')`))
   }
   async function performCall(interview, title) {
     const opened = browser.frames.get('Network.webSocketFrameReceived/opened') || 0
@@ -290,9 +282,9 @@ async function runJourney() {
     await until('released selected devices', () => evaluate(`capturedTracks.every(t=>t.readyState==='ended') &&
       JSON.stringify(capturedTracks.slice(${tracksBefore}).map(t=>t.kind).sort())===${JSON.stringify(JSON.stringify(expectedKinds))}`))
   }
-  if (scenario === 'paused-diagnosis') {
+  if (scenario === 'paused-diagnosis' || videoDiagnosis) {
     const {exercisePausedDiagnosis} = await import('./paused-diagnosis.mjs')
-    await exercisePausedDiagnosis({evaluate, until, clickButton, waitForFrame, frames: browser.frames, email, password, otherEmail: process.env.FIELDWARD_OTHER_TEST_EMAIL})
+    await exercisePausedDiagnosis({evaluate, until, clickButton, waitForFrame, frames: browser.frames, email, password, otherEmail: process.env.FIELDWARD_OTHER_TEST_EMAIL, camera:videoDiagnosis ? camera : undefined})
   } else await performCall(interview, '后端实习合成岗位')
   if (videoDiagnosis) {
     await until('dedicated report link', () => evaluate(`(() => {const link=[...document.querySelectorAll('main a')].find(a=>a.textContent.includes('查看诊断报告')); if(link) link.click(); return !!link})()`))

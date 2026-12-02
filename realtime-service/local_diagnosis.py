@@ -37,7 +37,7 @@ def fake_post(body, timeout, cancelled):
 
 
 class LocalSyntheticApi(JavaApi):
-    def local_phone_progress(self, account, session, grant, operation, epoch, revision=None):
+    def local_diagnosis_progress(self, account, session, grant, operation, epoch, revision=None):
         if revision is None:
             query = urlencode({'accountId': account, 'operationId': operation, 'epoch': epoch})
             return self._request(f'/local-diagnosis-progress/{session}?{query}', grant)

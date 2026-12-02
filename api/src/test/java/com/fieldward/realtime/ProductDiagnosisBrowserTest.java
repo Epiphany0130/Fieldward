@@ -86,7 +86,7 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
         command.environment().put("FIELDWARD_REALTIME_SECRET", SERVICE_SECRET);
         command.environment().put("FIELDWARD_TEST_EMAIL", email);
         command.environment().put("FIELDWARD_TEST_PASSWORD", password);
-        if ("paused-diagnosis".equals(scenario)) {
+        if ("paused-diagnosis".equals(scenario) || videoDiagnosis) {
             String otherEmail = UUID.randomUUID()+"@test.invalid";
             long other = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,'Other',?,'STUDENT') RETURNING id",Long.class,otherEmail,passwords.encode(password));
             db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) SELECT ?,version,draft_revision,content FROM resume_versions WHERE account_id=?",other,owner);
@@ -127,15 +127,23 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
             assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,owner)).isOne();
             return;
         }
-        if ("paused-diagnosis".equals(scenario)) {
+        if ("paused-diagnosis".equals(scenario) || videoDiagnosis) {
             var ids = db.queryForList("SELECT id FROM realtime_sessions WHERE account_id=? AND status='COMPLETED' AND revision=2", UUID.class, owner);
             assertThat(ids).hasSize(1);
             assertThat(db.queryForObject("SELECT report->'findings'->0->>'highlight' FROM diagnosis_reports WHERE session_id=?",String.class,ids.getFirst()))
                     .contains("练习项目介绍与个人职责说明");
-            assertThat(db.queryForObject("SELECT count(*) FROM realtime_sessions WHERE account_id=?",Integer.class,owner)).isOne();
+            assertThat(db.queryForObject("SELECT count(*) FROM realtime_sessions WHERE account_id=?",Integer.class,owner)).isEqualTo(videoDiagnosis ? 2 : 1);
             assertThat(db.queryForObject("SELECT count(*) FROM diagnosis_reports WHERE account_id=? AND session_id=?",Integer.class,owner,ids.getFirst())).isOne();
-            assertThat(db.queryForList("SELECT status FROM credit_reservations WHERE account_id=? ORDER BY request_id",String.class,owner))
-                    .containsExactly("RELEASED","RELEASED","SETTLED");
+            var session = ids.getFirst();
+            var reservations = db.queryForList("SELECT status FROM credit_reservations WHERE account_id=? AND request_id LIKE ? ORDER BY request_id",
+                    String.class,owner,"realtime:"+session+":%");
+            if (videoDiagnosis) {
+                assertThat(reservations).containsExactly("RELEASED","RELEASED","RELEASED","SETTLED");
+                assertThat(db.queryForObject("SELECT mode FROM realtime_sessions WHERE id=?",String.class,session)).isEqualTo("VIDEO");
+                assertThat(db.queryForObject("SELECT report->>'presentation' FROM diagnosis_reports WHERE session_id=?",String.class,session)).contains("单帧亮度","肩");
+                assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=? AND outcome<>'PENDING'",Integer.class,owner)).isZero();
+                assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='ACTIVE'",Integer.class,owner)).isZero();
+            } else assertThat(reservations).containsExactly("RELEASED","RELEASED","SETTLED");
             assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, owner)).isOne();
             return;
         }
@@ -143,14 +151,6 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
                 SELECT session_id FROM diagnosis_creation_intents WHERE account_id=? AND state='CONSUMED'
                     AND direction_id='java-backend' AND mode=? AND session_id IN (SELECT id FROM realtime_sessions WHERE status='COMPLETED')
                 """, UUID.class, owner, videoDiagnosis ? "VIDEO" : "PHONE");
-        if (videoDiagnosis) {
-            assertThat(db.queryForObject("SELECT report->>'presentation' FROM diagnosis_reports WHERE session_id=?",String.class,session)).contains("单帧亮度");
-            assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=? AND outcome<>'PENDING'",Integer.class,owner)).isZero();
-            assertThat(db.queryForObject("""
-                    SELECT count(*) FROM realtime_sessions s JOIN credit_reservations r ON r.request_id='realtime:'||s.id||':0'
-                    WHERE s.account_id=? AND s.mode='VIDEO' AND s.status='PAUSED' AND r.status='RELEASED'
-                    """,Integer.class,owner)).isEqualTo(2);
-        }
         assertThat(db.queryForObject("SELECT status FROM realtime_sessions WHERE id=? AND account_id=?", String.class, session, owner)).isEqualTo("COMPLETED");
         assertThat(db.queryForObject("SELECT report->>'summary' FROM diagnosis_reports WHERE account_id=? AND session_id=?", String.class, owner, session))
                 .isEqualTo("本地合成诊断已完成，能力仍待验证。");

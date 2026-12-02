@@ -50,11 +50,11 @@ class LocalDiagnosisReservationTest extends PostgresIntegrationTest {
                                                   revision,summary,local_diagnosis_question)
                     VALUES (?,?,'v59','DIAGNOSIS','PHONE','PAUSED',true,1,'已保存一轮','接下来如何验证？')
                     """,session,owner);
-            org.flywaydb.core.Flyway.configure().dataSource(source).target("60").load().migrate();
+            org.flywaydb.core.Flyway.configure().dataSource(source).target("63").load().migrate();
             assertThat(legacy.queryForObject("""
                     SELECT count(*) FROM realtime_sessions WHERE id=? AND mode='PHONE' AND status='PAUSED'
                     AND revision=1 AND summary='已保存一轮' AND local_diagnosis_question='接下来如何验证？'
-                    AND local_diagnosis_lighting IS NULL
+                    AND local_diagnosis_lighting IS NULL AND local_video_framing IS NULL
                     """,Integer.class,session)).isOne();
         }
     }
@@ -122,6 +122,45 @@ class LocalDiagnosisReservationTest extends PostgresIntegrationTest {
     }
 
     @Autowired LocalDiagnosisProgress progress;
+    @Autowired LocalDiagnosisProgressController recoveryController;
+
+    @Test void videoCheckpointRoundTripKeepsOriginalFrameAndRejectsAChangedMode() {
+        long owner = studentWithDirection(), other = studentWithDirection();
+        var id = intents.start(owner,intents.issue(owner),"java-backend","VIDEO").id();
+        var operation = UUID.randomUUID();
+        var grant = authorization.issue(owner,id);
+        admission.consume(SECRET,grant,new RealtimeGrantAdmissionController.Admission(owner,id,"VIDEO",LocalCallLighting.DARK,LocalCallFraming.TILTED));
+        var epoch = sessions.registerDiagnosisOperation(owner,id,operation);
+        var first = progress.answer(owner,id,operation,epoch,1);
+        sessions.cancelDiagnosisOperation(owner,id,operation);
+        var paused = progress.latest(owner,"java-backend",null);
+        assertThat(paused).as("paused original video must be discoverable after login").isNotNull();
+        assertThat(paused.sessionId()).isEqualTo(id);
+        var principal = org.mockito.Mockito.mock(com.fieldward.account.AccountPrincipal.class);
+        org.mockito.Mockito.when(principal.accountId()).thenReturn(owner);
+        var attempt = intents.issue(owner);
+        var wrong = new LocalDiagnosisProgressController.Resume(""+owner,"java-backend","PHONE",id);
+        assertThatThrownBy(() -> recoveryController.resume(principal,attempt,wrong)).isInstanceOf(ResponseStatusException.class);
+        assertThat(progress.latest(other,"java-backend",null)).isNull();
+        assertThat(progress.latest(owner,"java-backend","PHONE")).isNull();
+        assertThatThrownBy(() -> intents.resume(other,intents.issue(other),"java-backend","VIDEO",id)).isInstanceOf(ResponseStatusException.class);
+        var resume = new LocalDiagnosisProgressController.Resume(""+owner,"java-backend","VIDEO",id);
+        assertThat(recoveryController.resume(principal,attempt,resume).id()).isEqualTo(id);
+        assertThat(recoveryController.resume(principal,attempt,resume).mode()).isEqualTo("VIDEO");
+        var newGrant = authorization.issue(owner,id);
+        admission.consume(SECRET,newGrant,new RealtimeGrantAdmissionController.Admission(owner,id,"VIDEO",LocalCallLighting.BRIGHT,LocalCallFraming.FRAMED));
+        var second = UUID.randomUUID();
+        var newEpoch = sessions.registerDiagnosisOperation(owner,id,second);
+        assertThat(newEpoch).isGreaterThan(epoch);
+        assertThat(progress.restore(owner,id,second,newEpoch).question()).isEqualTo(first.question());
+        assertThatThrownBy(() -> progress.answer(owner,id,operation,epoch,2)).isInstanceOf(ResponseStatusException.class);
+        var input = new com.fieldward.mentor.DiagnosisReports.Input("java-backend","测试",java.util.List.of(),"");
+        var event = new RealtimeInternalController.RecoverDiagnosis(owner,id,second,"done","report",input,newEpoch);
+        var report = internal.recoverDiagnosis(SECRET,event);
+        assertThat(report.presentation()).contains("整体偏暗",LocalCallFraming.TILTED.suggestion());
+        assertThat(internal.recoverDiagnosis(SECRET,event)).isEqualTo(report);
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,owner)).isOne();
+    }
 
     @Test void checkpointsBelongToAnAdmittedPhoneOperationAndResumeOnlyOncePerIntent() {
         long owner = studentWithDirection(), other = studentWithDirection();
@@ -135,15 +174,15 @@ class LocalDiagnosisReservationTest extends PostgresIntegrationTest {
         assertThat(db.queryForObject("SELECT local_diagnosis_question FROM realtime_sessions WHERE id=?",String.class,id)).isEqualTo(first.question());
         assertThat(progress.answer(owner,id,operation,epoch,1)).isEqualTo(first);
         sessions.cancelDiagnosisOperation(owner,id,operation);
-        assertThat(progress.latest(owner,"java-backend").sessionId()).isEqualTo(id);
-        assertThat(progress.latest(other,"java-backend")).isNull();
-        assertThat(progress.latest(owner,"software-testing")).isNull();
+        assertThat(progress.latest(owner,"java-backend",null).sessionId()).isEqualTo(id);
+        assertThat(progress.latest(other,"java-backend",null)).isNull();
+        assertThat(progress.latest(owner,"software-testing",null)).isNull();
         var attempt = intents.issue(owner);
-        assertThatThrownBy(() -> intents.resume(other,intents.issue(other),"java-backend",id)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> intents.resume(other,intents.issue(other),"java-backend","PHONE",id)).isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> progress.answer(owner,id,operation,epoch,2)).isInstanceOf(ResponseStatusException.class);
-        assertThat(intents.resume(owner,attempt,"java-backend",id).id()).isEqualTo(id);
-        assertThat(intents.resume(owner,attempt,"java-backend",id).id()).isEqualTo(id);
-        assertThatThrownBy(() -> intents.resume(owner,intents.issue(owner),"java-backend",id)).isInstanceOf(ResponseStatusException.class);
+        assertThat(intents.resume(owner,attempt,"java-backend","PHONE",id).id()).isEqualTo(id);
+        assertThat(intents.resume(owner,attempt,"java-backend","PHONE",id).id()).isEqualTo(id);
+        assertThatThrownBy(() -> intents.resume(owner,intents.issue(owner),"java-backend","PHONE",id)).isInstanceOf(ResponseStatusException.class);
         intents.cancel(owner,original);
         assertThat(sessions.get(owner,id).status()).isEqualTo("ACTIVE");
         assertThat(sessions.registerDiagnosisOperation(owner,id,UUID.randomUUID())).isGreaterThan(epoch);
@@ -158,7 +197,7 @@ class LocalDiagnosisReservationTest extends PostgresIntegrationTest {
         progress.answer(owner,id,operation,epoch,1);
         db.update("UPDATE realtime_sessions SET updated_at=now()-interval '31 minutes' WHERE id=?",id);
         sessions.expire();
-        intents.resume(owner,intents.issue(owner),"java-backend",id);
+        intents.resume(owner,intents.issue(owner),"java-backend","PHONE",id);
         assertThatThrownBy(() -> progress.answer(owner,id,operation,epoch,2)).isInstanceOf(ResponseStatusException.class);
         assertThat(sessions.registerDiagnosisOperation(owner,id,UUID.randomUUID())).isGreaterThan(epoch);
     }

@@ -12,7 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 @Profile("local-diagnosis")
 class LocalDiagnosisProgress {
-    record Progress(UUID sessionId, String status, int revision, String summary, String question) {}
+    record Progress(UUID sessionId, String status, int revision, String summary, String question, String mode) {}
     private final JdbcTemplate db;
     private final RealtimeSessionService sessions;
 
@@ -22,20 +22,22 @@ class LocalDiagnosisProgress {
     }
 
     @Transactional(readOnly=true)
-    public Progress latest(long owner, String direction) {
+    public Progress latest(long owner, String direction, String mode) {
         var data = db.query("""
-                SELECT s.id,s.status,s.revision,s.summary,g.state,s.local_diagnosis_question FROM realtime_sessions s
+                SELECT id,status,revision,summary,state,local_diagnosis_question,mode FROM (
+                SELECT DISTINCT ON (s.mode) s.id,s.status,s.revision,s.summary,g.state,s.local_diagnosis_question,s.mode,s.created_at
+                FROM realtime_sessions s
                 JOIN diagnosis_session_context c ON c.session_id=s.id
                 JOIN career_targets t ON t.account_id=s.account_id
                 JOIN career_assessments a ON a.id=t.assessment_id AND a.account_id=t.account_id AND a.direction_id=c.direction_id
                 LEFT JOIN realtime_provider_gate g ON g.session_id=s.id AND g.segment=s.segment
-                WHERE s.account_id=? AND s.purpose='DIAGNOSIS' AND s.local_synthetic AND s.mode='PHONE'
+                WHERE s.account_id=? AND s.purpose='DIAGNOSIS' AND s.local_synthetic AND s.mode IN ('PHONE','VIDEO') AND (?::text IS NULL OR s.mode=?)
                   AND c.direction_id=? AND EXISTS(SELECT 1 FROM diagnosis_operations o WHERE o.session_id=s.id AND o.epoch IS NOT NULL)
-                ORDER BY s.created_at DESC,s.id LIMIT 1
+                ORDER BY s.mode,s.created_at DESC,s.id DESC
+                ) latest WHERE status<>'COMPLETED' ORDER BY created_at DESC,id DESC LIMIT 1
                 """, (r,n)->new Progress(r.getObject(1,UUID.class),!"COMPLETED".equals(r.getString(2)) && "STARTED".equals(r.getString(5))?"REVIEW":r.getString(2),
-                        r.getInt(3),r.getString(4),r.getString(6)==null ? question(r.getInt(3)) : r.getString(6)),owner,direction);
-        if (data.isEmpty() || "COMPLETED".equals(data.getFirst().status())) return null;
-        return data.getFirst();
+                        r.getInt(3),r.getString(4),r.getString(6)==null ? question(r.getInt(3)) : r.getString(6),r.getString(7)),owner,mode,mode,direction);
+        return data.isEmpty() ? null : data.getFirst();
     }
 
     @Transactional
@@ -48,7 +50,7 @@ class LocalDiagnosisProgress {
             prompt = question(current.revision());
             db.update("UPDATE realtime_sessions SET local_diagnosis_question=? WHERE id=?",prompt,session);
         }
-        return new Progress(session,current.status(),current.revision(),current.summary(),prompt);
+        return new Progress(session,current.status(),current.revision(),current.summary(),prompt,current.mode());
     }
 
     @Transactional
@@ -60,7 +62,7 @@ class LocalDiagnosisProgress {
         var saved = sessions.checkpoint(owner,session,revision,summary);
         String prompt = question(saved.revision());
         db.update("UPDATE realtime_sessions SET local_diagnosis_question=? WHERE id=?",prompt,session);
-        return new Progress(session,saved.status(),saved.revision(),saved.summary(),prompt);
+        return new Progress(session,saved.status(),saved.revision(),saved.summary(),prompt,saved.mode());
     }
 
     static String question(int revision) {

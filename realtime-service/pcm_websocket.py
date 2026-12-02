@@ -139,8 +139,7 @@ class PcmWebSocketTransport(WebSocketTransport):
                 started = await asyncio.wait_for(asyncio.to_thread(diagnosis.begin, account, session, grant, mode, ticket), 5)
                 expires = diagnosis.grant_deadline
                 prompt = started['plan']['question']
-                if message['mode'] == 'PHONE':
-                    checkpoint = getattr(diagnosis.api, 'local_phone_progress', None)
+                checkpoint = getattr(diagnosis.api, 'local_diagnosis_progress', None)
                 if checkpoint:
                     progress = await asyncio.to_thread(checkpoint,account,session,grant,diagnosis.operation,started['plan']['epoch'])
                     revision, prompt = progress['revision'], progress['question']

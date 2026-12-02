@@ -23,21 +23,22 @@ class LocalDiagnosisProgressController {
     }
     record Available(String accountId, LocalDiagnosisProgress.Progress progress) {}
     @GetMapping("/api/realtime/local-diagnosis/progress")
-    Available latest(@AuthenticationPrincipal AccountPrincipal student, @RequestParam String directionId) {
-        return new Available(Long.toString(student.accountId()),progress.latest(student.accountId(),directionId));
+    Available latest(@AuthenticationPrincipal AccountPrincipal student, @RequestParam String directionId,
+                     @RequestParam(required=false) String mode) {
+        return new Available(Long.toString(student.accountId()),progress.latest(student.accountId(),directionId,mode));
     }
     record Resume(@NotBlank String accountId,@NotBlank String directionId,@NotBlank String mode,@NotNull UUID sessionId) {}
     @PostMapping("/api/realtime/diagnosis-intents/{intent}/resume")
     RealtimeSessionService.SessionView resume(@AuthenticationPrincipal AccountPrincipal student,
             @PathVariable UUID intent, @Valid @RequestBody Resume request) {
-        if (!Long.toString(student.accountId()).equals(request.accountId()) || !"PHONE".equals(request.mode()))
+        if (!Long.toString(student.accountId()).equals(request.accountId()) || !java.util.Set.of("PHONE","VIDEO").contains(request.mode()))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        return intents.resume(student.accountId(),intent,request.directionId(),request.sessionId());
+        return intents.resume(student.accountId(),intent,request.directionId(),request.mode(),request.sessionId());
     }
     private void authorize(String credential, String grant, long owner, UUID session) {
         if (!auth.serviceCredential(credential) || grant==null || !auth.verify(grant,owner,session))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-        if (!"PHONE".equals(experiment.requireLocal(owner,session))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        experiment.requireLocal(owner,session);
     }
     @GetMapping("/api/internal/realtime/local-diagnosis-progress/{session}")
     LocalDiagnosisProgress.Progress restore(@RequestHeader(value="X-Realtime-Service",required=false) String credential,

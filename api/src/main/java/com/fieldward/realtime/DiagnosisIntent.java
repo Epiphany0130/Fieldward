@@ -96,9 +96,9 @@ class DiagnosisIntent {
     }
 
     @Transactional
-    RealtimeSessionService.SessionView resume(long account, UUID intent, String direction, UUID session) {
+    RealtimeSessionService.SessionView resume(long account, UUID intent, String direction, String mode, UUID session) {
         if (localProgress == null || session == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return startOrResume(account,intent,direction,"PHONE",session);
+        return startOrResume(account,intent,direction,mode,session);
     }
 
     private RealtimeSessionService.SessionView startOrResume(long account, UUID id, String direction, String mode, UUID resumeSession) {
@@ -128,7 +128,7 @@ class DiagnosisIntent {
         if (resumeSession == null) {
             session = diagnosis.start(account,direction,mode,id.toString());
         } else {
-            var previous = localProgress.latest(account,direction);
+            var previous = localProgress.latest(account,direction,mode);
             if (previous == null || !resumeSession.equals(previous.sessionId())) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             if (!"PAUSED".equals(previous.status())) throw new ResponseStatusException(HttpStatus.CONFLICT);
             // A late cancellation for an older connection must never release the new segment.

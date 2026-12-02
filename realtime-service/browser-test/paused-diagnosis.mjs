@@ -1,4 +1,5 @@
-export async function exercisePausedDiagnosis({evaluate, until, clickButton, waitForFrame, frames, email, password, otherEmail}) {
+export async function exercisePausedDiagnosis({evaluate, until, clickButton, waitForFrame, frames, email, password, otherEmail, camera}) {
+  const kind = camera ? '视频' : '电话'
   const text = phrase => until(phrase, () => evaluate(`document.querySelector('main')?.innerText.includes(${JSON.stringify(phrase)})`))
   const connect = async (label, count) => {
     await clickButton(label)
@@ -18,7 +19,7 @@ export async function exercisePausedDiagnosis({evaluate, until, clickButton, wai
   await evaluate(`window.WebSocket = class extends WebSocket {
     constructor(...args) {super(...args); if (String(args[0]).startsWith('ws://127.0.0.1:')) window.mediaSocket=this}
   }`)
-  await connect('开始电话诊断', 1)
+  await connect('开始'+kind+'诊断', 1)
   await answer(1)
   await text('请说明你在项目中负责的部分。')
   await clickButton('开始说话')
@@ -42,11 +43,21 @@ export async function exercisePausedDiagnosis({evaluate, until, clickButton, wai
   await switchStudent(email)
   await text('已保存 1 轮')
   await text('请说明你在项目中负责的部分。')
-  await connect('继续电话诊断',2)
+  if (camera) {
+    await until('stored video mode selected after login', () => evaluate("!!document.querySelector('input[value=VIDEO]:checked')"))
+    const before = await evaluate('capturedTracks.length')
+    await camera('denied')
+    await clickButton('继续视频诊断')
+    await text('设备权限')
+    await until('denied resume keeps checkpoint and releases devices', () => evaluate(`capturedTracks.length===${before} && capturedTracks.every(t=>t.readyState==='ended') && [...document.querySelectorAll('main button')].some(b=>!b.disabled && b.textContent.trim()==='继续视频诊断')`))
+    await camera('granted')
+  }
+  await connect('继续'+kind+'诊断',2)
   await text('请说明你在项目中负责的部分。')
   await clickButton('暂停诊断')
   await text('已保存 1 轮')
-  await connect('继续电话诊断',3)
+  await connect('继续'+kind+'诊断',3)
+  if (camera) await until('all three connections reacquired video once', () => evaluate("sampledCameraFrames===3 && capturedTracks.filter(t=>t.kind==='video').length===3 && capturedTracks.filter(t=>t.kind==='audio').length===3"))
   const previous = Number(await evaluate("window.capturedTracks.length"))
   await answer(2)
   await clickButton('完成诊断')
