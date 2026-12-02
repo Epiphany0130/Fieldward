@@ -20,6 +20,7 @@ export class PcmClient {
     this.output = []; this.outputBytes = 0
   }
   releaseCapture() {
+    this.videoSampleAbort?.abort(); this.videoSampleAbort = undefined
     this.captureAbort?.abort(); this.captureAbort = undefined
     this.capture?.stop(); this.capture = undefined
     this.stream?.getTracks().forEach(track => track.stop()); this.stream = undefined
@@ -38,15 +39,25 @@ export class PcmClient {
     connecting.catch(() => this.fail())
     return ready
   }
-  async connect({ port, account, session, grant }, alreadyStopped = false) {
+  async connect({ port, account, session, grant, mode = 'PHONE' }, alreadyStopped = false) {
     if (!alreadyStopped) this.stop()
     const generation = this.generation
     try {
-      const stream = await this.getMedia({ audio: true, video: false })
+      if (mode !== 'PHONE' && (mode !== 'VIDEO' || !this.sampleLighting)) throw Error('unsupported call mode')
+      const stream = await this.getMedia({ audio: true, video: mode === 'VIDEO' })
       if (generation !== this.generation) { stream.getTracks().forEach(track => track.stop()); return }
       this.stream = stream
+      let lighting
+      if (mode === 'VIDEO') {
+        const sample = this.videoSampleAbort = new AbortController()
+        try { lighting = await this.sampleLighting(stream,sample.signal) }
+        finally { stream.getVideoTracks().forEach(track => track.stop()) }
+        if (generation !== this.generation) return
+        this.videoSampleAbort = undefined
+        if (!['DARK','BRIGHT','BACKLIT','EVEN'].includes(lighting)) throw Error('invalid lighting sample')
+      }
       const socket = this.socket = this.makeSocket(`ws://127.0.0.1:${port}/`)
-      socket.onopen = () => socket.send(JSON.stringify({ type: 'open', account_id: account, session_id: session, grant, mode: 'PHONE' }))
+      socket.onopen = () => socket.send(JSON.stringify({ type: 'open', account_id: account, session_id: session, grant, mode, ...(mode === 'VIDEO' ? {lighting} : {}) }))
       socket.onmessage = async event => {
         if (generation !== this.generation) return
         try {

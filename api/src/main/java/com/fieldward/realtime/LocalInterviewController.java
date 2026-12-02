@@ -18,7 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
-/** Two synthetic phone turns. The runner sends only the ordinal and PCM duration. */
+/** Local synthetic audio interviews with optional single-frame lighting advice. */
 @RestController
 @Profile("local-interview")
 class LocalInterviewController {
@@ -45,10 +45,21 @@ class LocalInterviewController {
     }
 
     record Start(@NotBlank String accountId, @NotNull UUID requestId, @Positive long resumeVersion,
-                 @Positive Long jobVersion, @Size(max=150) String directionId, @Pattern(regexp="PHONE") @NotNull String mode) {}
+                 @Positive Long jobVersion, @Size(max=150) String directionId, @Pattern(regexp="PHONE|VIDEO") @NotNull String mode) {}
     record Open(UUID id, String grant) {}
     record Owner(@NotBlank String accountId) {}
-    record Session(@Positive long accountId, @NotNull UUID sessionId) {}
+    enum Lighting {
+        DARK("本次采样画面整体偏暗，可增加前方照明。"),
+        BRIGHT("本次采样画面整体偏亮，可降低灯光强度或曝光。"),
+        BACKLIT("本次采样的画面中央比周围暗，可调整灯的位置并在前方补光。"),
+        EVEN("本次采样未显示明显的过亮、过暗或中央偏暗。可在相同光线下继续练习。");
+        final String advice;
+        Lighting(String advice) { this.advice=advice; }
+    }
+    record Session(@Positive long accountId, @NotNull UUID sessionId, @Pattern(regexp="PHONE|VIDEO") String mode,
+                   Lighting lighting) {
+        Session(long account, UUID id) { this(account,id,null,null); }
+    }
     record Turn(@Positive long accountId, @NotNull UUID sessionId, @Min(1) @Max(2) int ordinal, @Min(1) @Max(160000) int samples) {}
     record Prompt(String question) {}
 
@@ -58,13 +69,17 @@ class LocalInterviewController {
     private void local(long owner, UUID id) {
         if (!Boolean.TRUE.equals(db.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM realtime_sessions WHERE id=? AND account_id=?
-                    AND local_synthetic AND purpose='INTERVIEW' AND mode='PHONE')
+                    AND local_synthetic AND purpose='INTERVIEW' AND mode IN ('PHONE','VIDEO'))
                 """, Boolean.class, id, owner))) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
     private void authenticate(String service, String grant, long owner, UUID session) {
         if (!auth.serviceCredential(service) || grant == null || !auth.verify(grant, owner, session))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         local(owner, session);
+    }
+    private void requireMode(Session event, String storedMode) {
+        String requested = event.mode()==null ? "PHONE" : event.mode();
+        if (!storedMode.equals(requested) || ("VIDEO".equals(storedMode) != (event.lighting()!=null))) throw conflict();
     }
     private ResponseStatusException conflict() {
         return new ResponseStatusException(HttpStatus.CONFLICT, "面试仍在进行或会话已变更，请查看面经和积分记录。");
@@ -106,6 +121,7 @@ class LocalInterviewController {
                         @Valid @RequestBody Session event) {
         authenticate(service,grant,event.accountId(),event.sessionId());
         var context = interviews.context(event.accountId(),event.sessionId());
+        requireMode(event,sessions.get(event.accountId(),event.sessionId()).mode());
         if (Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM realtime_consumed_grants WHERE session_id=?)",
                 Boolean.class,event.sessionId()))) throw conflict();
         grants.consume(event.accountId(),event.sessionId(),grant);
@@ -147,6 +163,7 @@ class LocalInterviewController {
         grants.requireAdmitted(owner,id,grant);
         barrier.lock(owner);
         var session = sessions.get(owner,id);
+        requireMode(event,session.mode());
         if ("COMPLETED".equals(session.status())) return reports.get(owner,id);
         var context = interviews.context(owner,id);
         session = sessions.get(owner,id);
@@ -157,8 +174,11 @@ class LocalInterviewController {
                         "复习时可以列出个人职责、采取的行动和结果。"),
                 new InterviewReports.Topic(followUp(session.summary()),"已收到追问回答，内容未经语义评估。",
                         "下次练习时可说明判断依据，并给出可核验的例子。"));
-        return reports.complete(owner,id,request,new InterviewReports.Input(target(context),
-                "本地合成电话练习已完成两轮。以下为复习建议，能力仍待验证。",topics));
+        String summary="本地合成电话练习已完成两轮。以下为复习建议，能力仍待验证。";
+        if ("VIDEO".equals(session.mode())) {
+            summary="本地合成视频练习已完成两轮。画面建议（单帧亮度）：" + event.lighting().advice;
+        }
+        return reports.complete(owner,id,request,new InterviewReports.Input(target(context),summary,topics));
     }
 
     @Scheduled(fixedDelay=60000,initialDelay=60000)

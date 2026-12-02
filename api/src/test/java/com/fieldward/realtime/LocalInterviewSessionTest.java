@@ -22,6 +22,7 @@ class LocalInterviewSessionTest extends PostgresIntegrationTest {
     @Autowired LocalInterviewController controller;
     @Autowired RealtimeSessionService sessions;
     @Autowired RealtimeAuthorization auth;
+    @Autowired tools.jackson.databind.json.JsonMapper json;
 
     private long student() {
         long owner=db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,'fixture','x','STUDENT') RETURNING id",Long.class,UUID.randomUUID()+"@test.invalid");
@@ -55,6 +56,22 @@ class LocalInterviewSessionTest extends PostgresIntegrationTest {
         assertThat(report.topics().get(1).question()).isEqualTo(followUp.question());
         assertThat(controller.complete(SECRET,open.grant(),event)).isEqualTo(report);
         assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,owner)).isOne();
+    }
+
+    @Test void videoAdviceUsesOnlyTheBoundLightingCategoryAndSuppliesNoSkillEvidence() {
+        long owner=student();
+        var call=controller.start(principal(owner),new LocalInterviewController.Start(Long.toString(owner),UUID.randomUUID(),1L,null,"java-backend","VIDEO"));
+        var session=new LocalInterviewController.Session(owner,call.id());
+        assertThatThrownBy(() -> controller.admit(SECRET,call.grant(),session)).isInstanceOf(ResponseStatusException.class);
+        var video=json.convertValue(java.util.Map.of("accountId",owner,"sessionId",call.id(),"mode","VIDEO","lighting","BACKLIT"),LocalInterviewController.Session.class);
+        controller.admit(SECRET,call.grant(),video);
+        controller.turn(SECRET,call.grant(),new LocalInterviewController.Turn(owner,call.id(),1,6000));
+        controller.turn(SECRET,call.grant(),new LocalInterviewController.Turn(owner,call.id(),2,5000));
+        assertThatThrownBy(() -> controller.complete(SECRET,call.grant(),session)).isInstanceOf(ResponseStatusException.class);
+        var report=controller.complete(SECRET,call.grant(),video);
+        assertThat(report.summary()).contains("视频","画面建议","中央","补光");
+        assertThat(db.queryForObject("SELECT report->>'summary' FROM interview_reports WHERE session_id=?",String.class,call.id())).isEqualTo(report.summary());
+        assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=? AND source_type='INTERVIEW'",Integer.class,owner)).isZero();
     }
 
     @Test void abandonedReservationReleasesOnceAndNewSessionCanStart() {

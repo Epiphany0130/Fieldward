@@ -6,7 +6,7 @@ export function browserPhone(events: {
   onCompleted?(): void
   reportLabels?: { uncertain: string; completed: string; generating: string }
 }): {
-  connectReady(connection: { port: number; account: number; session: string; grant: string }): Promise<void>
+  connectReady(connection: { port: number; account: number; session: string; grant: string; mode?: string }): Promise<void>
   stop(): void
   startTurn(): void
   endTurn(): void

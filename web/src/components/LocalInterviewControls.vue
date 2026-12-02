@@ -63,26 +63,26 @@ function stop() {
 async function begin() {
   const owner=account.value?.id
   if (invalidated || !owner || !Number.isSafeInteger(Number(owner)) || phase.value!=='idle' ||
-      !canStartInterview(props.selection,props.mode==='PHONE')) return
+      !canStartInterview(props.selection,['PHONE','VIDEO'].includes(props.mode))) return
   const epoch=++generation
   phase.value='starting'
   status.value='正在连接麦克风和本地服务…'
   emit('busy',true)
   try {
     const started=await api<{id:string;grant:string}>('/realtime/local-interviews','POST',{
-      accountId:owner, requestId:crypto.randomUUID(), mode:'PHONE', resumeVersion:props.selection.resumeVersion,
+      accountId:owner, requestId:crypto.randomUUID(), mode:props.mode, resumeVersion:props.selection.resumeVersion,
       ...(props.selection.kind==='job' ? {jobVersion:props.selection.jobVersion} : {directionId:props.selection.directionId}),
     })
     if (generation!==epoch || account.value?.id!==owner) { void release({id:started.id,owner}); return }
     session={id:started.id,owner}
-    await pcm.connectReady({port:props.port,account:Number(owner),session:started.id,grant:started.grant})
+    await pcm.connectReady({port:props.port,account:Number(owner),session:started.id,grant:started.grant,mode:props.mode})
     if (generation!==epoch) return
     phase.value='ready'
     status.value='已连接。每段回答最长 10 秒。'
   } catch (e) {
     if (generation!==epoch) return
     stop()
-    status.value=errorMessage(e)+' 请检查麦克风和本地服务。已预留的测试积分可在积分记录中核对。'
+    status.value=errorMessage(e)+' 请检查所选设备权限和本地服务。已预留的测试积分可在积分记录中核对。'
   }
 }
 function speak() {
@@ -125,12 +125,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <p>本地电话练习使用麦克风和合成提示音，根据回答时长选择追问。请使用测试账号，完成后会结算预留的测试积分。</p>
-  <p v-if="mode==='VIDEO'">视频模拟面试尚未开放。</p>
+  <p>本地面试练习使用麦克风和合成提示音，根据回答时长选择追问。请使用测试账号，完成后会结算预留的测试积分。</p>
+  <p v-if="mode==='VIDEO'">视频模式会在设备上采样一帧后关闭摄像头，面经会根据整体和中央亮度给出照明建议。</p>
   <p v-if="question">{{ question }}</p>
   <p role="status">{{ status }}</p>
   <CallCreditStatus v-if="account && phase!=='idle' && phase!=='starting' && phase!=='finishing'" :owner="account.id" stage="INTERVIEW" />
-  <button v-if="phase==='idle'" type="button" :disabled="!canStartInterview(selection,mode==='PHONE')" @click="begin">开始模拟面试</button>
+  <button v-if="phase==='idle'" type="button" :disabled="!canStartInterview(selection,['PHONE','VIDEO'].includes(mode))" @click="begin">开始模拟面试</button>
   <button v-if="phase==='ready'" type="button" @click="speak">开始说话</button>
   <button v-if="phase==='recording'" type="button" @click="endTurn">结束说话</button>
   <button v-if="phase==='answered'" type="button" @click="finish">完成面试</button>

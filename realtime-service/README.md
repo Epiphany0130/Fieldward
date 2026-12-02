@@ -21,16 +21,18 @@ Use an isolated local Fieldward database and a synthetic student account with a 
 
 The browser obtains its account, creation intent, session and short-lived grant from the signed-in Java service. The Python process uses the synthetic-turn permission and database-backed admission. Disconnecting a registered synthetic operation releases its unused reservation. If the browser leaves before registration, the next local start can reclaim the hold once its five-minute creation intent expires. A reservation with unknown external cost remains protected and blocks a second hold. Production builds omit this route.
 
-## Signed-in student phone interview
+## Signed-in student phone and video interviews
 
 Start the Java API on `server.address=127.0.0.1` with the `local-interview` Spring profile and its isolated test database. Share a randomly generated `FIELDWARD_REALTIME_SECRET` of at least 32 bytes between Java and Python. Use a student with a submitted résumé and test credits.
 
 1. Run `python3 realtime-service/local_interview.py --java-port 18080` from the repository root.
 2. Set `VITE_FIELDWARD_INTERVIEW_PORT` to the printed port when starting Vite. Use HTTP on `127.0.0.1` or `localhost`. Set `FIELDWARD_API_PORT` for Vite if the API uses a different port.
-3. Open **准备模拟面试** from the workspace, select a résumé version and a job or career direction, then choose **电话**. Answer two displayed questions with the microphone. The local runner plays a synthetic tone after each turn and chooses a follow-up according to the first answer’s duration.
+3. Open **准备模拟面试** from the workspace, select a résumé version and a job or career direction, then choose **电话** or **视频**. Phone mode requests microphone access only. Video mode requests both devices, samples one camera frame locally and releases the camera before the audio turns. Answer two displayed questions with the microphone. The local runner plays a synthetic tone after each turn and chooses a follow-up according to the first answer’s duration.
 4. Choose **完成面试**. Java settles one test reservation and stores both questions with generic review suggestions in a single transaction. Open **在旁聊中复习** to return to the saved question’s own conversation. The simulation creates zero capability findings.
 
-A user cancellation releases the reservation. If the browser or runner exits abruptly, the local profile checks every minute for abandoned reservations older than six minutes. To run both signed-in browser journeys using freshly generated test credentials, execute `mvn -f api/pom.xml -Dfieldward.browser-product=true -Dtest=ProductDiagnosisBrowserTest test`.
+Video mode samples a 32 × 24 image in the browser. It estimates overall brightness and compares the central quarter of the frame with the whole image. The loopback service receives one lighting category and the final report contains an associated lighting suggestion. The frame stays in the browser. This path measures framing brightness only and creates zero skill findings. Camera denial ends the attempt and releases its reservation.
+
+A user cancellation releases the reservation. If the browser or runner exits abruptly, the local profile checks every minute for abandoned reservations older than six minutes. To run the signed-in diagnosis, phone interview and video interview journeys using freshly generated test credentials, execute `mvn -f api/pom.xml -Dfieldward.browser-product=true -Dtest=ProductDiagnosisBrowserTest test`.
 
 ## Local browser fake (test only)
 

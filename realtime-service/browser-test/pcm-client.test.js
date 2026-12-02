@@ -260,3 +260,60 @@ test('ten seconds ends the current answer at the PCM boundary and keeps the call
   assert.equal(frames.at(-1).type, 'pcm_start')
   client.stop()
 })
+
+test('phone and video calls request the selected devices and send only the video lighting category', async () => {
+  for (const mode of ['PHONE','VIDEO']) {
+    const constraints = [], frames = [], tracks = []
+    let samples=0
+    const socket={readyState:1,send(value){frames.push(JSON.parse(value))},close(){}}
+    const client=new PcmClient({
+      getMedia: async options => {
+        constraints.push(options)
+        for (const kind of options.video ? ['video','audio'] : ['audio']) tracks.push({kind, stopped:false, stop(){this.stopped=true}})
+        return {getTracks:()=>tracks,getVideoTracks:()=>tracks.filter(t=>t.kind==='video')}
+      },
+      sampleLighting: async () => { samples++; return 'DARK' },
+      makeSocket:()=>socket, makeCapture:async()=>({stop(){}}),onStatus(){},
+    })
+    await client.connect({port:1,account:1,session:'s',grant:'g',mode})
+    socket.onopen()
+    assert.deepEqual(constraints,[{audio:true,video:mode==='VIDEO'}])
+    assert.equal(samples,mode==='VIDEO'?1:0)
+    assert.deepEqual(frames[0],{type:'open',account_id:1,session_id:'s',grant:'g',mode,...(mode==='VIDEO'?{lighting:'DARK'}:{})})
+    if (mode==='VIDEO') assert(tracks.find(t=>t.kind==='video').stopped)
+    client.stop()
+    assert(tracks.every(track=>track.stopped))
+  }
+})
+
+test('denied video permission rejects the attempt before opening transport', async () => {
+  const seen=[]
+  const client=new PcmClient({
+    getMedia:async options=>{ seen.push(options); throw new DOMException('denied','NotAllowedError') },
+    sampleLighting:()=>{ throw Error('unexpected frame') },
+    makeSocket:()=>{ throw Error('unexpected socket') },onStatus(){},
+  })
+  await assert.rejects(client.connectReady({mode:'VIDEO',port:1}))
+  assert.deepEqual(seen,[{audio:true,video:true}])
+  assert.equal(client.socket,undefined)
+})
+
+test('leaving before the video sample completes closes both devices and suppresses a late handshake', async () => {
+  let started, resolveSample, sockets=0
+  const sampling=new Promise(resolve=>{started=resolve})
+  const tracks=['audio','video'].map(kind=>({kind,stopped:false,stop(){this.stopped=true}}))
+  const client=new PcmClient({
+    getMedia:async()=>({getTracks:()=>tracks,getVideoTracks:()=>tracks.filter(t=>t.kind==='video')}),
+    sampleLighting:async (_,signal)=>{started(signal);return new Promise(resolve=>{resolveSample=resolve})},
+    makeSocket:()=>{sockets++},onStatus(){},
+  })
+  const connected=client.connectReady({port:1,mode:'VIDEO'})
+  const signal=await sampling
+  client.stop()
+  await assert.rejects(connected)
+  assert(signal.aborted)
+  assert(tracks.every(track=>track.stopped))
+  resolveSample('EVEN')
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(sockets,0)
+})

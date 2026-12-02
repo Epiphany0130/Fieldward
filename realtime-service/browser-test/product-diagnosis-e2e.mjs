@@ -13,9 +13,10 @@ import {registerStudent} from './student-browser-actions.mjs'
 import { terminate } from './pcm-e2e-checks.js'
 
 const scenario = process.argv[3] || 'diagnosis'
-assert(['diagnosis','interview','beginner','experienced'].includes(scenario))
+assert(['diagnosis','interview','beginner','experienced','video-interview'].includes(scenario))
 const beginner = scenario === 'beginner' ? await import('./beginner-journey.mjs') : null
-const interview = scenario === 'interview'
+const videoInterview = scenario === 'video-interview'
+const interview = scenario === 'interview' || videoInterview
 const experienced = scenario === 'experienced' ? await import('./experienced-journey.mjs') : null
 const upload = process.env.FIELDWARD_TEST_DOCX
 const expectedSource = process.env.FIELDWARD_TEST_SOURCE
@@ -158,7 +159,7 @@ try {
   chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-pipe', '--disable-background-networking',
     '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required',
     ...proxyFlags,
-    '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--user-data-dir=' + path.join(temp, 'chrome')],
+    '--use-fake-device-for-media-stream', ...(videoInterview ? [] : ['--use-fake-ui-for-media-stream']), '--user-data-dir=' + path.join(temp, 'chrome')],
     {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']})
   await once(chrome, 'spawn')
   const browser = devTools(chrome)
@@ -170,6 +171,14 @@ try {
   await evaluate(`(() => {
     const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     window.capturedTracks = [];
+    window.sampledCameraFrames = 0;
+    if (${videoInterview}) {
+      const draw=CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage=function(source,...args) {
+        if (source instanceof HTMLVideoElement && source.srcObject?.getVideoTracks().some(t=>t.readyState==='live') && this.canvas.width===32 && this.canvas.height===24) window.sampledCameraFrames++;
+        return draw.call(this,source,...args);
+      };
+    }
     navigator.mediaDevices.getUserMedia = async options => {
       const stream = await capture(options); window.capturedTracks.push(...stream.getTracks()); return stream;
     };
@@ -200,6 +209,17 @@ try {
       option.parentElement.value = option.value; option.parentElement.dispatchEvent(new Event('change', {bubbles:true})); return true;
     })()`))
   }
+  if (videoInterview) {
+    await evaluate(`document.querySelector('input[value="VIDEO"]').click()`)
+    const camera = setting => browser.call('Browser.setPermission',{permission:{name:'camera'},setting,origin:base},null)
+    await browser.call('Browser.setPermission',{permission:{name:'microphone'},setting:'granted',origin:base},null)
+    await camera('denied')
+    await clickButton('开始模拟面试')
+    await until('denied camera and cancelled reservation', () => evaluate(`capturedTracks.length === 0 && sampledCameraFrames === 0 &&
+      document.querySelector('main [role="status"]')?.textContent.includes('设备权限') &&
+      performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/cancel'))`))
+    await camera('granted')
+  }
   async function performCall(interview, title) {
     const opened = browser.frames.get('Network.webSocketFrameReceived/opened') || 0
     const completed = browser.frames.get('Network.webSocketFrameReceived/completed') || 0
@@ -208,6 +228,7 @@ try {
     const tracksBefore = await evaluate('capturedTracks.length')
     await clickButton(interview ? '开始模拟面试' : '开始电话诊断')
     await waitForFrame('Received', 'opened', opened + 1)
+    if (videoInterview) await until('single local camera sample and released video track', () => evaluate(`sampledCameraFrames===1 && capturedTracks.some(t=>t.kind==='video' && t.readyState==='ended')`))
     await clickButton('开始说话')
     await waitForFrame('Sent', 'pcm_chunk', chunksBefore + 3)
     await clickButton('结束说话')
@@ -224,10 +245,13 @@ try {
     await waitForFrame('Received', 'completed', completed + 1)
     if (interview) {
       await until('saved report with job title', () => evaluate(`location.pathname === '/workspace/interview-reports' && document.querySelector('article h2')?.textContent === ${JSON.stringify(title)} && document.querySelectorAll('article section').length === 2 && document.body.innerText.includes('回答要点')`))
+      if (videoInterview) assert(await evaluate(`document.querySelector('article').innerText.includes('画面建议（单帧亮度）')`))
       await clickButton('在旁聊中复习')
       await until('topic review conversation', () => evaluate(`location.pathname === '/workspace' && new URLSearchParams(location.search).has('side') && document.body.innerText.includes('面经复习')`))
     } else await until('visible diagnosis completion', () => evaluate(`document.querySelector('main [role="status"]')?.textContent.includes('诊断报告已完成')`))
-    await until('released audio device', () => evaluate(`capturedTracks.length === ${tracksBefore + 1} && capturedTracks.every(track => track.kind === 'audio' && track.readyState === 'ended')`))
+    const expectedKinds = videoInterview ? ['audio','video'] : ['audio']
+    await until('released selected devices', () => evaluate(`capturedTracks.every(t=>t.readyState==='ended') &&
+      JSON.stringify(capturedTracks.slice(${tracksBefore}).map(t=>t.kind).sort())===${JSON.stringify(JSON.stringify(expectedKinds))}`))
   }
   await performCall(interview, '后端实习合成岗位')
   if (experienced) {

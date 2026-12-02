@@ -1,4 +1,4 @@
-"""Loopback-only two-turn interview with synthetic audio and no external provider."""
+"""Loopback-only two-turn interview with synthetic audio and optional lighting advice."""
 import argparse
 import asyncio
 import base64
@@ -36,7 +36,12 @@ class LocalInterviewSocket(WebSocketTransport):
 
     async def interview(self, reader, writer):
         opened = await self._read(reader, 5)
-        if opened.get('type') != 'open' or opened.get('mode') != 'PHONE':
+        mode = opened.get('mode')
+        expected = {'type', 'account_id', 'session_id', 'grant', 'mode'}
+        if mode == 'VIDEO':
+            expected.add('lighting')
+        if (opened.get('type') != 'open' or mode not in ('PHONE', 'VIDEO')
+                or set(opened) != expected or (mode == 'VIDEO' and opened['lighting'] not in ('DARK','BRIGHT','BACKLIT','EVEN'))):
             raise ValueError
         session, digest, expiry = self._authorize(opened)
         self.used[digest] = expiry
@@ -57,7 +62,10 @@ class LocalInterviewSocket(WebSocketTransport):
                 raise ValueError
             return message
 
-        prompt = (await event('admit'))['question']
+        admission = {'mode': mode}
+        if mode == 'VIDEO':
+            admission['lighting'] = opened['lighting']
+        prompt = (await event('admit', **admission))['question']
         await self._send(writer, {'type': 'opened', 'question': prompt})
         for ordinal in (1, 2):
             start = await read()
@@ -86,7 +94,7 @@ class LocalInterviewSocket(WebSocketTransport):
         finish = await read()
         if finish.get('type') != 'complete':
             raise ValueError
-        await event('complete')
+        await event('complete', **admission)
         await self._send(writer, {'type': 'completed'})
 
 

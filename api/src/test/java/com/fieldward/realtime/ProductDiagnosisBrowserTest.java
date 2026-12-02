@@ -38,14 +38,19 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
     }
 
     @Test void studentOpensDiagnosisFromWorkspaceAndCompletesOneBilledTurn() throws Exception {
-        runStudentJourney(false);
+        runStudentJourney("diagnosis");
     }
 
     @Test void studentCompletesJobInterviewAndOpensQuestionReview() throws Exception {
-        runStudentJourney(true);
+        runStudentJourney("interview");
     }
 
-    private void runStudentJourney(boolean interview) throws Exception {
+    @Test void studentRetriesDeniedCameraAndCompletesVideoInterviewWithLightingAdvice() throws Exception {
+        runStudentJourney("video-interview");
+    }
+
+    private void runStudentJourney(String scenario) throws Exception {
+        boolean interview = !"diagnosis".equals(scenario);
         var email = UUID.randomUUID() + "@test.invalid";
         var password = UUID.randomUUID().toString();
         long owner = db.queryForObject("""
@@ -66,7 +71,7 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
             db.update("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'后端实习合成岗位','Java and SQL','https://jobs.lever.co/weride/test')",job);
         }
         var probe = Path.of("..", "realtime-service", "browser-test", "product-diagnosis-e2e.mjs");
-        var command = new ProcessBuilder("node", probe.toAbsolutePath().toString(), Integer.toString(port), interview ? "interview" : "diagnosis");
+        var command = new ProcessBuilder("node", probe.toAbsolutePath().toString(), Integer.toString(port), scenario);
         command.environment().put("FIELDWARD_REALTIME_SECRET", SERVICE_SECRET);
         command.environment().put("FIELDWARD_TEST_EMAIL", email);
         command.environment().put("FIELDWARD_TEST_PASSWORD", password);
@@ -82,6 +87,16 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
                 descendants.forEach(ProcessHandle::destroyForcibly);
                 child.waitFor();
             }
+        }
+        if ("video-interview".equals(scenario)) {
+            assertThat(db.queryForObject("""
+                    SELECT r.report->>'summary' FROM interview_reports r JOIN realtime_sessions s ON s.id=r.session_id
+                    WHERE s.account_id=? AND s.mode='VIDEO' AND s.status='COMPLETED'
+                    """,String.class,owner)).contains("画面建议","单帧亮度");
+            assertThat(db.queryForObject("""
+                    SELECT count(*) FROM realtime_sessions s JOIN credit_reservations r ON r.request_id='realtime:'||s.id||':0'
+                    WHERE s.account_id=? AND s.mode='VIDEO' AND s.status='PAUSED' AND r.status='RELEASED'
+                    """,Integer.class,owner)).isOne();
         }
         if (interview) {
             assertThat(db.queryForObject("SELECT r.report->>'target' FROM interview_reports r JOIN interview_session_context c ON c.session_id=r.session_id WHERE r.account_id=? AND c.resume_version=1 AND c.job_version_id IS NOT NULL", String.class, owner)).isEqualTo("后端实习合成岗位");
