@@ -5,13 +5,17 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.jdbc.Sql;
 import org.springframework.transaction.annotation.Transactional;
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Transactional
+// claim() consumes a global queue. Each test rolls this reset back with its own fixtures.
+@Sql(statements = "DELETE FROM job_requirement_snapshots")
 class JobMatchStoreTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired JobMatchStore store;
-    @Test @Transactional void accountEvidenceAndDiagnosisAreIsolatedAndJobVersionsAreDistinct() {
+    @Test void accountEvidenceAndDiagnosisAreIsolatedAndJobVersionsAreDistinct() {
         long a = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('match-a@test','a','x','STUDENT') RETURNING id", Long.class);
         long b = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES ('match-b@test','b','x','STUDENT') RETURNING id", Long.class);
         db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('match-test','test',true)");
@@ -35,7 +39,7 @@ class JobMatchStoreTest extends PostgresIntegrationTest {
         assertThat(store.match(a,newer).result().percent()).isNull();
         assertThat(store.match(a,newer).status()).isEqualTo("PENDING");
     }
-    @Test @Transactional void queueClaimsAreIdempotentAndFailedJobsCanRetry() {
+    @Test void queueClaimsAreIdempotentAndFailedJobsCanRetry() {
         db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('match-queue','test',true)");
         long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('match-queue','x') RETURNING id", Long.class);
         long version = db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'title','SQL','https://example.com') RETURNING id", Long.class, job);
@@ -43,14 +47,15 @@ class JobMatchStoreTest extends PostgresIntegrationTest {
         assertThat(db.queryForObject("SELECT count(*) FROM job_requirement_snapshots WHERE job_version_id=?",Integer.class,version)).isEqualTo(1);
         var claim = store.claim();
         assertThat(claim).isNotNull();
+        assertThat(claim.version()).isEqualTo(version);
         assertThat(store.claim()).isNull();
         store.fail(claim);
         db.update("UPDATE job_requirement_snapshots SET lease_until=now()-interval '1 second' WHERE job_version_id=?",version);
-        assertThat(store.claim()).isNotNull();
+        assertThat(store.claim()).isNotNull().extracting(JobMatchStore.Claim::version).isEqualTo(version);
         db.update("UPDATE job_requirement_snapshots SET status='FAILED',attempts=3,lease_until=now()-interval '1 second' WHERE job_version_id=?",version);
         assertThat(store.claim()).isNull();
     }
-    @Test @Transactional void skipsRevokedAndSupersededVersions() {
+    @Test void skipsRevokedAndSupersededVersions() {
         db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('match-stale','test',true)");
         long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('match-stale','x') RETURNING id", Long.class);
         long version = db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'title','SQL','https://example.com') RETURNING id", Long.class, job);
@@ -61,7 +66,7 @@ class JobMatchStoreTest extends PostgresIntegrationTest {
         db.update("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'new','Java','https://example.com')", job);
         assertThat(store.claim()).isNull();
     }
-    @Test @Transactional void expiredFinalAttemptBecomesFailed() {
+    @Test void expiredFinalAttemptBecomesFailed() {
         db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('match-exhausted','test',true)");
         long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('match-exhausted','x') RETURNING id", Long.class);
         long version = db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'title','SQL','https://example.com') RETURNING id", Long.class, job);
@@ -70,13 +75,14 @@ class JobMatchStoreTest extends PostgresIntegrationTest {
         assertThat(store.claim()).isNull();
         assertThat(db.queryForObject("SELECT status FROM job_requirement_snapshots WHERE job_version_id=?",String.class,version)).isEqualTo("FAILED");
     }
-    @Test @Transactional void expiredLeaseCannotPublishEvenBeforeAnotherWorkerClaims() {
+    @Test void expiredLeaseCannotPublishEvenBeforeAnotherWorkerClaims() {
         db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('match-lease','test',true)");
         long job = db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES ('match-lease','x') RETURNING id", Long.class);
         long version = db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'title','SQL','https://example.com') RETURNING id", Long.class, job);
         store.enqueue(version);
         var claim = store.claim();
         assertThat(claim).isNotNull();
+        assertThat(claim.version()).isEqualTo(version);
         db.update("UPDATE job_requirement_snapshots SET lease_until=now()-interval '1 second' WHERE job_version_id=?", version);
         store.complete(claim, java.util.List.of(new JobMatchService.Requirement("sql", "SQL", "SQL")));
         assertThat(db.queryForObject("SELECT status FROM job_requirement_snapshots WHERE job_version_id=?", String.class, version)).isEqualTo("PROCESSING");
