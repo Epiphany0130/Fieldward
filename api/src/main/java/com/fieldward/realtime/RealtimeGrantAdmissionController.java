@@ -24,8 +24,8 @@ class RealtimeGrantAdmissionController {
     RealtimeGrantAdmissionController(RealtimeGrantConsumption consumption, RealtimeAuthorization authorization, boolean enabled) {
         this.consumption=consumption; this.authorization=authorization; this.enabled=enabled;
     }
-    record Admission(@Positive long accountId, @NotNull UUID sessionId, String mode, LocalCallLighting lighting) {
-        Admission(long account, UUID id) { this(account,id,null,null); }
+    record Admission(@Positive long accountId, @NotNull UUID sessionId, String mode, LocalCallLighting lighting, LocalCallFraming framing) {
+        Admission(long account, UUID id) { this(account,id,null,null,null); }
     }
     record Accepted(boolean accepted) {}
     @PostMapping("/consume-grant")
@@ -39,11 +39,12 @@ class RealtimeGrantAdmissionController {
         if (localDiagnosis != null) {
             String storedMode = localDiagnosis.requireLocal(request.accountId(),request.sessionId());
             String requestedMode = request.mode() == null ? "PHONE" : request.mode();
-            if (!storedMode.equals(requestedMode) || ("VIDEO".equals(requestedMode) != (request.lighting() != null)))
+            if (!storedMode.equals(requestedMode) || ("VIDEO".equals(requestedMode) != (request.lighting() != null))
+                    || ("PHONE".equals(storedMode) && request.framing()!=null))
                 throw new ResponseStatusException(HttpStatus.CONFLICT);
         }
         consumption.consume(request.accountId(), request.sessionId(), grant);
-        if (localDiagnosis != null && request.lighting() != null) localDiagnosis.recordLighting(request.sessionId(), request.lighting());
+        if (localDiagnosis != null && request.lighting() != null) localDiagnosis.recordMedia(request.sessionId(), request.lighting(), request.framing());
         return new Accepted(true);
     }
 }

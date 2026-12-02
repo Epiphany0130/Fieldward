@@ -101,7 +101,7 @@ onBeforeUnmount(() => {
       <label><input v-model="mode" type="radio" value="PHONE"> 电话</label>
       <label><input v-model="mode" type="radio" value="VIDEO"> 视频</label>
     </fieldset>
-    <p v-if="mode === 'VIDEO'">浏览器会采样一帧并立即关闭摄像头，只发送亮度分类。画面建议仅供练习，不计入能力和岗位匹配。</p>
+    <p v-if="mode === 'VIDEO'">浏览器在本机采样一帧后关闭摄像头，只发送亮度和肩部构图分类。请单人正对镜头，头部和双肩入镜。无法可靠识别时会显示“肩部构图未评估”。这些建议不计入能力或岗位匹配。</p>
     <p role="status">{{ status }}</p>
     <RouterLink v-if="completedDirection" :to="{ name: 'direction-diagnosis-report', params: { directionId: completedDirection } }">查看诊断报告与个人学习路线</RouterLink>
     <template v-if="!connected && mode === 'PHONE' && saved">

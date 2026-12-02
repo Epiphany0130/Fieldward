@@ -19,6 +19,8 @@ const beginner = ['beginner','direction-chat'].includes(scenario) ? await import
 const videoInterview = scenario === 'video-interview'
 const videoDiagnosis = scenario.startsWith('video-diagnosis')
 const videoCall = videoInterview || videoDiagnosis
+const referenceCamera = videoCall && process.env.FIELDWARD_POSE_REFERENCE_CAMERA
+const expectedFraming = referenceCamera ? '双肩均在画面内' : '肩部构图未评估'
 const diagnosisStart = videoDiagnosis ? '开始视频诊断' : '开始电话诊断'
 const interview = scenario === 'interview' || videoInterview
 const experienced = scenario === 'experienced' ? await import('./experienced-journey.mjs') : null
@@ -164,6 +166,7 @@ async function runJourney() {
   chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-pipe', '--disable-background-networking',
     '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required',
     ...proxyFlags,
+    ...(referenceCamera ? ['--enable-unsafe-swiftshader','--use-file-for-fake-video-capture='+referenceCamera] : []),
     '--use-fake-device-for-media-stream', ...(videoCall || learning ? [] : ['--use-fake-ui-for-media-stream']), '--user-data-dir=' + path.join(temp, 'chrome')],
     {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']})
   await once(chrome, 'spawn')
@@ -193,7 +196,7 @@ async function runJourney() {
     if (${videoCall}) {
       const draw=CanvasRenderingContext2D.prototype.drawImage;
       CanvasRenderingContext2D.prototype.drawImage=function(source,...args) {
-        if (source instanceof HTMLVideoElement && source.srcObject?.getVideoTracks().some(t=>t.readyState==='live') && this.canvas.width===32 && this.canvas.height===24) window.sampledCameraFrames++;
+        if (source instanceof HTMLVideoElement && source.srcObject?.getVideoTracks().some(t=>t.readyState==='live')) window.sampledCameraFrames++;
         return draw.call(this,source,...args);
       };
     }
@@ -279,7 +282,7 @@ async function runJourney() {
     await waitForFrame('Received', 'completed', completed + 1)
     if (interview) {
       await until('saved report with job title', () => evaluate(`location.pathname === '/workspace/interview-reports' && document.querySelector('article h2')?.textContent === ${JSON.stringify(title)} && document.querySelectorAll('article section').length === 2 && document.body.innerText.includes('回答要点')`))
-      if (videoInterview) assert(await evaluate(`document.querySelector('article').innerText.includes('画面建议（单帧亮度）')`))
+      if (videoInterview) assert(await evaluate(`document.querySelector('article').innerText.includes('画面建议（单帧亮度）') && document.querySelector('article').innerText.includes(${JSON.stringify(expectedFraming)})`))
       await clickButton('在旁聊中复习')
       await until('topic review conversation', () => evaluate(`location.pathname === '/workspace' && new URLSearchParams(location.search).has('side') && document.body.innerText.includes('面经复习')`))
     } else await until('visible diagnosis completion', () => evaluate(`document.querySelector('main [role="status"]')?.textContent.includes('诊断报告已完成')`))
@@ -294,7 +297,7 @@ async function runJourney() {
   if (videoDiagnosis) {
     await until('dedicated report link', () => evaluate(`(() => {const link=[...document.querySelectorAll('main a')].find(a=>a.textContent.includes('查看诊断报告')); if(link) link.click(); return !!link})()`))
     await until('lighting in direction report', () => evaluate(`document.querySelector('main h1')?.textContent==='方向诊断报告' &&
-      document.querySelector('[aria-label="诊断报告"]')?.textContent.includes('单帧亮度') && document.body.innerText.includes('待验证')`))
+      document.querySelector('[aria-label="诊断报告"]')?.textContent.includes('单帧亮度') && document.querySelector('[aria-label="诊断报告"]').textContent.includes(${JSON.stringify(expectedFraming)}) && document.body.innerText.includes('待验证')`))
   }
   if (experienced) {
     await experienced.openJobInterview(driver)

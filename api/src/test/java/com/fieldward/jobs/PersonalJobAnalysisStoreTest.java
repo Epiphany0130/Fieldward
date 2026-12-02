@@ -31,7 +31,7 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         long job=db.queryForObject("INSERT INTO jobs(source_id,source_job_id) VALUES (?,'one') RETURNING id",Long.class,unique);
         long version=db.queryForObject("INSERT INTO job_versions(job_id,title,requirements,source_url) VALUES (?,'job','熟悉 SQL；项目经验','https://example.com/job') RETURNING id",Long.class,job);
         var session=java.util.UUID.randomUUID();
-        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status) VALUES (?,? ,?,'DIAGNOSIS','PHONE','COMPLETED')",session,account,unique);
+        db.update("INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status,local_synthetic,local_diagnosis_lighting) VALUES (?,? ,?,'DIAGNOSIS','VIDEO','COMPLETED',true,'EVEN')",session,account,unique);
         db.update("INSERT INTO diagnosis_reports(session_id,account_id,request_id,input,report) VALUES (?,?,'x','{}','{}')",session,account);
         long evidence=db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','lesson','PASSED') RETURNING id",Long.class,account);
         // A later self-assessment does not supersede an earlier verified outcome.
@@ -50,6 +50,12 @@ class PersonalJobAnalysisStoreTest extends PostgresIntegrationTest {
         assertThat(first.percent()).isEqualTo(50);
         assertThat(cached.percent()).isEqualTo(50);
         assertThat(service.cached(account,version).percent()).isEqualTo(50);
+        for (var framing : com.fieldward.realtime.LocalCallFraming.values()) {
+            db.update("UPDATE realtime_sessions SET local_video_framing=? WHERE id=?",framing.name(),session);
+            db.update("UPDATE diagnosis_reports SET report=jsonb_build_object('presentation',?::text) WHERE session_id=?",framing.suggestion(),session);
+            // The marketplace reads this cache using the current job, resume and evidence digest.
+            assertThat(service.cached(account,List.of(version)).get(version)).isEqualTo(first);
+        }
         db.update("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,'sql','LEARNING','fresh','NEEDS_PRACTICE')",account);
         assertThat(service.cached(account,List.of(version))).isEmpty();
         assertThat(cached.findings().get(1).resumeQuote()).isEqualTo("隐私项目描述");

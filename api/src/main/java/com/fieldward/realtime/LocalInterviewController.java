@@ -49,8 +49,8 @@ class LocalInterviewController {
     record Open(UUID id, String grant) {}
     record Owner(@NotBlank String accountId) {}
     record Session(@Positive long accountId, @NotNull UUID sessionId, @Pattern(regexp="PHONE|VIDEO") String mode,
-                   LocalCallLighting lighting) {
-        Session(long account, UUID id) { this(account,id,null,null); }
+                   LocalCallLighting lighting, LocalCallFraming framing) {
+        Session(long account, UUID id) { this(account,id,null,null,null); }
     }
     record Turn(@Positive long accountId, @NotNull UUID sessionId, @Min(1) @Max(2) int ordinal, @Min(1) @Max(160000) int samples) {}
     record Prompt(String question) {}
@@ -71,7 +71,8 @@ class LocalInterviewController {
     }
     private void requireMode(Session event, String storedMode) {
         String requested = event.mode()==null ? "PHONE" : event.mode();
-        if (!storedMode.equals(requested) || ("VIDEO".equals(storedMode) != (event.lighting()!=null))) throw conflict();
+        if (!storedMode.equals(requested) || ("VIDEO".equals(storedMode) != (event.lighting()!=null))
+                || ("PHONE".equals(storedMode) && event.framing()!=null)) throw conflict();
     }
     private ResponseStatusException conflict() {
         return new ResponseStatusException(HttpStatus.CONFLICT, "面试仍在进行或会话已变更，请查看面经和积分记录。");
@@ -117,6 +118,10 @@ class LocalInterviewController {
         if (Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM realtime_consumed_grants WHERE session_id=?)",
                 Boolean.class,event.sessionId()))) throw conflict();
         grants.consume(event.accountId(),event.sessionId(),grant);
+        if (event.lighting()!=null) {
+            db.update("UPDATE realtime_sessions SET local_video_framing=?,local_interview_lighting=? WHERE id=?",
+                    LocalCallFraming.assessedOrUnknown(event.framing()).name(),event.lighting().name(),event.sessionId());
+        }
         return new Prompt(firstQuestion(context));
     }
 
@@ -166,9 +171,16 @@ class LocalInterviewController {
                         "复习时可以列出个人职责、采取的行动和结果。"),
                 new InterviewReports.Topic(followUp(session.summary()),"已收到追问回答，内容未经语义评估。",
                         "下次练习时可说明判断依据，并给出可核验的例子。"));
-        String summary="本地合成电话练习已完成两轮。以下为复习建议，能力仍待验证。";
+        String summary="本地合成电话练习已完成两轮。肩部构图未评估。以下为复习建议，能力仍待验证。";
         if ("VIDEO".equals(session.mode())) {
-            summary="本地合成视频练习已完成两轮。" + event.lighting().suggestion();
+            String advice=db.queryForObject("""
+                    SELECT local_interview_lighting,local_video_framing FROM realtime_sessions WHERE id=?
+                    """,(row,n)->{
+                String lighting=row.getString(1), framing=row.getString(2);
+                String lightAdvice=lighting==null ? "照明未评估。" : LocalCallLighting.valueOf(lighting).suggestion();
+                return lightAdvice+(framing==null ? LocalCallFraming.UNASSESSED : LocalCallFraming.valueOf(framing)).suggestion();
+            },id);
+            summary="本地合成视频练习已完成两轮。" + advice;
         }
         return reports.complete(owner,id,request,new InterviewReports.Input(target(context),summary,topics));
     }

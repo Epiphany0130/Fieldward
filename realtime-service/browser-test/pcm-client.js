@@ -48,18 +48,23 @@ export class PcmClient {
       const stream = await this.getMedia({ audio: true, video: mode === 'VIDEO' })
       if (generation !== this.generation) { stream.getTracks().forEach(track => track.stop()); return }
       this.stream = stream
-      let lighting
+      let lighting, framing
       if (mode === 'VIDEO' && this.previewVideo) this.previewVideo(stream)
       else if (mode === 'VIDEO') {
         const sample = this.videoSampleAbort = new AbortController()
-        try { lighting = await this.sampleLighting(stream,sample.signal) }
+        try {
+          const result = await this.sampleLighting(stream,sample.signal)
+          lighting = typeof result === 'string' ? result : result.lighting
+          framing = result?.framing
+        }
         finally { stream.getVideoTracks().forEach(track => track.stop()) }
         if (generation !== this.generation) return
         this.videoSampleAbort = undefined
         if (!['DARK','BRIGHT','BACKLIT','EVEN'].includes(lighting)) throw Error('invalid lighting sample')
+        if (framing !== undefined && !['UNASSESSED','FRAMED','EDGE','TILTED'].includes(framing)) throw Error('invalid framing sample')
       }
       const socket = this.socket = this.makeSocket(`ws://127.0.0.1:${port}/`)
-      socket.onopen = () => socket.send(JSON.stringify({ type: 'open', account_id: account, session_id: session, grant, mode, ...(lighting ? {lighting} : {}) }))
+      socket.onopen = () => socket.send(JSON.stringify({ type: 'open', account_id: account, session_id: session, grant, mode, ...(lighting ? {lighting} : {}), ...(framing ? {framing} : {}) }))
       socket.onmessage = async event => {
         if (generation !== this.generation) return
         try {

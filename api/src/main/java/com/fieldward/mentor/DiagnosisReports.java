@@ -92,16 +92,18 @@ public class DiagnosisReports {
     @Transactional
     public Report complete(long account, UUID session, String request, Input input) {
         if (request == null || request.isBlank() || request.length()>150 || input == null || input.directionId()==null || input.summary()==null || input.summary().length()>2000 || input.findings()==null || input.findings().size()>100 || (input.presentationAdvice()!=null && input.presentationAdvice().length()>500)) throw new IllegalArgumentException("invalid report");
-        record Binding(String purpose, String mode, String status, String lighting, boolean local) {}
+        record Binding(String purpose, String mode, String status, String lighting, boolean local, String framing) {}
         var binding = db.query("""
-                SELECT purpose,mode,status,local_diagnosis_lighting,local_synthetic
+                SELECT purpose,mode,status,local_diagnosis_lighting,local_synthetic,local_video_framing
                 FROM realtime_sessions WHERE id=? AND account_id=? FOR UPDATE
-                """, (r,n) -> new Binding(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getBoolean(5)),
+                """, (r,n) -> new Binding(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getBoolean(5),r.getString(6)),
                 session,account).stream().findFirst().orElseThrow(this::missing);
         Input storedInput = input;
         if ("VIDEO".equals(binding.mode()) && binding.local()) {
             if (binding.lighting() == null) throw conflict();
             String advice = com.fieldward.realtime.LocalCallLighting.valueOf(binding.lighting()).suggestion();
+            // A legacy completed report retains the exact normalized input used for idempotent recovery.
+            if (binding.framing()!=null) advice += com.fieldward.realtime.LocalCallFraming.valueOf(binding.framing()).suggestion();
             storedInput = new Input(input.directionId(),input.summary(),input.findings(),advice);
         }
         var existing = db.query("SELECT request_id,input::text FROM diagnosis_reports WHERE session_id=? AND account_id=?", (r,n)->new String[]{r.getString(1),r.getString(2)}, session, account);

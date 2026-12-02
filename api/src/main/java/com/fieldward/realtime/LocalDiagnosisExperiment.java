@@ -24,8 +24,9 @@ final class LocalDiagnosisExperiment {
         return local.getFirst();
     }
 
-    void recordLighting(UUID session, LocalCallLighting lighting) {
-        db.update("UPDATE realtime_sessions SET local_diagnosis_lighting=? WHERE id=? AND local_diagnosis_lighting IS NULL",lighting.name(),session);
+    void recordMedia(UUID session, LocalCallLighting lighting, LocalCallFraming framing) {
+        db.update("UPDATE realtime_sessions SET local_diagnosis_lighting=?, local_video_framing=? WHERE id=? AND local_diagnosis_lighting IS NULL",
+                lighting.name(),LocalCallFraming.assessedOrUnknown(framing).name(),session);
     }
 
     LocalDiagnosisExperiment(@Value("${server.address:}") String address, JdbcTemplate db) {

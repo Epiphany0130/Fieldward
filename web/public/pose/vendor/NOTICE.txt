@@ -1,0 +1,11 @@
+MediaPipe Tasks Vision 0.10.21 and BlazePose GHUM Pose Landmarker Lite float16 version 1
+Google and the MediaPipe Authors. Distributed under the Apache License, Version 2.0 (see LICENSE).
+The three Web runtime files and the model bundle are unmodified upstream artifacts.
+Only the non-SIMD WebAssembly runtime is distributed. Downloads occur from this application origin.
+
+Runtime source: https://registry.npmjs.org/@mediapipe/tasks-vision/-/tasks-vision-0.10.21.tgz
+npm package integrity (SHA-512, base64): TuhKH+credq4zLksGbYrnvJ1aLIWMc5r0UHwzxzql4BHECJwIAoBR61ZrqwGOW6ZmSBIzU1t4VtKj8hbxFaKeA==
+Runtime license: https://github.com/google-ai-edge/mediapipe/blob/v0.10.21/LICENSE
+Model source: https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
+Model card and license: https://huggingface.co/litert-community/MediaPipe-PoseLandmarker-Lite#license-and-citation
+Model provenance: https://huggingface.co/litert-community/MediaPipe-PoseLandmarker-Lite#provenance

@@ -261,7 +261,7 @@ test('ten seconds ends the current answer at the PCM boundary and keeps the call
   client.stop()
 })
 
-test('phone and video calls request the selected devices and send only the video lighting category', async () => {
+test('phone and video calls request the selected devices and send only the anonymous video categories', async () => {
   for (const mode of ['PHONE','VIDEO']) {
     const constraints = [], frames = [], tracks = []
     let samples=0
@@ -272,14 +272,14 @@ test('phone and video calls request the selected devices and send only the video
         for (const kind of options.video ? ['video','audio'] : ['audio']) tracks.push({kind, stopped:false, stop(){this.stopped=true}})
         return {getTracks:()=>tracks,getVideoTracks:()=>tracks.filter(t=>t.kind==='video')}
       },
-      sampleLighting: async () => { samples++; return 'DARK' },
+      sampleLighting: async () => { samples++; return {lighting:'DARK',framing:'EDGE',landmarks:['never send']} },
       makeSocket:()=>socket, makeCapture:async()=>({stop(){}}),onStatus(){},
     })
     await client.connect({port:1,account:1,session:'s',grant:'g',mode})
     socket.onopen()
     assert.deepEqual(constraints,[{audio:true,video:mode==='VIDEO'}])
     assert.equal(samples,mode==='VIDEO'?1:0)
-    assert.deepEqual(frames[0],{type:'open',account_id:1,session_id:'s',grant:'g',mode,...(mode==='VIDEO'?{lighting:'DARK'}:{})})
+    assert.deepEqual(frames[0],{type:'open',account_id:1,session_id:'s',grant:'g',mode,...(mode==='VIDEO'?{lighting:'DARK',framing:'EDGE'}:{})})
     if (mode==='VIDEO') assert(tracks.find(t=>t.kind==='video').stopped)
     client.stop()
     assert(tracks.every(track=>track.stopped))

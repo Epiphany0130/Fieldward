@@ -82,7 +82,7 @@ class LocalDiagnosisReservationTest extends PostgresIntegrationTest {
         assertThatThrownBy(() -> admission.consume(SECRET,grant,wrongMode)).isInstanceOf(ResponseStatusException.class);
         var missingLight = json.treeToValue(payload.put("mode","VIDEO"),RealtimeGrantAdmissionController.Admission.class);
         assertThatThrownBy(() -> admission.consume(SECRET,grant,missingLight)).isInstanceOf(ResponseStatusException.class);
-        var valid = json.treeToValue(payload.put("lighting","DARK"),RealtimeGrantAdmissionController.Admission.class);
+        var valid = json.treeToValue(payload.put("lighting","DARK").put("framing","TILTED"),RealtimeGrantAdmissionController.Admission.class);
         assertThat(admission.consume(SECRET,grant,valid).accepted()).isTrue();
         var replay = json.treeToValue(payload.put("lighting","BRIGHT"),RealtimeGrantAdmissionController.Admission.class);
         assertThatThrownBy(() -> admission.consume(SECRET,grant,replay)).isInstanceOf(ResponseStatusException.class);
@@ -91,7 +91,7 @@ class LocalDiagnosisReservationTest extends PostgresIntegrationTest {
         var input = new com.fieldward.mentor.DiagnosisReports.Input("java-backend","测试",java.util.List.of(),"不应替换亮度提示");
         var event = new RealtimeInternalController.RecoverDiagnosis(owner,video,operation,"finish","report",input,epoch);
         var report = internal.recoverDiagnosis(SECRET,event);
-        assertThat(report.presentation()).contains("单帧亮度","整体偏暗");
+        assertThat(report.presentation()).contains("单帧亮度","整体偏暗","肩线","机位");
         assertThat(report.findings()).isEmpty();
         assertThat(db.queryForObject("SELECT input->>'presentationAdvice' FROM diagnosis_reports WHERE session_id=?",String.class,video))
                 .isEqualTo(report.presentation());

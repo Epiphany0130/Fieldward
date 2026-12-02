@@ -1,5 +1,7 @@
 import { PcmClient, makePcmCapture } from '../../realtime-service/browser-test/pcm-client.js'
 
+import { assessSnapshot } from './poseSnapshot.mjs'
+
 const WIDTH=32, HEIGHT=24
 
 export function classifyLighting(rgba) {
@@ -35,14 +37,27 @@ async function sampleLighting(stream, signal) {
       video.play().catch(reject)
     })
     if (signal.aborted || !video.videoWidth) throw Error('camera unavailable')
-    const canvas=document.createElement('canvas')
-    canvas.width=WIDTH
-    canvas.height=HEIGHT
-    const context=canvas.getContext('2d')
+    const frame=document.createElement('canvas'), light=document.createElement('canvas')
+    const scale=Math.min(1,640/Math.max(video.videoWidth,video.videoHeight))
+    frame.width=Math.max(1,Math.round(video.videoWidth*scale))
+    frame.height=Math.max(1,Math.round(video.videoHeight*scale))
+    light.width=WIDTH
+    light.height=HEIGHT
     try {
-      context.drawImage(video,0,0,WIDTH,HEIGHT)
-      return classifyLighting(context.getImageData(0,0,WIDTH,HEIGHT).data)
-    } finally { canvas.width=0; canvas.height=0 }
+      frame.getContext('2d').drawImage(video,0,0,frame.width,frame.height)
+      stream.getVideoTracks().forEach(track=>track.stop())
+      const context=light.getContext('2d')
+      context.drawImage(frame,0,0,WIDTH,HEIGHT)
+      const lighting=classifyLighting(context.getImageData(0,0,WIDTH,HEIGHT).data)
+      let snapshot
+      try { snapshot=await createImageBitmap(frame) }
+      catch { return {lighting,framing:'UNASSESSED'} }
+      frame.width=0
+      return {lighting,framing:await assessSnapshot(snapshot,signal)}
+    } finally {
+      frame.width=0; frame.height=0
+      light.width=0; light.height=0
+    }
   } finally {
     signal.removeEventListener('abort',cancel)
     if (callback!==undefined) video.cancelVideoFrameCallback(callback)

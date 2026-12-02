@@ -126,7 +126,7 @@ onBeforeUnmount(() => {
 
 <template>
   <p>本地面试练习使用麦克风和合成提示音，根据回答时长选择追问。请使用测试账号，完成后会结算预留的测试积分。</p>
-  <p v-if="mode==='VIDEO'">视频模式会在设备上采样一帧后关闭摄像头，面经会根据整体和中央亮度给出照明建议。</p>
+  <p v-if="mode==='VIDEO'">浏览器在本机采样一帧后关闭摄像头，只发送亮度和肩部构图分类。请单人正对镜头，头部和双肩入镜。无法可靠识别时，面经会显示“肩部构图未评估”。这些建议不计入能力或岗位匹配。</p>
   <p v-if="question">{{ question }}</p>
   <p role="status">{{ status }}</p>
   <CallCreditStatus v-if="account && phase!=='idle' && phase!=='starting' && phase!=='finishing'" :owner="account.id" stage="INTERVIEW" />
