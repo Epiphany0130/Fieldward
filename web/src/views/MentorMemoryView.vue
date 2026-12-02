@@ -2,17 +2,15 @@
 import { onMounted, ref, shallowRef } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ApiError, api, errorMessage } from '../api'
-import type { MentorLibrary } from '../mentor'
+import type { MentorMaterials } from '../mentor'
 import { account, forgetSession } from '../session'
 
-type Section = 'notes' | 'resumes' | 'files'
-const titles: Record<Section, string> = { notes: '长期记忆', resumes: '简历版本', files: '资料文件' }
-const categories = { NOTE: '笔记', GOAL: '求职目标', EXPERIENCE: '经历自述', PREFERENCE: '偏好' }
-const cursors: Record<Section, string> = { notes: 'beforeNote', resumes: 'beforeResume', files: 'beforeFile' }
+type Section = 'resumes' | 'files'
+const titles: Record<Section, string> = { resumes: '简历版本', files: '资料文件' }
+const cursors: Record<Section, string> = { resumes: 'beforeResume', files: 'beforeFile' }
 const router = useRouter()
-const section = ref<Section>('notes')
-const library = ref<MentorLibrary>()
-const note = ref('')
+const section = ref<Section>('files')
+const library = ref<MentorMaterials>()
 const upload = shallowRef<File>()
 const picker = ref<HTMLInputElement>()
 const busy = ref(false)
@@ -41,7 +39,7 @@ async function handle(work: () => Promise<void>) {
 }
 
 async function read(query = '') {
-  const result = await api<MentorLibrary>(`/mentor/memory${query}`)
+  const result = await api<MentorMaterials>(`/mentor/materials${query}`)
   if (result.accountId !== account.value?.id) throw new ApiError(403, '登录账号已变更，请刷新页面。')
   return result
 }
@@ -57,21 +55,8 @@ function more() {
   if (!page || !cursor) return
   void handle(async () => {
     const next = await read(`?${cursors[key]}=${encodeURIComponent(cursor)}`)
-    if (key === 'notes') page.notes = { ...next.notes, items: [...page.notes.items, ...next.notes.items] }
     if (key === 'resumes') page.resumes = { ...next.resumes, items: [...page.resumes.items, ...next.resumes.items] }
     if (key === 'files') page.files = { ...next.files, items: [...page.files.items, ...next.files.items] }
-  })
-}
-
-function saveNote() {
-  const body = note.value.trim()
-  const accountId = account.value?.id
-  if (!body || !accountId) return
-  void handle(async () => {
-    await api('/mentor/memory/notes', 'POST', { accountId, body })
-    note.value = ''
-    library.value = await read()
-    feedback.value = '已存入共享记忆。'
   })
 }
 
@@ -104,11 +89,7 @@ function saveFile() {
   })
 }
 
-function origin(item: MentorLibrary['notes']['items'][number]) {
-  return item.sideTitle ? `旁聊 · ${item.sideTitle}` : item.sourceTurnId ? '主对话' : '手动保存'
-}
-
-function readingStatus(item: { readable: boolean; ocrStatus: MentorLibrary['resumes']['items'][number]['ocrStatus'] }) {
+function readingStatus(item: { readable: boolean; ocrStatus: MentorMaterials['resumes']['items'][number]['ocrStatus'] }) {
   if (item.ocrStatus === 'READY') return '已识别扫描正文'
   if (item.readable) return ''
   if (item.ocrStatus === 'PROCESSING') return '正在识别扫描正文'
@@ -123,41 +104,21 @@ onMounted(load)
   <main id="main" tabindex="-1" class="page library">
     <header class="library-heading">
       <RouterLink :to="{ name: 'workspace' }">返回工作台</RouterLink>
-      <h1>Mentor 记忆库</h1>
-      <p>主对话和旁聊共用这份资料。你可以保存需要长期参考的信息，并核对简历版本和原件。</p>
+      <h1>我的资料</h1>
+      <p>查看已提交的简历版本和上传的求职资料。</p>
     </header>
     <section class="surface library-panel" :aria-busy="busy">
-      <nav class="library-nav" aria-label="记忆库分类">
+      <nav class="library-nav" aria-label="资料分类">
         <button v-for="(label, key) in titles" :key="key" type="button" class="button button-quiet"
                 :aria-pressed="section === key" @click="section = key; message = ''; feedback = ''">{{ label }}</button>
       </nav>
       <div class="library-content">
         <p v-if="message" class="notice notice-error" role="alert">{{ message }}</p>
         <p v-if="feedback" class="notice notice-success" role="status">{{ feedback }}</p>
-        <p v-if="!library && busy" role="status">正在读取记忆库…</p>
+        <p v-if="!library && busy" role="status">正在读取资料…</p>
         <button v-else-if="!library" class="button button-quiet" type="button" @click="load">重试加载</button>
         <template v-else>
-          <div v-if="section === 'notes'" class="library-section">
-            <form class="library-form" @submit.prevent="saveNote">
-              <label for="memory-note">手动保存记忆</label>
-              <textarea id="memory-note" v-model="note" rows="3" maxlength="1000"
-                        placeholder="例如：我的目标改为杭州的 Java 后端实习。" :disabled="busy"></textarea>
-              <button class="button button-primary" :disabled="busy || !note.trim()" type="submit">保存记忆</button>
-            </form>
-            <p v-if="!library.notes.items.length" class="library-empty">还没有长期记忆。你可以在对话中告诉 Mentor 要记住什么。</p>
-            <ol v-else class="library-list">
-              <li v-for="item in library.notes.items" :key="item.id">
-                <p class="library-meta">
-                  <strong>{{ categories[item.category] }}</strong>
-                  <RouterLink v-if="item.sideId" :to="{ name: 'workspace', query: { side: item.sideId } }">{{ origin(item) }}</RouterLink>
-                  <span v-else>{{ origin(item) }}</span>
-                  <time :datetime="item.createdAt">{{ dates.format(new Date(item.createdAt)) }}</time>
-                </p>
-                <p class="note-content">{{ item.body }}</p>
-              </li>
-            </ol>
-          </div>
-          <div v-else-if="section === 'resumes'" class="library-section">
+          <div v-if="section === 'resumes'" class="library-section">
             <ol class="library-list">
               <li v-for="item in library.resumes.items" :key="item.version" class="library-file">
                 <div>
@@ -215,13 +176,11 @@ onMounted(load)
 .library-content { padding: clamp(.8rem, 3vw, 1.3rem); }
 .library-form { display: grid; gap: .55rem; padding-bottom: .9rem; border-bottom: 1px solid var(--outline); }
 .library-form label { font-weight: 650; }
-.library-form textarea { padding: .65rem; border: 1px solid var(--outline); border-radius: .45rem; resize: vertical; }
 .library-form input { max-width: 100%; }
 .library-form button, .more { justify-self: start; }
 .library-list { display: grid; gap: .7rem; padding: 0; margin: 0; list-style: none; }
 .library-list li { min-width: 0; padding: .75rem .85rem; border: 1px solid var(--outline); border-radius: .6rem; overflow-wrap: anywhere; }
 .library-meta { display: flex; flex-wrap: wrap; gap: .35rem .75rem; font-size: .85rem; }
-.note-content { margin-top: .35rem; line-height: 1.65; white-space: pre-wrap; }
 .library-file { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .55rem 1rem; }
 .library-file nav { display: flex; flex-wrap: wrap; gap: .6rem; }
 </style>

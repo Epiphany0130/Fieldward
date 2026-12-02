@@ -67,12 +67,11 @@ class MentorMemory {
         return id;
     }
 
-    Library library(long accountId, Long beforeNote, Long beforeResume, Long beforeFile) {
+    Materials materials(long accountId, Long beforeResume, Long beforeFile) {
         long id = conversation(accountId);
-        var notes = memory.notes(id, beforeNote, PAGE_SIZE + 1);
         var versions = resumes.catalog(id, beforeResume, PAGE_SIZE + 1);
         var files = memory.files(id, beforeFile, PAGE_SIZE + 1);
-        return new Library(Long.toString(accountId), page(notes, MentorMemoryMapper.Note::id),
+        return new Materials(Long.toString(accountId),
                 page(versions, item -> Long.toString(item.version())), page(files, MentorMemoryMapper.FileInfo::id));
     }
 
@@ -245,7 +244,7 @@ class MentorMemory {
     record Source(String id, String label, String href, String excerpt) {}
     record Context(String prompt, List<Source> sources, Set<MentorProvenance.Reference> references) {}
     record Page<T>(List<T> items, String nextBefore) {}
-    record Library(String accountId, Page<MentorMemoryMapper.Note> notes, Page<MentorResumeMapper.Item> resumes,
+    record Materials(String accountId, Page<MentorResumeMapper.Item> resumes,
                    Page<MentorMemoryMapper.FileInfo> files) {}
     record Excerpt(String id, String label, String text) {}
     record VersionRef(long version, String fileName, boolean readable) {}

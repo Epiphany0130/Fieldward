@@ -263,6 +263,10 @@ class MentorTurns {
         return mapper.sideByTitle(conversation, cleaned);
     }
 
+    void requireThread(long accountId, Long side) {
+        requireSide(requireConversation(mapper.findConversation(accountId)),side);
+    }
+
     private void requireSide(long conversation, Long side) {
         if (side != null && mapper.findSide(conversation, side) == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到该旁聊");

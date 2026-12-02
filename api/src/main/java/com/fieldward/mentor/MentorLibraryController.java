@@ -41,19 +41,11 @@ class MentorLibraryController {
         this.turns = turns;
     }
 
-    @GetMapping("/memory")
-    MentorMemory.Library library(@AuthenticationPrincipal AccountPrincipal student,
-                                @RequestParam(required = false) @Positive Long beforeNote,
+    @GetMapping("/materials")
+    MentorMemory.Materials materials(@AuthenticationPrincipal AccountPrincipal student,
                                 @RequestParam(required = false) @Positive Long beforeResume,
                                 @RequestParam(required = false) @Positive Long beforeFile) {
-        return memory.library(student.accountId(), beforeNote, beforeResume, beforeFile);
-    }
-
-    @PostMapping("/memory/notes")
-    ResponseEntity<Void> note(@AuthenticationPrincipal AccountPrincipal student, @RequestBody @Valid MemoryNote input) {
-        requireAccount(student, input.accountId());
-        memory.remember(student.accountId(), input.body());
-        return ResponseEntity.noContent().build();
+        return memory.materials(student.accountId(), beforeResume, beforeFile);
     }
 
     @GetMapping("/side-chats")
@@ -109,5 +101,4 @@ class MentorLibraryController {
 
     record SideList(String accountId, List<MentorTurnMapper.Side> sides) {}
     record NewSide(@NotBlank @Pattern(regexp = "[0-9]{1,19}") String accountId, @NotBlank @Size(max = 80) String title) {}
-    record MemoryNote(@NotBlank @Pattern(regexp = "[0-9]{1,19}") String accountId, @NotBlank @Size(max = 1000) String body) {}
 }

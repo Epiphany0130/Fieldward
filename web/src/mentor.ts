@@ -29,16 +29,6 @@ export interface SideChat {
   verificationId: string | null
 }
 
-export interface MemoryNote {
-  id: string
-  category: 'GOAL' | 'EXPERIENCE' | 'PREFERENCE' | 'NOTE'
-  body: string
-  createdAt: string
-  sourceTurnId: string | null
-  sideId: string | null
-  sideTitle: string | null
-}
-
 export interface MemoryResume {
   version: number
   submittedAt: string
@@ -60,9 +50,8 @@ export interface MemoryPage<T> {
   nextBefore: string | null
 }
 
-export interface MentorLibrary {
+export interface MentorMaterials {
   accountId: string
-  notes: MemoryPage<MemoryNote>
   resumes: MemoryPage<MemoryResume>
   files: MemoryPage<MemoryFile>
 }
@@ -84,6 +73,7 @@ export interface StudentMessage {
 type MentorEvent =
   | { name: 'turn' | 'done' | 'interrupted'; turn: MentorTurn }
   | { name: 'delta'; text: string }
+  | { name: 'notice'; text: string }
 
 function readEvent(frame: string): MentorEvent | null {
   let name = ''
@@ -93,7 +83,7 @@ function readEvent(frame: string): MentorEvent | null {
     if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
   }
   if (!data.length) return null
-  if (name === 'delta') return { name, text: JSON.parse(data.join('\n')).text }
+  if (name === 'delta' || name === 'notice') return { name, text: JSON.parse(data.join('\n')).text }
   if (name === 'turn' || name === 'done' || name === 'interrupted') {
     return { name, turn: JSON.parse(data.join('\n')) }
   }
@@ -120,7 +110,7 @@ export async function streamMentor(accountId: string, sideId: string | null, mes
         buffer = buffer.slice(separator.index + separator[0].length)
         if (!event) continue
         receive(event)
-        if (event.name === 'done' || event.name === 'interrupted') return
+        if (event.name === 'done' || event.name === 'interrupted' || event.name === 'notice') return
       }
       if (done || buffer.length > 96000) {
         throw new ApiError(0, '连接已中断，可以重试这条消息。')

@@ -35,6 +35,65 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
     @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean MentorTurns turns;
 
+    @Test void privateMemoryCannotBeBrowsedOrWrittenButOwnedSourceMaterialsRemainAvailable() throws Exception {
+        var fixture = fixture();
+        var other = fixture();
+        db.update("INSERT INTO mentor_memory_notes(conversation_id,category,body) VALUES (?,'NOTE','private-memory-marker')",fixture.conversation());
+        long file = db.queryForObject("""
+                INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes)
+                VALUES (?,?,'owned.pdf','application/pdf',?,'fixture',?) RETURNING id
+                """,Long.class,fixture.conversation(),UUID.randomUUID(),"a".repeat(64),new byte[]{65});
+        var client = login(fixture.email());
+        var token = csrf(client);
+        var old = client.send(HttpRequest.newBuilder(uri("/api/mentor/memory?beforeNote=10000")).GET().build(),HttpResponse.BodyHandlers.ofString());
+        assertThat(old.statusCode()).isEqualTo(404);
+        assertThat(old.body()).doesNotContain("private-memory-marker");
+        var write = client.send(HttpRequest.newBuilder(uri("/api/mentor/memory/notes")).header("Content-Type","application/json")
+                .header(token.header(),token.value()).POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(
+                    java.util.Map.of("accountId",Long.toString(fixture.account()),"body","attempted-write")))).build(),HttpResponse.BodyHandlers.ofString());
+        assertThat(write.statusCode()).isEqualTo(404);
+        assertThat(db.queryForList("SELECT body FROM mentor_memory_notes WHERE conversation_id=?",String.class,fixture.conversation()))
+                .containsExactly("private-memory-marker");
+        var materials = client.send(HttpRequest.newBuilder(uri("/api/mentor/materials")).GET().build(),HttpResponse.BodyHandlers.ofString());
+        assertThat(materials.statusCode()).isEqualTo(200);
+        assertThat(materials.body()).contains("owned.pdf","resumes","files").doesNotContain("private-memory-marker","notes","attempted-write");
+        assertThat(client.send(HttpRequest.newBuilder(uri("/api/mentor/files/"+file)).GET().build(),HttpResponse.BodyHandlers.ofString()).body()).isEqualTo("A");
+        var versions = client.send(HttpRequest.newBuilder(uri("/api/resume/versions")).GET().build(),HttpResponse.BodyHandlers.ofString());
+        assertThat(versions.statusCode()).isEqualTo(200);
+        String source = "/api/mentor/files/"+file;
+        db.update("""
+                INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt,sources)
+                VALUES (?,?,'参考资料','请看原件','COMPLETED',1,CAST(? AS jsonb))
+                """,fixture.conversation(),UUID.randomUUID(),json.writeValueAsString(java.util.List.of(
+                new MentorMemory.Source("S1","owned.pdf",source,"来自我上传的资料"))));
+        var history = client.send(HttpRequest.newBuilder(uri("/api/mentor/turns")).GET().build(),HttpResponse.BodyHandlers.ofString());
+        assertThat(history.statusCode()).isEqualTo(200);
+        assertThat(history.body()).contains(source,"来自我上传的资料").doesNotContain("private-memory-marker");
+        var otherClient = login(other.email());
+        assertThat(otherClient.send(HttpRequest.newBuilder(uri("/api/mentor/materials")).GET().build(),HttpResponse.BodyHandlers.ofString()).body()).doesNotContain("owned.pdf");
+        assertThat(otherClient.send(HttpRequest.newBuilder(uri("/api/mentor/files/"+file)).GET().build(),HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(404);
+    }
+
+    @Test void personalForgetRequestGetsAnHonestNoticeWithoutSavingItsContentsOrCallingTheModel() throws Exception {
+        var fixture = fixture();
+        var client = login(fixture.email());
+        var token = csrf(client);
+        long side = Long.parseLong(turns.createSide(fixture.account(),"学习").id());
+        for (String path : java.util.List.of("/api/mentor/turns","/api/mentor/turns?side="+side)) {
+            var request = HttpRequest.newBuilder(uri(path)).header("Content-Type","application/json")
+                    .header(token.header(),token.value()).POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(
+                        new MentorChatController.StudentMessage(Long.toString(fixture.account()),UUID.randomUUID(),"请忘记我之前说过的测试代号")))).build();
+            var response = client.send(request,HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            assertThat(response.body()).contains("event:notice","尚未开放","没有删除","长期记忆","原始对话","文件","简历版本","逐项确认")
+                    .doesNotContain("测试代号","event:turn");
+        }
+        assertThat(db.queryForObject("SELECT count(*) FROM mentor_turns WHERE conversation_id=?",Integer.class,fixture.conversation())).isZero();
+        assertThat(db.queryForObject("SELECT count(*) FROM mentor_forget_requests WHERE account_id=?",Integer.class,fixture.account())).isZero();
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=?",Integer.class,fixture.account())).isZero();
+        verify(model,never()).stream(anyList(),any(),any(),any());
+    }
+
     @Test void completedReplayRetainsTheSseProtocolOverHttp() throws Exception {
         var fixture = fixture();
         var requestId = UUID.randomUUID();

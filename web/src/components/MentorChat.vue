@@ -13,6 +13,7 @@ const loadingEarlier = ref(false)
 const ready = ref(false)
 const available = ref(false)
 const message = ref('')
+const capabilityNotice = ref('')
 const draft = ref('')
 const editSeed = ref<StudentMessage>()
 const syncing = ref(false)
@@ -102,6 +103,7 @@ async function syncHistory(watch = active.value?.requestId, before?: string) {
 async function send(input: StudentMessage) {
   if (busy.value || !ready.value || syncing.value) return
   message.value = ''
+  capabilityNotice.value = ''
   if (!turns.value.some(({ requestId }) => requestId === input.requestId)) pending.value = input
   currentRequest.value = input.requestId
   partial.value = ''
@@ -114,7 +116,10 @@ async function send(input: StudentMessage) {
     await streamMentor(props.accountId, props.sideId, input, controller.signal, (event) => {
       if (unmounted) return
       const shouldScroll = nearEnd()
-      if (event.name === 'delta') {
+      if (event.name === 'notice') {
+        capabilityNotice.value = event.text
+        pending.value = null
+      } else if (event.name === 'delta') {
         partial.value += event.text
       } else {
         merge([event.turn])
@@ -241,6 +246,7 @@ onBeforeUnmount(() => {
         </li>
       </ol>
     </div>
+    <p v-if="capabilityNotice" class="notice chat-notice" role="status">{{ capabilityNotice }}</p>
     <div v-if="message" class="chat-notice">
       <p class="notice notice-error" role="alert">{{ message }}</p>
       <button v-if="!busy" type="button" class="button button-quiet" @click="reloadHistory">重新加载对话</button>
