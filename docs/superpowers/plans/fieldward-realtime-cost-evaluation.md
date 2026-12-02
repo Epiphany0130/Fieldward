@@ -20,6 +20,16 @@
 | Google Gemini Live（Google Cloud） | [Live API](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/live-api)提供实时音视频接口；[Gemini 临时令牌文档](https://aistudio.google.com/docs/live-api/ephemeral-tokens)介绍客户端短期凭据，但属于 Gemini Developer API，不能假设与 Google Cloud 产品相同。浏览器、中文体验和地域/账号可用性均未实测。 | [Google Cloud 价格](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing)中 Gemini 3.8 Live 非全球区域每百万 token：输入文本 $0.75、图片/视频 $1、音频 $3；输出文本 $4.50、音频 $12。地区、计费版本及额外功能须以实际账号为准。 | [零留存文档](https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/zero-data-retention)说明启用会话恢复会缓存文本、视频、音频输入和输出最长 24 小时；要达成零留存须采取额外措施，包括不启用该功能。不能仅凭此断言其他缓存、日志或账号配置符合结束即清理。 |
 | OpenAI Realtime | [WebRTC 指南](https://developers.openai.com/api/docs/guides/voice-webrtc?voice-api=realtime)描述浏览器实时连接与服务端凭据方案；[模型页](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini)列出图片输入、音频输入输出，但不支持原生视频；可考虑将摄像头画面抽帧作为图片输入，抽帧频率、延迟、质量和费用须实测。中文语音质量、目标地区与实际账号可用性尚未验证。 | [官方价格](https://platform.openai.com/pricing/)公开标准费率中 `gpt-realtime-2.1-mini` 每百万 token：音频输入 $10、输出 $20；文本输入 $0.60、输出 $2.40；图片输入 $0.80。缓存、地区处理及其他服务另按适用条款计费。 | [数据控制](https://developers.openai.com/api/docs/guides/your-data)须按具体端点及账号配置核对，特别是滥用监控留存与合格的零数据留存条件；未验证账户是否符合结束即清理要求。 |
 
+### MiMo 中国大陆按量 API 留存与计费（公开资料复核于 2026-12-02）
+
+小米在 2026-07-07 生效的服务协议中规定了中国大陆受托处理个人信息的规则。数据保护条款 4.4 约定，在服务到期、约定目的达成或客户提出要求中最早的一项发生后，小米会在合理时间内停止处理或彻底删除个人信息，法律禁止时除外。11 月 4 日生效的开放平台隐私政策明确覆盖文本、图像、视频和音频输入，按处理目的和法律需要确定保存期，满足条件后删除或匿名化。其训练同意条款明确针对用户提供的文本。这两份文件均未给出在线推理中原始音频、摄像头帧、生成语音或完整转写的最长保存时间，也未承诺每次对话结束即清除。项目的零留存要求仍待账号级证据。[服务协议](https://mimo.mi.com/docs/quick-start/terms/user-agreement) · [开放平台隐私政策](https://privacy.mi.com/XiaomiMiMoPlatform/zh_CN)
+
+对异步 Batch API，官方明确给出输入和结果文件默认保存 30 天的期限。若把含媒体或完整逐字稿的材料提交为批量文件，该默认配置无法满足会话结束即清除的要求。30 天这一期限仅适用于批量文件。[Batch API 文件保留说明](https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/text-generation/batch-api)
+
+11 月 18 日更新的国内按量价目表维持下文所用的 Pro 在线标准价。已测试的语音合成模型 `mimo-v2.5-tts` 列为限时免费，活动结束日期和后续单价未列明。独立识别模型 `mimo-v2.5-asr` 按输入音频每小时 ¥0.50 计费，精确到秒。下文音频理解探针调用的是 Pro，应按对应模型核算。活动赠金用于抵扣符合条件的按量调用，例如符合邀请活动条件的中国大陆账号可获 ¥10 体验金，活动 FAQ 注明到账后 40 天有效。成本测算应分别列出标准金额与实际核销额。[官方按量价目表](https://mimo.mi.com/docs/zh-CN/price/pay-as-you-go) · [赠金条件及有效期](https://mimo.mi.com/docs/zh-CN/quick-start/faq/promotions)
+
+账号验收还缺两项证据。一是小米对该账号及所用模型的书面留存说明，逐项覆盖音频、图像帧、生成语音和完整转写，并说明正常结束、异常中断和超时后，缓存、审核日志与备份中是否仍有内容、何时清除、如何核验。二是合成试用所在 UTC 日期的账号用量与账单，需核对币种、模型、原价、折扣、赠金核销和实付，同时识别同日其他调用。本次仅核对公开材料。[小米隐私支持](https://privacy.mi.com/support/) · [日账单字段](https://mimo.mi.com/docs/zh-CN/api/asset/daily-bill-get)
+
 ## 实测记录与成本计算
 
 2026-11-30 使用原始工作区已配置的密钥，经官方按量端点各发送一次合成测试，未发送个人数据；单次耗时仅供参考。`mimo-v2.5-tts` 对短句返回成功，耗时 3.10 秒，输出 WAV 为单声道、16 位 PCM、24 kHz，时长 1.92 秒；响应报告输入 128 token（缓存 121）、输出 14 token。`mimo-v2.6-pro` 接受 1 秒、16 kHz 单声道合成正弦波 WAV 并返回成功，耗时 5.13 秒，报告输入 23 token（音频 7）、输出 128 token（全部为推理 token）；可见回答为空，因此未证明声音理解或中文语音识别效果。此次测试证明这两个请求可获得成功响应，不证明连续双向会话、实际账单或其他账号权限。音频输入格式见[官方文档](https://mimo.mi.com/docs/en-US/quick-start/usage-guide/multimodal-understanding/audio-understanding)。
