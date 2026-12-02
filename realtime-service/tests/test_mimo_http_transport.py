@@ -75,8 +75,15 @@ class TransportTest(unittest.TestCase):
 
     def test_cancel_stalled_close_response(self):
         cancelled = threading.Event()
-        threading.Timer(.1, cancelled.set).start()
-        start = time.monotonic()
+        read_started = threading.Event()
+        cancelled_at = []
+
+        def cancel_during_read():
+            if read_started.wait(2):
+                cancelled_at.append(time.monotonic())
+                cancelled.set()
+        canceller = threading.Thread(target=cancel_during_read, daemon=True)
+        canceller.start()
         read_finished = threading.Event()
         original_read = http.client.HTTPResponse.read
         real_thread = threading.Thread
@@ -87,13 +94,15 @@ class TransportTest(unittest.TestCase):
                 workers.append(worker)
             return worker
         def tracked_read(response, *args, **kwargs):
+            read_started.set()
             try:
                 return original_read(response, *args, **kwargs)
             finally:
                 read_finished.set()
         with patch.object(http.client.HTTPResponse, 'read', tracked_read), patch('mimo_http_transport.threading.Thread', side_effect=capture_thread):
             with self.assertRaises(InterruptedError): self.transport('/stall-body')({}, 2, cancelled)
-            self.assertLess(time.monotonic() - start, .7)
+            canceller.join(.5)
+            self.assertLess(time.monotonic() - cancelled_at[0], .7)
             self.assertTrue(read_finished.wait(.5), 'response read did not unblock')
             self.assertEqual(len(workers), 1)
             workers[0].join(.5)
