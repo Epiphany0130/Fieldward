@@ -1,5 +1,7 @@
 import os
+import sqlite3
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -18,6 +20,71 @@ class Api:
 
 
 class RecoveryTest(unittest.TestCase):
+    def test_expired_report_is_scrubbed_before_retry_without_losing_cancellation_identity(self):
+        class Offline(Api):
+            def recover_diagnosis(self, *args):
+                raise AssertionError('expired report must never be transmitted')
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            store = DiagnosisRecovery(path)
+            session, operation = str(uuid.uuid4()), str(uuid.uuid4())
+            store.remember(3, session, operation)
+            report = {'directionId': 'java', 'summary': 'temporary_private_highlight',
+                      'findings': [], 'presentationAdvice': None}
+            store.stage_report(operation, 'finish', 'event', 1, report)
+            expires = store.db.execute('SELECT expires_at FROM staged').fetchone()[0]
+            self.assertAlmostEqual(expires - time.time(), 86400, delta=3)
+            with store.db:
+                store.db.execute('UPDATE staged SET expires_at=1')
+            store.close()
+            store = DiagnosisRecovery(path)
+            self.assertEqual(store.db.execute('SELECT count(*) FROM staged').fetchone()[0], 0)
+            api = Offline()
+            api.fail = True
+            self.assertFalse(store.retry_pending(api))
+            self.assertEqual(api.calls, [(3,session,operation)])
+            api.fail = False
+            self.assertTrue(store.retry_pending(api))
+            store.close()
+            with open(path, 'rb') as database:
+                self.assertNotIn(b'temporary_private_highlight', database.read())
+
+    def test_legacy_report_without_age_is_scrubbed_but_operation_is_reconciled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'outbox')
+            operation, session = str(uuid.uuid4()), str(uuid.uuid4())
+            with sqlite3.connect(path) as legacy:
+                legacy.execute('CREATE TABLE pending (operation TEXT PRIMARY KEY, account INTEGER, session TEXT)')
+                legacy.execute('CREATE TABLE staged (operation TEXT PRIMARY KEY, request TEXT, event TEXT, epoch INTEGER, report TEXT)')
+                legacy.execute('INSERT INTO pending VALUES (?,3,?)', (operation, session))
+                legacy.execute("INSERT INTO staged VALUES (?,'req','event',0,'legacy_transient_text')", (operation,))
+            legacy.close()
+            recovery = DiagnosisRecovery(path)
+            api = Api()
+            self.assertTrue(recovery.retry_pending(api))
+            self.assertEqual(api.calls, [(3, session, operation)])
+            recovery.close()
+            with open(path, 'rb') as database:
+                self.assertNotIn(b'legacy_transient_text', database.read())
+
+    def test_live_retry_purges_expired_payload_and_duplicate_stage_keeps_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = DiagnosisRecovery(os.path.join(directory, 'outbox'))
+            operation, session = str(uuid.uuid4()), str(uuid.uuid4())
+            recovery.remember(3, session, operation)
+            report = {'directionId': 'java', 'summary': 'brief', 'findings': [], 'presentationAdvice': None}
+            recovery.stage_report(operation, 'finish', 'event', 1, report)
+            with recovery.db:
+                recovery.db.execute('UPDATE staged SET expires_at=1')
+            recovery.stage_report(operation, 'finish', 'event', 1, report)
+            self.assertEqual(recovery.db.execute('SELECT expires_at FROM staged').fetchone()[0], 1)
+            recovery.defer_staged(operation)
+            api = Api()
+            self.assertTrue(recovery.retry_pending(api))
+            self.assertEqual(api.calls, [(3, session, operation)])
+            self.assertEqual(recovery.db.execute('SELECT count(*) FROM staged').fetchone()[0], 0)
+            recovery.close()
+
     def test_staged_report_rejects_nested_raw_data_in_field_values(self):
         with tempfile.TemporaryDirectory() as directory:
             store = DiagnosisRecovery(os.path.join(directory, 'outbox'))

@@ -2,7 +2,8 @@
 
 Only the report fields required for completion are staged; media and full
 transcripts are never stored. Confirmed completion or authoritative terminal
-rejection removes the staged report; transient failures retain it for retry.
+rejection removes the staged report; transient failures retain it for retry for up to 24 hours. Startup and retry
+sweep expired text while preserving the identifiers needed for reconciliation.
 """
 import fcntl
 import json
@@ -16,6 +17,7 @@ from urllib.error import HTTPError
 
 class DiagnosisRecovery:
     MAX_PROVIDER_CALLS = 10000
+    REPORT_TTL_SECONDS = 24 * 60 * 60
     def __init__(self, path):
         directory = os.path.dirname(os.path.abspath(path))
         info = os.stat(directory, follow_symlinks=False)
@@ -38,9 +40,14 @@ class DiagnosisRecovery:
             self.db = sqlite3.connect(path, check_same_thread=False)
             self.db.execute('PRAGMA secure_delete=ON')
             self.db.execute('CREATE TABLE IF NOT EXISTS pending (operation TEXT PRIMARY KEY, account INTEGER NOT NULL, session TEXT NOT NULL)')
-            self.db.execute('CREATE TABLE IF NOT EXISTS staged (operation TEXT PRIMARY KEY, request TEXT NOT NULL, event TEXT NOT NULL, epoch INTEGER NOT NULL, report TEXT NOT NULL)')
             with self.db:
                 self.db.execute('BEGIN IMMEDIATE')
+                self.db.execute('CREATE TABLE IF NOT EXISTS staged (operation TEXT PRIMARY KEY, request TEXT NOT NULL, event TEXT NOT NULL, epoch INTEGER NOT NULL, report TEXT NOT NULL, expires_at INTEGER NOT NULL)')
+                if 'expires_at' not in {row[1] for row in self.db.execute('PRAGMA table_info(staged)')}:
+                    # Old outboxes have no creation time. Drop their report text while preserving
+                    # the pending operation identity for authoritative Java reconciliation.
+                    self.db.execute('ALTER TABLE staged ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0')
+                self._expire_reports()
                 self.db.execute("CREATE TABLE IF NOT EXISTS provider_usage (id TEXT PRIMARY KEY, model TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'UNKNOWN', prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER)")
                 columns = {row[1] for row in self.db.execute('PRAGMA table_info(provider_usage)')}
                 current = {'id', 'model', 'status', 'prompt_tokens', 'completion_tokens', 'total_tokens'}
@@ -103,7 +110,10 @@ class DiagnosisRecovery:
             values = (request, event, epoch, encoded)
             if existing is not None and existing != values:
                 raise ValueError('staged report conflict')
-            self.db.execute('INSERT OR IGNORE INTO staged VALUES (?,?,?,?,?)', (operation, *values))
+            self.db.execute("""INSERT OR IGNORE INTO staged
+                (operation,request,event,epoch,report,expires_at)
+                VALUES (?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER)+?)""",
+                (operation, *values, self.REPORT_TTL_SECONDS))
 
     def defer_staged(self, operation):
         operation = str(uuid.UUID(operation))
@@ -159,8 +169,12 @@ class DiagnosisRecovery:
             for record in normalized:
                 self.db.execute("DELETE FROM provider_usage WHERE id=? AND status='KNOWN'", (record[0],))
 
+    def _expire_reports(self):
+        self.db.execute("DELETE FROM staged WHERE expires_at <= CAST(strftime('%s','now') AS INTEGER)")
+
     def retry_pending(self, api):
-        with self.lock:
+        with self.lock, self.db:
+            self._expire_reports()
             rows = [row for row in self.db.execute('SELECT p.account,p.session,p.operation,s.request,s.event,s.epoch,s.report FROM pending p LEFT JOIN staged s ON s.operation=p.operation')
                     if row[2] in self.recoverable]
         for account, session, operation, request, event, epoch, report in rows:

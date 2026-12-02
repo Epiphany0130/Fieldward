@@ -45,7 +45,12 @@ class RealtimeController {
     record Start(@NotBlank String purpose, @NotBlank String mode, @NotBlank @Size(max=150) String requestId, @Size(max=150) String directionId, Long resumeVersion, Long jobVersion, String accountId) {
         Start(String purpose,String mode,String requestId,String directionId) { this(purpose,mode,requestId,directionId,null,null,null); }
     }
-    record Checkpoint(@PositiveOrZero int revision, @NotNull @Size(max=600) String summary) {}
+    enum ProgressStage {
+        ANSWER_RECEIVED("已收到本轮回答"), FOLLOW_UP_PENDING("等待下一轮追问");
+        final String label;
+        ProgressStage(String label) { this.label = label; }
+    }
+    record Checkpoint(@PositiveOrZero int revision, @NotNull ProgressStage stage) {}
     record Finish(@NotBlank @Size(max=150) String requestId) {}
     record Grant(String token) {}
     record AccountBinding(@NotBlank String accountId) {}
@@ -93,7 +98,7 @@ class RealtimeController {
     @GetMapping("/{id}")
     RealtimeSessionService.SessionView get(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id) { return sessions.get(account.accountId(), id); }
     @PostMapping("/{id}/checkpoint")
-    RealtimeSessionService.SessionView checkpoint(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody Checkpoint input) { requireEnabled(); return sessions.checkpoint(account.accountId(), id, input.revision(), input.summary()); }
+    RealtimeSessionService.SessionView checkpoint(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody Checkpoint input) { requireEnabled(); return sessions.checkpoint(account.accountId(), id, input.revision(), input.stage().label); }
     @PostMapping("/{id}/resume")
     RealtimeSessionService.SessionView resume(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id) { requireEnabled(); return sessions.resume(account.accountId(), id); }
     @PostMapping("/{id}/finish")
