@@ -295,10 +295,10 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
         <p v-if="analyzing === job.id">正在分析综合匹配…</p>
         <p v-if="failedAnalyses[job.id]" role="alert">{{ failedAnalyses[job.id] }}</p>
         <button v-if="failedAnalyses[job.id]" type="button" :disabled="analyzing !== null" @click="retryAnalysis({ job, match })">重试分析</button>
-        <div v-if="analyses[job.id]">
-          <p v-for="finding in analyses[job.id].findings" :key="finding.requirement">{{ finding.requirement }} · {{ ({ SUPPORTED: 'AI 关联通过证据，关联待核验', SELF_REPORTED: '简历自述，待验证', PENDING: '待验证', MISSING: '暂无依据' } as Record<string,string>)[finding.status] }}<span v-if="finding.evidenceIds.length"> · {{ finding.status === 'SUPPORTED' ? '通过证据' : '尚需练习的核验证据' }} <a v-for="id in finding.evidenceIds" :key="id" :href="`/api/jobs/personal-analysis/evidence/${id}`" target="_blank" rel="noopener noreferrer">{{ id }} </a></span><span v-if="finding.resumeQuote"> · 简历原文：{{ finding.resumeQuote }}</span></p>
-        </div>
       </template>
+      <div v-if="match.status !== 'DIAGNOSIS_REQUIRED' && analyses[job.id]">
+        <p v-for="finding in analyses[job.id].findings" :key="finding.requirement">{{ finding.requirement }} · {{ ({ SUPPORTED: 'AI 关联通过证据，关联待核验', SELF_REPORTED: '简历自述，待验证', PENDING: '待验证', MISSING: '暂无依据' } as Record<string,string>)[finding.status] }}<span v-if="finding.evidenceIds.length"> · {{ finding.status === 'SUPPORTED' ? '通过证据' : '尚需练习的核验证据' }} <a v-for="id in finding.evidenceIds" :key="id" :href="`/api/jobs/personal-analysis/evidence/${id}`" target="_blank" rel="noopener noreferrer">{{ id }} </a></span><span v-if="finding.resumeQuote"> · 简历原文：{{ finding.resumeQuote }}</span></p>
+      </div>
       <p>来源地点：{{ sourceDetails(job.sourceId, job.requirements).locations }}</p>
       <p>来源薪酬字段：{{ sourceDetails(job.sourceId, job.requirements).compensation }}</p>
       <p>岗位可能包含中国以外的地点；请在来源页面核对地点和薪酬。</p>

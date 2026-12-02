@@ -49,4 +49,30 @@ await withSignedInChrome(async ({browser,base,until}) => {
   const [first,second] = evidence.rows.map(row => row.supported[0][1])
   assert(first>0 && first===second)
   process.stdout.write('evidence '+first+'\n')
+
+  // Exercise read-only cached findings after all latency measurements are complete.
+  await browser.evaluate(`{
+    const request = window.fetch.bind(window)
+    window.fetch = (input, init) => {
+      const pathname = new URL(input instanceof Request ? input.url : input, location.href).pathname
+      if (pathname === '/api/jobs/personal-analysis/options') {
+        window.observedOptions = window.fixtureOptions
+        return Promise.resolve(window.observedOptions === 'zero'
+          ? Response.json({dailyLimit:0,globalDailyLimit:0,pointsPerAnalysis:0})
+          : new Response(null,{status:503}))
+      }
+      return request(input,init)
+    }
+  }`)
+  const supported = {}
+  for (const scenario of ['zero','unavailable']) {
+    await browser.evaluate(`window.fixtureOptions=${JSON.stringify(scenario)}; document.querySelector('article a[href^="/workspace/interview?"]').click()`)
+    await until('interview setup', () => browser.evaluate('location.pathname === "/workspace/interview" && !document.querySelector(".jobs-page")'))
+    await browser.evaluate('history.back()')
+    await until('options '+scenario, async () => (await browser.evaluate('window.observedOptions')) === scenario)
+    const cached = await visible('cached scores '+scenario,[['Fixture A',100],['Fixture B',50]])
+    supported[scenario] = cached.rows.map(row => row.supported)
+  }
+  const expected = [[['Python',first]],[['Python',first]]]
+  assert.deepEqual(supported, {zero:expected,unavailable:expected}, 'cached scores must retain their supporting evidence')
 })
