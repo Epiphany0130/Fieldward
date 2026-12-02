@@ -22,7 +22,7 @@ export function createProductDiagnosis({ port, getAccount, onState, pcm, post = 
     controller = undefined
     onState('已断开', false)
   }
-  async function start(directionId) {
+  async function start(directionId, resumeSessionId) {
     const accountId = getAccount()
     if (!port || !accountId || !directionId || controller || pending.has(accountId)) return
     const epoch = ++generation
@@ -30,7 +30,7 @@ export function createProductDiagnosis({ port, getAccount, onState, pcm, post = 
     pending.add(accountId)
     onState('连接中', false)
     try {
-      const result = await startIntentDiagnosis({ port, post, pcm, accountId, directionId,
+      const result = await startIntentDiagnosis({ port, post, pcm, accountId, directionId, resumeSessionId,
         signal: controller.signal, isCurrent: () => getAccount() === accountId })
       if (generation !== epoch || getAccount() !== accountId) { result.stop(); return }
       connection = result
@@ -60,10 +60,10 @@ async function readSessionAccount() {
   return (await response.json()).id
 }
 
-export function browserDiagnosis({ port, getAccount, onState, onInvalidated, onCompleted, verifyAccount = readSessionAccount }) {
+export function browserDiagnosis({ port, getAccount, onState, onInvalidated, onCompleted, onQuestion, verifyAccount = readSessionAccount }) {
   let connected = false
   const pcm = browserPhone({
-    onCompleted,
+    onCompleted, onQuestion, onTurnComplete: onQuestion,
     onPlaybackError: () => onState('浏览器阻止了音频播放。', true),
     onStatus(text) {
       if (!connected) return
@@ -106,9 +106,9 @@ export function browserDiagnosis({ port, getAccount, onState, onInvalidated, onC
     }
   }
   return { stop,
-    async start(directionId) {
+    async start(directionId, resumeSessionId) {
       const epoch = ++generation
-      if (await validate(epoch) && epoch === generation) await flow.start(directionId)
+      if (await validate(epoch) && epoch === generation) await flow.start(directionId, resumeSessionId)
     },
     async revalidate() { await validate(generation) },
     dispose() { unsubscribe(); stop() },

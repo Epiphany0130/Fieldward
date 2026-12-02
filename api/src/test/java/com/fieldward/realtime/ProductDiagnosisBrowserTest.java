@@ -49,8 +49,12 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
         runStudentJourney("video-interview");
     }
 
+    @Test void studentResumesCheckpointAfterSocketLossAndRelogin() throws Exception {
+        runStudentJourney("paused-diagnosis");
+    }
+
     private void runStudentJourney(String scenario) throws Exception {
-        boolean interview = !"diagnosis".equals(scenario);
+        boolean interview = scenario.contains("interview");
         var email = UUID.randomUUID() + "@test.invalid";
         var password = UUID.randomUUID().toString();
         long owner = db.queryForObject("""
@@ -75,6 +79,18 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
         command.environment().put("FIELDWARD_REALTIME_SECRET", SERVICE_SECRET);
         command.environment().put("FIELDWARD_TEST_EMAIL", email);
         command.environment().put("FIELDWARD_TEST_PASSWORD", password);
+        if ("paused-diagnosis".equals(scenario)) {
+            String otherEmail = UUID.randomUUID()+"@test.invalid";
+            long other = db.queryForObject("INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?,'Other',?,'STUDENT') RETURNING id",Long.class,otherEmail,passwords.encode(password));
+            db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) SELECT ?,version,draft_revision,content FROM resume_versions WHERE account_id=?",other,owner);
+            db.update("INSERT INTO mentor_main_conversations(account_id,first_resume_version) VALUES (?,1)",other);
+            long secondTarget = db.queryForObject("""
+                    INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt,report)
+                    SELECT ?,resume_version,direction_id,source_digest,status,attempt,report FROM career_assessments WHERE id=? RETURNING id
+                    """,Long.class,other,assessment);
+            db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)",other,secondTarget);
+            command.environment().put("FIELDWARD_OTHER_TEST_EMAIL",otherEmail);
+        }
         var output = temp.resolve("browser.log");
         var child = command.redirectErrorStream(true).redirectOutput(output.toFile()).start();
         try {
@@ -102,6 +118,18 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
             assertThat(db.queryForObject("SELECT r.report->>'target' FROM interview_reports r JOIN interview_session_context c ON c.session_id=r.session_id WHERE r.account_id=? AND c.resume_version=1 AND c.job_version_id IS NOT NULL", String.class, owner)).isEqualTo("后端实习合成岗位");
             assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=? AND source_type='INTERVIEW'",Integer.class,owner)).isZero();
             assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,owner)).isOne();
+            return;
+        }
+        if ("paused-diagnosis".equals(scenario)) {
+            var ids = db.queryForList("SELECT id FROM realtime_sessions WHERE account_id=? AND status='COMPLETED' AND revision=2", UUID.class, owner);
+            assertThat(ids).hasSize(1);
+            assertThat(db.queryForObject("SELECT report->'findings'->0->>'highlight' FROM diagnosis_reports WHERE session_id=?",String.class,ids.getFirst()))
+                    .contains("练习项目介绍与个人职责说明");
+            assertThat(db.queryForObject("SELECT count(*) FROM realtime_sessions WHERE account_id=?",Integer.class,owner)).isOne();
+            assertThat(db.queryForObject("SELECT count(*) FROM diagnosis_reports WHERE account_id=? AND session_id=?",Integer.class,owner,ids.getFirst())).isOne();
+            assertThat(db.queryForList("SELECT status FROM credit_reservations WHERE account_id=? ORDER BY request_id",String.class,owner))
+                    .containsExactly("RELEASED","RELEASED","SETTLED");
+            assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, owner)).isOne();
             return;
         }
         UUID session = db.queryForObject("""

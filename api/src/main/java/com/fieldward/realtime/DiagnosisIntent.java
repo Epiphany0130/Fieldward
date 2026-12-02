@@ -42,7 +42,8 @@ class DiagnosisIntent {
         for (UUID session : abandoned) {
             // Re-read under the session lock in case registration just committed.
             boolean registered = Boolean.TRUE.equals(db.queryForObject("""
-                    SELECT EXISTS (SELECT 1 FROM diagnosis_operations WHERE session_id=? AND NOT cancelled)
+                    SELECT EXISTS (SELECT 1 FROM diagnosis_operations o JOIN realtime_sessions s ON s.id=o.session_id
+                        WHERE s.id=? AND o.epoch=s.diagnosis_epoch AND NOT o.cancelled)
                     """, Boolean.class, session));
             if (!registered) sessions.abortBeforeProvider(account, session);
         }
@@ -86,12 +87,25 @@ class DiagnosisIntent {
         sessions.lockStartRequest(id.toString());
         if (db.query("SELECT id FROM accounts WHERE id=? FOR UPDATE",(r,n)->r.getLong(1),account).isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private LocalDiagnosisProgress localProgress;
+
     @Transactional
     RealtimeSessionService.SessionView start(long account, UUID id, String direction, String mode) {
+        return startOrResume(account,id,direction,mode,null);
+    }
+
+    @Transactional
+    RealtimeSessionService.SessionView resume(long account, UUID intent, String direction, UUID session) {
+        if (localProgress == null || session == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return startOrResume(account,intent,direction,"PHONE",session);
+    }
+
+    private RealtimeSessionService.SessionView startOrResume(long account, UUID id, String direction, String mode, UUID resumeSession) {
         lockOrder(account,id);
         var row=lock(account,id);
         if ("CONSUMED".equals(row.state())) {
-            if (row.session()==null || !java.util.Objects.equals(direction,row.direction()) || !java.util.Objects.equals(mode,row.mode())) throw new ResponseStatusException(HttpStatus.CONFLICT);
+            if (row.session()==null || (resumeSession!=null && !resumeSession.equals(row.session())) || !java.util.Objects.equals(direction,row.direction()) || !java.util.Objects.equals(mode,row.mode())) throw new ResponseStatusException(HttpStatus.CONFLICT);
             return sessions.get(account,row.session());
         }
         if (!"ISSUED".equals(row.state()) || !Boolean.TRUE.equals(db.queryForObject("SELECT expires_at>clock_timestamp() FROM diagnosis_creation_intents WHERE id=?",Boolean.class,id))) throw new ResponseStatusException(HttpStatus.CONFLICT);
@@ -110,7 +124,17 @@ class DiagnosisIntent {
         if (localDiagnosis != null && Boolean.TRUE.equals(db.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM realtime_sessions WHERE start_request=?)", Boolean.class, id.toString())))
             throw new ResponseStatusException(HttpStatus.CONFLICT);
-        var session=diagnosis.start(account,direction,mode,id.toString());
+        RealtimeSessionService.SessionView session;
+        if (resumeSession == null) {
+            session = diagnosis.start(account,direction,mode,id.toString());
+        } else {
+            var previous = localProgress.latest(account,direction);
+            if (previous == null || !resumeSession.equals(previous.sessionId())) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            if (!"PAUSED".equals(previous.status())) throw new ResponseStatusException(HttpStatus.CONFLICT);
+            // A late cancellation for an older connection must never release the new segment.
+            db.update("UPDATE diagnosis_creation_intents SET state='CANCELLED' WHERE session_id=? AND account_id=? AND state='CONSUMED'",resumeSession,account);
+            session = sessions.resume(account,resumeSession);
+        }
         if (localDiagnosis != null)
             db.update("UPDATE realtime_sessions SET local_synthetic=true WHERE id=? AND account_id=?",session.id(),account);
         db.update("UPDATE diagnosis_creation_intents SET state='CONSUMED',session_id=?,direction_id=?,mode=? WHERE id=?",session.id(),direction,mode,id);

@@ -9,36 +9,71 @@ import { browserDiagnosis } from '../localDiagnosis.mjs'
 
 const direction = ref<CareerState['current']>(null)
 const status = ref('')
+interface Progress { sessionId: string; status: string; revision: number; summary: string; question: string }
+const saved = ref<Progress | null>(null)
+const question = ref('')
+const loadedProgress = ref(false)
+let progressGeneration = 0
+let retry: ReturnType<typeof setTimeout> | undefined
+async function loadProgress() {
+  clearTimeout(retry)
+  const owner = account.value?.id, target = direction.value?.directionId, epoch = ++progressGeneration
+  if (!active || !owner || !target) return
+  try {
+    const result = await api<{accountId: string; progress: Progress | null}>(`/realtime/local-diagnosis/progress?directionId=${encodeURIComponent(target)}`)
+    if (!active || epoch !== progressGeneration || account.value?.id !== owner || direction.value?.directionId !== target) return
+    if (result.accountId !== owner) return
+    saved.value = result.progress
+    loadedProgress.value = true
+    if (saved.value?.status === 'ACTIVE' && !connected.value) retry = setTimeout(loadProgress, 1200)
+  } catch (error) {
+    if (active && epoch === progressGeneration && account.value?.id === owner) {
+      loadedProgress.value = false
+      status.value = errorMessage(error)
+    }
+  }
+}
 const completedDirection = ref('')
 const connected = ref(false)
 const connecting = ref(false)
 let active = true
 const flow = diagnosisPort && browserDiagnosis({
   port: diagnosisPort,
+  onQuestion: text => { if (active && text) question.value = text },
   onCompleted: () => { if (active && direction.value) completedDirection.value = direction.value.directionId },
   onInvalidated: () => window.location.reload(),
   getAccount: () => account.value?.id,
-  onState(text, ready) { if (active) { status.value = text; connected.value = ready } },
+  onState(text, ready) { if (active) {
+    const wasConnected = connected.value
+    status.value = text; connected.value = ready
+    if (wasConnected && !ready) { loadedProgress.value = false; void loadProgress() }
+  } },
 })
 async function loadDirection() {
   const owner = account.value?.id
   try {
     const state = await api<CareerState>('/career')
-    if (active && owner === account.value?.id && state.accountId === owner) direction.value = state.current
+    if (active && owner === account.value?.id && state.accountId === owner) {
+      direction.value = state.current
+      await loadProgress()
+    }
   } catch (error) {
     if (active && owner === account.value?.id) status.value = errorMessage(error)
   }
 }
 async function begin() {
-  if (!flow || !direction.value || connecting.value || connected.value) return
+  if (!flow || !direction.value || connecting.value || connected.value || !loadedProgress.value || (saved.value && saved.value.status !== 'PAUSED')) return
   completedDirection.value = ''
   connecting.value = true
-  try { await flow.start(direction.value.directionId) }
-  finally { connecting.value = false }
+  try { await flow.start(direction.value.directionId, saved.value?.sessionId) }
+  finally { connecting.value = false; if (!connected.value) void loadProgress() }
 }
 function stop() { flow && flow.stop() }
-watch(() => account.value?.id, () => { stop(); completedDirection.value = ''; direction.value = null }, {flush:'sync'})
-function revalidate() { if (flow) void flow.revalidate() }
+watch(() => account.value?.id, () => { stop(); progressGeneration++; clearTimeout(retry); loadedProgress.value = false; saved.value = null; question.value = ''; completedDirection.value = ''; direction.value = null }, {flush:'sync'})
+function revalidate() {
+  if (flow) void flow.revalidate()
+  if (!connecting.value && !connected.value) void loadProgress()
+}
 onMounted(() => {
   void loadDirection()
   window.addEventListener('pagehide', stop)
@@ -46,6 +81,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   active = false
+  clearTimeout(retry)
   window.removeEventListener('pagehide', stop)
   window.removeEventListener('focus', revalidate)
   if (flow) flow.dispose()
@@ -61,15 +97,23 @@ onBeforeUnmount(() => {
     <RouterLink v-else :to="{name:'career-direction'}">选择求职方向</RouterLink>
     <p role="status">{{ status }}</p>
     <RouterLink v-if="completedDirection" :to="{ name: 'direction-diagnosis-report', params: { directionId: completedDirection } }">查看诊断报告与个人学习路线</RouterLink>
-    <button v-if="!connected" class="button button-primary" :disabled="!direction || connecting" @click="begin">开始电话诊断</button>
+    <template v-if="!connected && saved">
+      <p>已保存 {{ saved.revision }} 轮。{{ saved.summary }}</p>
+      <p>当前问题：{{ saved.question }}</p>
+      <p v-if="saved.status === 'REVIEW'">本次通话的费用待核实，请查看积分记录。</p>
+      <p v-else-if="saved.status === 'ACTIVE'">正在等待当前连接结束。</p>
+    </template>
+    <button v-if="!connected" class="button button-primary" :disabled="!direction || connecting || !loadedProgress || (!!saved && saved.status !== 'PAUSED')" @click="begin">
+      {{ saved ? '继续电话诊断' : '开始电话诊断' }}
+    </button>
     <template v-if="connected && flow">
       <CallCreditStatus v-if="account" :owner="account.id" stage="DIAGNOSIS" />
-      <p>请简短介绍一个练习项目，每次说话控制在 10 秒内。</p>
+      <p>{{ question }} 每次说话控制在 10 秒内。</p>
       <button class="button" @click="flow.startTurn">开始说话</button>
       <button class="button" @click="flow.endTurn">结束说话</button>
       <button class="button button-primary" @click="flow.complete">完成诊断</button>
     </template>
-    <button v-if="connecting || connected" class="button" @click="stop">断开</button>
+    <button v-if="connecting || connected" class="button" @click="stop">{{ connected ? '暂停诊断' : '断开' }}</button>
     <p><RouterLink :to="{name:'credits'}">查看积分记录</RouterLink></p>
   </main>
 </template>

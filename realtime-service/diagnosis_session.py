@@ -315,6 +315,12 @@ class DiagnosisSession:
         self._arm(min(self.grant_deadline, self.idle_deadline))
 
     @_locked
+    def remember_local_checkpoint(self, summary):
+        if self.state != 'active':
+            raise ValueError('session is not active')
+        self.bridge.provider.remember_checkpoint(summary)
+
+    @_locked
     def observe(self, points):
         if self.state != 'active':
             raise ValueError('session is not active')

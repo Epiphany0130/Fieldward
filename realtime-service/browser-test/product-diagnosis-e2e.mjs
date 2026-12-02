@@ -13,7 +13,7 @@ import {registerStudent} from './student-browser-actions.mjs'
 import { terminate } from './pcm-e2e-checks.js'
 
 const scenario = process.argv[3] || 'diagnosis'
-assert(['diagnosis','interview','beginner','experienced','direction-chat','video-interview'].includes(scenario))
+assert(['diagnosis','interview','beginner','experienced','direction-chat','video-interview','paused-diagnosis'].includes(scenario))
 const beginner = ['beginner','direction-chat'].includes(scenario) ? await import('./beginner-journey.mjs') : null
 const videoInterview = scenario === 'video-interview'
 const interview = scenario === 'interview' || videoInterview
@@ -268,7 +268,10 @@ try {
     await until('released selected devices', () => evaluate(`capturedTracks.every(t=>t.readyState==='ended') &&
       JSON.stringify(capturedTracks.slice(${tracksBefore}).map(t=>t.kind).sort())===${JSON.stringify(JSON.stringify(expectedKinds))}`))
   }
-  await performCall(interview, '后端实习合成岗位')
+  if (scenario === 'paused-diagnosis') {
+    const {exercisePausedDiagnosis} = await import('./paused-diagnosis.mjs')
+    await exercisePausedDiagnosis({evaluate, until, clickButton, waitForFrame, frames: browser.frames, email, password, otherEmail: process.env.FIELDWARD_OTHER_TEST_EMAIL})
+  } else await performCall(interview, '后端实习合成岗位')
   if (experienced) {
     await experienced.openJobInterview(driver)
     await performCall(true, '合成数据分析实习')

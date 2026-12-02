@@ -8,6 +8,8 @@ import os
 import struct
 import wave
 
+from urllib.parse import urlencode
+
 from java_api import JavaApi
 from mimo_turn import MimoTurnCoordinator
 from pcm_demo import fake_post as demo_post
@@ -35,21 +37,34 @@ def fake_post(body, timeout, cancelled):
 
 
 class LocalSyntheticApi(JavaApi):
+    def local_phone_progress(self, account, session, grant, operation, epoch, revision=None):
+        if revision is None:
+            query = urlencode({'accountId': account, 'operationId': operation, 'epoch': epoch})
+            return self._request(f'/local-diagnosis-progress/{session}?{query}', grant)
+        return self._request('/local-diagnosis-answer', grant, {'accountId': account, 'sessionId': session,
+                             'operationId': operation, 'epoch': epoch, 'revision': revision})
+
     def provider_start(self, account, session, grant):
         return self._request('/synthetic-turn', grant, {'accountId': account, 'sessionId': session})
 
 
 class SyntheticPlanner:
+    def __init__(self):
+        self.checkpoint_summary = ''
+
+    def remember_checkpoint(self, summary):
+        self.checkpoint_summary = summary
+
     def plan(self, direction, resume, route):
         return {'modules': route[:1], 'question': '请简短介绍一个练习项目。'}
 
     def finish(self, modules):
         return {'summary': '本地合成诊断已完成，能力仍待验证。', 'findings': [
-            {'capabilityId': module, 'outcome': 'PENDING', 'highlight': '本地实验未评价能力。'}
+            {'capabilityId': module, 'outcome': 'PENDING', 'highlight': '本地实验未评价能力。' + self.checkpoint_summary}
             for module in modules]}
 
     def clear(self):
-        pass
+        self.checkpoint_summary = ''
 
 
 async def serve(secret, port, path):

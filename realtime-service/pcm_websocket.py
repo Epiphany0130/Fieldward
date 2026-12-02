@@ -114,6 +114,8 @@ class PcmWebSocketTransport(WebSocketTransport):
         owns_slot = False
         ack_pending = False
         sequence = 0
+        checkpoint = None
+        revision = 0
         try:
             message = await self._read(reader, 5)
             if message.get('type') != 'open' or message.get('mode') != 'PHONE':
@@ -131,6 +133,12 @@ class PcmWebSocketTransport(WebSocketTransport):
                 started = await asyncio.wait_for(asyncio.to_thread(diagnosis.begin, account, session, grant, 'PHONE', ticket), 5)
                 expires = diagnosis.grant_deadline
                 prompt = started['plan']['question']
+                if message['mode'] == 'PHONE':
+                    checkpoint = getattr(diagnosis.api, 'local_phone_progress', None)
+                if checkpoint:
+                    progress = await asyncio.to_thread(checkpoint,account,session,grant,diagnosis.operation,started['plan']['epoch'])
+                    revision, prompt = progress['revision'], progress['question']
+                    diagnosis.remember_local_checkpoint(progress['summary'])
                 opened['question'] = prompt
             else:
                 _, digest, expires = self._authorize(message)
@@ -162,7 +170,7 @@ class PcmWebSocketTransport(WebSocketTransport):
             await self._send(writer, opened)
 
             async def finish(pcm, make_coordinator, token, cancelled):
-                nonlocal generation, prompt, disconnect_started, coordinator
+                nonlocal generation, prompt, disconnect_started, coordinator, revision
                 try:
                     if token != generation:
                         return
@@ -199,6 +207,12 @@ class PcmWebSocketTransport(WebSocketTransport):
                         try:
                             # Evidence is bounded and validated by the diagnosis session.
                             await asyncio.wait_for(asyncio.to_thread(diagnosis.observe, result.evidence), self.evidence_timeout)
+                            if checkpoint:
+                                # Java accepts an ordinal once for this operation and epoch. No media or model text crosses this boundary.
+                                progress = await asyncio.wait_for(asyncio.to_thread(checkpoint,account,session,diagnosis.grant,
+                                    diagnosis.operation,started['plan']['epoch'],revision+1), self.evidence_timeout)
+                                revision, prompt = progress['revision'], progress['question']
+                                diagnosis.remember_local_checkpoint(progress['summary'])
                         except Exception:
                             # A timed-out worker can still write evidence later. Invalidate
                             # the diagnosis before accepting any completion or new turn.
@@ -210,7 +224,7 @@ class PcmWebSocketTransport(WebSocketTransport):
                             return
                     if token != generation or self.clock() >= expiry():
                         return
-                    if diagnosis and getattr(result, 'question', None):
+                    if diagnosis and not checkpoint and getattr(result, 'question', None):
                         prompt = result.question
                     for offset in range(0, len(result.audio), 24000):
                         if token != generation or self.clock() >= expiry():
@@ -219,7 +233,7 @@ class PcmWebSocketTransport(WebSocketTransport):
                             'data': base64.b64encode(result.audio[offset:offset + 24000]).decode()})
                     if token == generation and self.clock() < expiry():
                         await self._send(writer, {'type': 'turn_complete', 'understanding_usage': result.understanding_usage,
-                                                  'tts_usage': result.tts_usage})
+                                                  'tts_usage': result.tts_usage, **({'question': prompt} if checkpoint else {})})
                 except ConnectionError:
                     pass
                 finally:

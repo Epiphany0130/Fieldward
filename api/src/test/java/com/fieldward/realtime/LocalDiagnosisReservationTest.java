@@ -56,6 +56,48 @@ class LocalDiagnosisReservationTest extends PostgresIntegrationTest {
         assertThatThrownBy(() -> intents.start(owner,third,"java-backend","PHONE")).isInstanceOf(ResponseStatusException.class);
     }
 
+    @Autowired LocalDiagnosisProgress progress;
+
+    @Test void checkpointsBelongToAnAdmittedPhoneOperationAndResumeOnlyOncePerIntent() {
+        long owner = studentWithDirection(), other = studentWithDirection();
+        var original = intents.issue(owner);
+        var id = intents.start(owner,original,"java-backend","PHONE").id();
+        var operation = UUID.randomUUID();
+        var epoch = sessions.registerDiagnosisOperation(owner,id,operation);
+        var first = progress.answer(owner,id,operation,epoch,1);
+        assertThat(first.revision()).isOne();
+        assertThat(first.question()).contains("负责");
+        assertThat(db.queryForObject("SELECT local_diagnosis_question FROM realtime_sessions WHERE id=?",String.class,id)).isEqualTo(first.question());
+        assertThat(progress.answer(owner,id,operation,epoch,1)).isEqualTo(first);
+        sessions.cancelDiagnosisOperation(owner,id,operation);
+        assertThat(progress.latest(owner,"java-backend").sessionId()).isEqualTo(id);
+        assertThat(progress.latest(other,"java-backend")).isNull();
+        assertThat(progress.latest(owner,"software-testing")).isNull();
+        var attempt = intents.issue(owner);
+        assertThatThrownBy(() -> intents.resume(other,intents.issue(other),"java-backend",id)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> progress.answer(owner,id,operation,epoch,2)).isInstanceOf(ResponseStatusException.class);
+        assertThat(intents.resume(owner,attempt,"java-backend",id).id()).isEqualTo(id);
+        assertThat(intents.resume(owner,attempt,"java-backend",id).id()).isEqualTo(id);
+        assertThatThrownBy(() -> intents.resume(owner,intents.issue(owner),"java-backend",id)).isInstanceOf(ResponseStatusException.class);
+        intents.cancel(owner,original);
+        assertThat(sessions.get(owner,id).status()).isEqualTo("ACTIVE");
+        assertThat(sessions.registerDiagnosisOperation(owner,id,UUID.randomUUID())).isGreaterThan(epoch);
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='ACTIVE'",Integer.class,owner)).isOne();
+    }
+
+    @Test void expiredUnusedPhoneOperationCannotWriteIntoItsResumedSegment() {
+        long owner = studentWithDirection();
+        var id = intents.start(owner,intents.issue(owner),"java-backend","PHONE").id();
+        var operation = UUID.randomUUID();
+        long epoch = sessions.registerDiagnosisOperation(owner,id,operation);
+        progress.answer(owner,id,operation,epoch,1);
+        db.update("UPDATE realtime_sessions SET updated_at=now()-interval '31 minutes' WHERE id=?",id);
+        sessions.expire();
+        intents.resume(owner,intents.issue(owner),"java-backend",id);
+        assertThatThrownBy(() -> progress.answer(owner,id,operation,epoch,2)).isInstanceOf(ResponseStatusException.class);
+        assertThat(sessions.registerDiagnosisOperation(owner,id,UUID.randomUUID())).isGreaterThan(epoch);
+    }
+
     @Test void abandonedExpiredLocalIntentIsReclaimedAfterReloginButKnownOrPossibleCostsStayHeld() {
         long owner = studentWithDirection();
         var first = intents.issue(owner);

@@ -2,11 +2,12 @@ export function localDiagnosisPort(dev: boolean, protocol: string, hostname: str
 export function browserDiagnosis(options: {
   port: number
   getAccount: () => string | undefined
+  onQuestion?: (question?: string) => void
   onCompleted?: () => void
   onInvalidated: () => void
   onState: (text: string, connected: boolean) => void
 }): {
-  start(directionId: string): Promise<void>
+  start(directionId: string, resumeSessionId?: string): Promise<void>
   stop(): void
   dispose(): void
   revalidate(): Promise<void>

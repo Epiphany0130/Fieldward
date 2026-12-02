@@ -114,7 +114,11 @@ public class RealtimeSessionService {
             int aborted = db.update("UPDATE realtime_provider_gate SET state='ABORTED' WHERE session_id=? AND segment=? AND state='NOT_STARTED'", id, segment);
             if (aborted == 1) credits.releaseIfPresent("realtime:" + id + ":" + segment);
             else db.update("INSERT INTO realtime_provider_gate(session_id,segment,state) VALUES (?,?,'STARTED') ON CONFLICT DO NOTHING", id, segment);
-            db.update("UPDATE realtime_sessions SET status = 'PAUSED', segment = segment + ?, updated_at = now() WHERE id = ?", aborted, id);
+            db.update("""
+                    UPDATE realtime_sessions SET status='PAUSED', segment=segment+?,
+                        diagnosis_epoch=diagnosis_epoch+CASE WHEN local_synthetic AND purpose='DIAGNOSIS' AND mode='PHONE' THEN ? ELSE 0 END,
+                        updated_at=now() WHERE id=?
+                    """,aborted,aborted,id);
         }
     }
 
