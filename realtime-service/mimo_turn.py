@@ -44,6 +44,7 @@ class TurnError(Exception):
 
 
 class MimoTurnCoordinator:
+    structured_reply = False
     MAX_PCM_BYTES = 16_000 * 2 * 10  # 10 seconds of 16 kHz mono PCM16
 
     def __init__(self, post, timeout=20):
@@ -87,7 +88,7 @@ class MimoTurnCoordinator:
             if remaining <= 0:
                 raise TimeoutError('audio turn deadline exceeded')
             adapter.timeout = remaining
-            reply, usage = adapter.understand_with_usage(output.getvalue(), prompt)
+            reply, usage = adapter.understand_with_usage(output.getvalue(), prompt, structured=self.structured_reply)
             understanding_usage = _usage(usage)
             if time.monotonic() >= deadline:
                 raise TimeoutError('audio turn deadline exceeded')

@@ -70,12 +70,15 @@ class MimoAdapter:
     def understand(self, audio, prompt):
         return self.understand_with_usage(audio, prompt)[0]
 
-    def understand_with_usage(self, audio, prompt):
+    def understand_with_usage(self, audio, prompt, *, structured=False):
         self._validate_wav(audio, 16000)
         self._text(prompt)
-        message, usage = self._call({'model': 'mimo-v2.6-pro', 'messages': [{'role': 'user', 'content': [
+        body = {'model': 'mimo-v2.6-pro', 'messages': [{'role': 'user', 'content': [
             {'type': 'input_audio', 'input_audio': {'data': 'data:audio/wav;base64,' + base64.b64encode(audio).decode('ascii')}},
-            {'type': 'text', 'text': prompt}]}], 'max_completion_tokens': 1024})
+            {'type': 'text', 'text': prompt}]}], 'max_completion_tokens': 1024}
+        if structured:
+            body.update(response_format={'type': 'json_object'}, thinking={'type': 'disabled'})
+        message, usage = self._call(body)
         content = message.get('content')
         if not isinstance(content, str):
             raise ValueError('invalid response')

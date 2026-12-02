@@ -9,6 +9,8 @@ from mimo_turn import MimoTurnCoordinator
 
 
 class MimoDiagnosisTurn(MimoTurnCoordinator):
+    structured_reply = True
+
     def __init__(self, post, timeout=20, *, test_only=False):
         if test_only is not True:
             raise ValueError('explicit local test opt-in required')
@@ -21,7 +23,7 @@ class MimoDiagnosisTurn(MimoTurnCoordinator):
                        'with exactly two keys: question (one concise follow-up question, at most 300 characters) '
                        'and evidence (zero to four short factual keypoints, each at most 500 characters). '
                        'Use an empty evidence array when the answer provides no usable evidence; never invent it. '
-                       'Do not include a transcript. Question: ' + prompt)
+                       '追问和回答要点一律使用简洁的简体中文，技术名词可保留原文。Do not include a transcript. Question: ' + prompt)
         return super().run(pcm, instruction)
 
     def _interpret(self, reply):

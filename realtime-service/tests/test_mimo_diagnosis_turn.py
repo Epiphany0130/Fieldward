@@ -29,6 +29,10 @@ class DiagnosisTurnTest(unittest.TestCase):
         result = MimoDiagnosisTurn(post, test_only=True).run(b'\0\0', 'Tell me about the project')
         self.assertEqual(result.evidence, ['Used a cache'])
         self.assertEqual(result.question, 'What did you change?')
+        self.assertEqual(calls[0].get('response_format'), {'type': 'json_object'})
+        self.assertEqual(calls[0].get('thinking'), {'type': 'disabled'})
+        self.assertIn('简体中文', calls[0]['messages'][0]['content'][1]['text'])
+        self.assertNotIn('response_format', calls[1])
         self.assertEqual(calls[1]['messages'][0]['content'], result.question)
         self.assertNotIn('Used a cache', repr(result))
 
