@@ -61,6 +61,24 @@ class PlannerTest(unittest.TestCase):
         for _ in range(10): self.provider.observe(['point'] * 4)
         with self.assertRaises(ValueError): self.provider.observe(['overflow'])
 
+    def test_only_the_first_question_opens_the_conversation(self):
+        http = FakeHttp([{'modules': ['cache'], 'question': '缓存更新后库存有偏差。你是如何定位的？最后怎么修复？'}])
+        plan = MimoDiagnosisPlanner(http, test_only=True).plan('backend', '虚构缓存项目', ['cache'])
+        self.assertEqual(plan['question'], '缓存更新后库存有偏差。你是如何定位的？')
+
+    def test_first_interview_asks_about_a_shortlist_not_every_resume_skill(self):
+        route = ['spring-web', 'sql', 'io', 'threads', 'collections']
+        broad = {'modules': route, 'question': '请逐项解释所有技术？'}
+        http = FakeHttp([broad])
+        with self.assertRaisesRegex(ValueError, 'invalid plan'):
+            MimoDiagnosisPlanner(http, test_only=True).plan('backend', 'Spring Boot 项目', route)
+        good = {'modules': ['spring-web', 'sql'], 'question': '项目中最慢的接口是怎么定位的？'}
+        http = FakeHttp([good])
+        self.assertEqual(MimoDiagnosisPlanner(http, test_only=True).plan('backend', 'Spring Boot 项目', route), good)
+        instructions = http.requests[0]['messages'][0]['content']
+        self.assertIn('简体中文', instructions)
+        self.assertIn('项目', instructions)
+
 if __name__ == '__main__': unittest.main()
 
 class SafetyTest(unittest.TestCase):
