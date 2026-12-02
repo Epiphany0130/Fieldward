@@ -165,9 +165,21 @@ try {
   const browser = devTools(chrome)
   await browser.attach()
   if (scenario === 'direction-chat') await browser.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true})
+  const mobile = process.env.FIELDWARD_TEST_MOBILE === '1'
+  if (mobile) {
+    await browser.call('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:3,mobile:true})
+    await browser.call('Emulation.setTouchEmulationEnabled', {enabled:true,maxTouchPoints:5})
+  }
   const evaluate = browser.evaluate
+  async function checkMobilePage(label) {
+    if (!mobile) return
+    const layout = await evaluate(`({width:document.documentElement.clientWidth,content:document.documentElement.scrollWidth,touch:navigator.maxTouchPoints})`)
+    assert.equal(layout.width,390,label)
+    assert.ok(layout.touch > 0 && layout.content <= layout.width + 1,label + ' ' + JSON.stringify(layout))
+  }
   await browser.call('Page.navigate', {url: base + '/login'})
   await until('login form', () => evaluate(`!!document.querySelector('#password')`))
+  await checkMobilePage('login')
   if (beginner || experienced) await registerStudent({evaluate, until}, email, password)
   await evaluate(`(() => {
     const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -192,6 +204,7 @@ try {
   if (experienced) await experienced.enterExperiencedJourney(driver,upload)
   if (beginner) await beginner.enterBeginnerJourney({evaluate, until})
   await until('authenticated student workspace', () => evaluate(`location.pathname === '/workspace' && document.body.innerText.includes('学生工作台')`))
+  await checkMobilePage('workspace')
   const route = interview ? '/workspace/interview' : '/workspace/diagnosis'
   await until('workspace link', () => evaluate(`!!document.querySelector('main a[href="${route}"]')`))
   await evaluate(`document.querySelector('main a[href="${route}"]').click()`)
@@ -226,6 +239,7 @@ try {
     const completed = browser.frames.get('Network.webSocketFrameReceived/completed') || 0
     const turnsBefore = browser.frames.get('Network.webSocketFrameReceived/turn_complete') || 0
     const chunksBefore = browser.frames.get('Network.webSocketFrameSent/pcm_chunk') || 0
+    await checkMobilePage('call setup')
     const tracksBefore = await evaluate('capturedTracks.length')
     await clickButton(interview ? '开始模拟面试' : '开始电话诊断')
     await waitForFrame('Received', 'opened', opened + 1)
@@ -262,6 +276,11 @@ try {
   }
   if (beginner) await beginner.finishBeginnerJourney({evaluate, until})
   if (scenario === 'direction-chat') await (await import('./direction-chat.mjs')).exerciseDirectionChat(driver)
+  await checkMobilePage('final ' + scenario)
+  if (scenario === 'beginner') {
+    const {checkReturningMentor} = await import('./returning-mentor.mjs')
+    await checkReturningMentor(driver,email,password)
+  }
   console.log(scenario + ' student browser journey passed.')
 } finally {
   try { await terminate(chrome) }

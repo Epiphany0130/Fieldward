@@ -48,7 +48,14 @@ abstract class BrowserJourneyFixture extends PostgresIntegrationTest {
         when(model.available()).thenReturn(true);
         doAnswer(call -> {
             MentorModel.Delta sink = call.getArgument(1);
-            sink.accept("COUNT(*) 可以统计行数。");
+            List<MentorModel.Message> messages = call.getArgument(0);
+            if (messages.getLast().content().contains("上次旁聊中")) {
+                boolean recalled = messages.stream().limit(messages.size() - 1)
+                        .anyMatch(message -> message.content().contains("我喜欢用借阅系统练习数据库"));
+                sink.accept(recalled ? "可以接着用借阅系统练习。" : "没有可用的记录。");
+            } else {
+                sink.accept("COUNT(*) 可以统计行数。");
+            }
             return null;
         }).when(model).stream(anyList(), any(), any(), any());
         when(model.completeJson(anyString(), any(), anyInt(), any(), any())).thenAnswer(call -> reply(call.getArgument(1)));
