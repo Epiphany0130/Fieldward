@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, errorMessage } from '../api'
 import { jobFreshnessLabel } from '../jobFreshness.mjs'
+import { jobEvidenceRows } from '../jobEvidenceRows.mjs'
 import { sourceDetails } from '../jobSourceDetails.mjs'
 import { reassessmentLabel, jobReassessments, diagnosisReassessments, orderedReassessments, reassessmentTime } from '../challengeDisplay.mjs'
 import { createJobLoadGuard } from '../jobLoadGuard.mjs'
@@ -289,9 +290,8 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
       <p v-else-if="match.status === 'ESTIMATE'">以下要求和证据关联由 AI 提取，可能遗漏或误判，尚待核验。地点、毕业届别、到岗时间和实习时长请以岗位原文为准。</p>
       <details v-if="match.status === 'ESTIMATE'">
         <summary>查看能力证据依据</summary>
-        <p v-for="item in match.result.matched" :key="item.evidenceId">AI 映射到通过证据：{{ item.requirement.title }}（岗位原文：{{ item.requirement.sourceText }}；证据：{{ item.sourceType }} / {{ item.sourceId }}）</p>
-        <div v-for="item in [...match.result.matched.map(m => m.requirement), ...match.result.pending, ...match.result.missing]" :key="item.sourceText">
-          <p>待验证：{{ item.title }}（{{ item.sourceText }}）</p>
+        <div v-for="{ requirement: item, label, evidence } in jobEvidenceRows(match.result)" :key="challengeKey(match.jobVersion, item)">
+          <p>{{ label }} · {{ item.title }}（岗位原文：{{ item.sourceText }}）<span v-if="evidence"> · 证据：{{ evidence.sourceType }} / {{ evidence.sourceId }}</span></p>
           <form @submit.prevent="challengeRequirement(match.jobVersion, item)">
             <label>质疑这项判断<textarea v-model="challengeDraft[challengeKey(match.jobVersion, item)]" maxlength="4000" required /></label>
             <button type="submit" :disabled="challengeBusy[challengeKey(match.jobVersion, item)]">提交质疑</button>
