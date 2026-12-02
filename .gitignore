@@ -9,3 +9,6 @@
 /web/dist/
 /web/*.tsbuildinfo
 __pycache__/
+
+# Local desktop models, private runtime configuration and process state
+/.fieldward-runtime/

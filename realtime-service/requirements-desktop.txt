@@ -1,0 +1,4 @@
+# Offline models for the local Apple Silicon desktop host (Python 3.11).
+sherpa-onnx==2.0.3
+mlx-lm==0.32.2
+numpy==2.4.6
