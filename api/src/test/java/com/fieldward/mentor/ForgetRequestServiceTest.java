@@ -117,6 +117,45 @@ class ForgetRequestServiceTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void savedCitationRequiresItsOwnConsentEvenWhenGenerationLineageIsMissing() {
+        long owner = account("forget-cached-citation"), conversation = conversation(owner);
+        long origin = jdbc.queryForObject("""
+                INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt)
+                VALUES (?,gen_random_uuid(),'syntheticviolet','received','COMPLETED',1) RETURNING id
+                """, Long.class, conversation);
+        long note = note(conversation, "syntheticviolet");
+        long cached = jdbc.queryForObject("""
+                INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt,sources)
+                VALUES (?,gen_random_uuid(),'a question','syntheticviolet','COMPLETED',1,?::jsonb) RETURNING id
+                """, Long.class, conversation, json.writeValueAsString(List.of(
+                    new MentorMemory.Source("S1", "原始留言", MentorPublicSources.messagePath(origin), "syntheticviolet"),
+                    new MentorMemory.Source("S2", "学生手动保存 · 记忆 #"+note, null, "syntheticviolet"))));
+        for (var selection : List.of(
+                new ForgetRequestService.Scope(List.of(note), List.of(), List.of(), List.of()),
+                new ForgetRequestService.Scope(List.of(), List.of(origin), List.of(), List.of()))) {
+            var preview = service.propose(owner, "forget", selection);
+            assertThat(preview.dependencies()).containsExactly(new ForgetRequestService.Dependency("turn", cached));
+            assertThatThrownBy(() -> service.confirm(owner, preview.id(), selection, true))
+                    .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        }
+    }
+
+    @Test
+    void changedCitationExcerptInvalidatesEarlierConsent() {
+        long owner = account("forget-citation-change"), conversation = conversation(owner);
+        long turn = jdbc.queryForObject("""
+                INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt)
+                VALUES (?,gen_random_uuid(),'question','reply','COMPLETED',1) RETURNING id
+                """, Long.class, conversation);
+        var scope = new ForgetRequestService.Scope(List.of(), List.of(turn), List.of(), List.of());
+        var preview = service.propose(owner, "forget", scope);
+        jdbc.update("UPDATE mentor_turns SET sources=?::jsonb WHERE id=?", json.writeValueAsString(List.of(
+                new MentorMemory.Source("S1", "new citation", null, "new fixture excerpt"))), turn);
+        assertThatThrownBy(() -> service.confirm(owner, preview.id(), scope, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+    }
+
+    @Test
     void previewDisclosesOtherFilesSharingOcrWithoutChangingEither() {
         long owner = account("forget-ocr");
         long conversation = conversation(owner);

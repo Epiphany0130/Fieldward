@@ -28,6 +28,13 @@ const route = useRoute()
 const workspace = ref<Workspace>()
 const career = ref<CareerAssessment | null>(null)
 const nextStep = ref('')
+const historyEpoch = ref(0)
+const forgetNotice = ref('')
+function refreshAfterForget(notice: string) {
+  forgetNotice.value = notice
+  historyEpoch.value++
+  void loadWorkspace()
+}
 const report = computed(() => career.value?.report)
 const interviewReady = computed(() => report.value?.stage === 'INTERVIEW_READY')
 const loading = ref(true)
@@ -176,9 +183,10 @@ onBeforeUnmount(() => ownerGuard.invalidate())
           </header>
           <LocalLearningCall v-if="learningPort && account && selectedSide?.capabilityId" :key="account.id+':'+selectedSide.id"
                              :owner="account.id" :side="selectedSide.id" :port="learningPort" @saved="chat?.reloadHistory()" />
-          <KeepAlive :max="8">
+          <p v-if="forgetNotice" class="notice chat-notice" role="status">{{ forgetNotice }}</p>
+          <KeepAlive :key="historyEpoch" :max="8">
             <MentorChat v-if="account" ref="chat" :key="`${workspace.conversationId}:${selectedSide?.id ?? 'main'}`"
-                        :account-id="account.id" :side-id="selectedSide?.id ?? null" @expired="chatExpired" @direction-changed="loadWorkspace" />
+                        :account-id="account.id" :side-id="selectedSide?.id ?? null" @expired="chatExpired" @direction-changed="loadWorkspace" @refresh-after-forget="refreshAfterForget" />
           </KeepAlive>
         </section>
 

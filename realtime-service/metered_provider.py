@@ -14,8 +14,11 @@ class MeteredProvider:
             self.before_call()
         if cancelled.is_set():
             raise InterruptedError('request cancelled')
-        operation = self.operation() if callable(self.operation) else self.operation
-        call = self.recovery.start_provider_call(operation, body.get('model'))
+        if self.operation is None:
+            call = self.recovery.start_anonymous_provider_call(body.get('model'))
+        else:
+            operation = self.operation() if callable(self.operation) else self.operation
+            call = self.recovery.start_provider_call(operation, body.get('model'))
         try:
             response = self.post(body, timeout, cancelled)
             if isinstance(response, dict):

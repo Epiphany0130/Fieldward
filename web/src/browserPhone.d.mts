@@ -1,4 +1,6 @@
 export function browserPhone(events: {
+  fixtureOnly?: boolean
+  allowFixtureVideo?: boolean
   readyTimeoutMs?: number
   previewVideo?(stream: MediaStream | null): void
   onPlaybackError(): void
@@ -10,6 +12,7 @@ export function browserPhone(events: {
 }): {
   connectReady(connection: { port: number; account: number; session: string; grant: string; mode?: string }): Promise<void>
   stop(): void
+  submitFixture(answer: string): void
   startTurn(): void
   endTurn(): void
   completeDiagnosis(): void

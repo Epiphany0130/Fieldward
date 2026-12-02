@@ -317,3 +317,45 @@ test('leaving before the video sample completes closes both devices and suppress
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(sockets,0)
 })
+
+test('fixture-only phone sends a selected answer without requesting devices or opening a capture', async () => {
+  const sent = []
+  const socket = {readyState:1, send: value => sent.push(JSON.parse(value)), close() {}}
+  let completed
+  const client = new PcmClient({fixtureOnly:true, makeSocket: () => socket,
+    onTurnComplete(text) { completed=text }, playAudio() { throw Error('empty audio playback') },
+    getMedia() { throw Error('fixture requested a device') }, makeCapture() { throw Error('fixture captured audio') },
+    onStatus() {}})
+  const ready = client.connectReady({port:1, mode:'PHONE'})
+  await new Promise(resolve => setTimeout(resolve,0))
+  assert.ok(client.socket)
+  socket.onopen()
+  assert.equal(sent[0].fixtureOnly,true)
+  await socket.onmessage({data:'{"type":"opened"}'})
+  await ready
+  client.startTurn()
+  client.submitFixture('sql-index')
+  client.submitFixture('sql-index')
+  assert.deepEqual(sent.slice(1), [{type:'fixture_answer', answer:'sql-index'}])
+  await socket.onmessage({data:'{"type":"turn_complete","question":"下一题？"}'})
+  assert.equal(completed,'下一题？')
+  assert.equal(client.socket,socket)
+  client.stop()
+})
+
+test('fixture interview video samples a local frame without opening the microphone', async () => {
+  const requested = [], sent = []
+  const camera = {stop() { this.stopped = true }}
+  const socket = {readyState:1, send(value) { sent.push(JSON.parse(value)) }, close() {}}
+  const client = new PcmClient({fixtureOnly:true, allowFixtureVideo:true,
+    getMedia: async options => { requested.push(options); return {getTracks:()=>[camera],getVideoTracks:()=>[camera]} },
+    sampleLighting: async () => ({lighting:'EVEN',framing:'UNASSESSED'}),
+    makeSocket:()=>socket, makeCapture(){throw Error('unexpected microphone')}, onStatus() {}})
+  await client.connect({port:1,mode:'VIDEO'})
+  assert.deepEqual(requested,[{audio:false,video:true}])
+  assert.equal(camera.stopped,true)
+  socket.onopen()
+  assert.equal(sent[0].lighting,'EVEN')
+  assert.equal(sent[0].fixtureOnly,true)
+  client.stop()
+})

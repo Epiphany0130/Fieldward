@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 @ActiveProfiles("local-interview")
-@SpringBootTest(properties={"server.address=127.0.0.1","fieldward.realtime.secret=local-interview-tests-only-32-char-secret",
+@SpringBootTest(properties={"fieldward.realtime.interview-fixtures=true","server.address=127.0.0.1","fieldward.realtime.secret=local-interview-tests-only-32-char-secret",
     "fieldward.jobs.lever-china-enabled=false", "fieldward.admin.email=", "fieldward.admin.password=", "fieldward.mentor.api-key="})
 class LocalInterviewSessionTest extends PostgresIntegrationTest {
     static final String SECRET="local-interview-tests-only-32-char-secret";
@@ -57,6 +57,43 @@ class LocalInterviewSessionTest extends PostgresIntegrationTest {
         assertThat(report.summary()).contains("肩部构图未评估");
         assertThat(controller.complete(SECRET,open.grant(),event)).isEqualTo(report);
         assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,owner)).isOne();
+    }
+
+    @Test void fixtureDirectionRequiresAnApprovedResumeAndLinksEachSavedTopicToItsAnswer() {
+        long owner=student();
+        var call=start(owner);
+        var event=new LocalInterviewController.Session(owner,call.id());
+        assertThatThrownBy(() -> controller.fixtureAdmit(SECRET,call.grant(),event)).isInstanceOf(ResponseStatusException.class);
+        db.update("""
+            UPDATE resume_versions SET content='{"experiences":[{"type":"PROJECT","context":"虚构练习：用 Spring Boot 实现订单查询与创建接口，练习参数校验和数据库索引。"}],"other":"private"}'
+            WHERE account_id=? AND version=1
+            """, owner);
+        assertThat(controller.fixtureAdmit(SECRET,call.grant(),event)).isEqualTo(new LocalInterviewController.FixtureContext("order-service","java-backend"));
+        assertThat(controller.fixturePermit(SECRET,call.grant(),event)).containsEntry("started",true);
+        assertThatThrownBy(() -> controller.turn(SECRET,call.grant(),new LocalInterviewController.Turn(owner,call.id(),1,1000)))
+            .isInstanceOf(ResponseStatusException.class);
+        for (int ordinal : new int[]{1,2}) controller.fixtureTurn(SECRET,call.grant(),new LocalInterviewController.FixtureTurn(owner,call.id(),ordinal));
+        assertThatThrownBy(() -> controller.complete(SECRET,call.grant(),event)).isInstanceOf(ResponseStatusException.class);
+        var topics=java.util.List.of(new com.fieldward.mentor.InterviewReports.Topic("怎么排查？","联合索引","验证查询计划"),
+                                     new com.fieldward.mentor.InterviewReports.Topic("如何处理空值？","非空校验","检查边界用例"));
+        var finish=new LocalInterviewController.Session(owner,call.id(),null,null,null,topics);
+        var report=controller.complete(SECRET,call.grant(),finish);
+        assertThat(report.topics()).isEqualTo(topics);
+        assertThat(report.summary()).contains("2 题已关联回答要点");
+        assertThat(controller.complete(SECRET,call.grant(),finish)).isEqualTo(report);
+        assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=?",Integer.class,owner)).isZero();
+    }
+
+    @Test void offlineSessionRejectsInjectedSemanticTopics() {
+        long owner=student();
+        var call=start(owner);
+        var event=new LocalInterviewController.Session(owner,call.id());
+        controller.admit(SECRET,call.grant(),event);
+        controller.turn(SECRET,call.grant(),new LocalInterviewController.Turn(owner,call.id(),1,1000));
+        controller.turn(SECRET,call.grant(),new LocalInterviewController.Turn(owner,call.id(),2,1000));
+        var mixed=json.convertValue(java.util.Map.of("accountId",owner,"sessionId",call.id(),"topics",java.util.List.of()),
+                LocalInterviewController.Session.class);
+        assertThatThrownBy(() -> controller.complete(SECRET,call.grant(),mixed)).isInstanceOf(ResponseStatusException.class);
     }
 
     @Test void videoAdviceUsesOnlyTheBoundLightingCategoryAndSuppliesNoSkillEvidence() {

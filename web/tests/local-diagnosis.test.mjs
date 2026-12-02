@@ -112,3 +112,12 @@ test('server reservation conflict shows the reason on the product page', async (
   await flow.start('java-backend')
   assert.match(states.at(-1),/仍有积分预留/)
 })
+
+test('fixture setup failure directs the student to the required project and service', async () => {
+  const states = []
+  const flow = diagnosis.createProductDiagnosis({port:1234, fixtureOnly:true, getAccount:()=>'345',
+    post:async()=>{throw Error('offline')}, pcm:{connectReady(){}}, onState:message=>states.push(message)})
+  await flow.start('java-backend')
+  assert.match(states.at(-1),/示例项目/)
+  assert.doesNotMatch(states.at(-1),/麦克风/)
+})

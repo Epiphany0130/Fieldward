@@ -22,6 +22,10 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @Profile("local-interview")
 class LocalInterviewController {
+    private static final String FIXTURE = "MIMO_FIXTURE";
+    private static final String PROJECT = "虚构练习：用 Spring Boot 实现订单查询与创建接口，练习参数校验和数据库索引。";
+    private final tools.jackson.databind.json.JsonMapper json;
+    private final boolean fixtures;
     private final JdbcTemplate db;
     private final InterviewSessions interviews;
     private final InterviewReports reports;
@@ -32,7 +36,10 @@ class LocalInterviewController {
 
     LocalInterviewController(@Value("${server.address:}") String address, JdbcTemplate db, InterviewSessions interviews,
             InterviewReports reports, RealtimeSessionService sessions, RealtimeAuthorization auth,
-            RealtimeGrantConsumption grants, ForgetSourceBarrier barrier) {
+            RealtimeGrantConsumption grants, ForgetSourceBarrier barrier,
+            @Value("${fieldward.realtime.interview-fixtures:false}") boolean fixtures, tools.jackson.databind.json.JsonMapper json) {
+        this.json = json;
+        this.fixtures = fixtures;
         if (!List.of("127.0.0.1", "::1").contains(address))
             throw new IllegalStateException("local-interview requires a loopback server.address");
         this.db = db;
@@ -49,11 +56,13 @@ class LocalInterviewController {
     record Open(UUID id, String grant) {}
     record Owner(@NotBlank String accountId) {}
     record Session(@Positive long accountId, @NotNull UUID sessionId, @Pattern(regexp="PHONE|VIDEO") String mode,
-                   LocalCallLighting lighting, LocalCallFraming framing) {
-        Session(long account, UUID id) { this(account,id,null,null,null); }
+                   LocalCallLighting lighting, LocalCallFraming framing, @Size(min=2,max=2) List<InterviewReports.Topic> topics) {
+        Session(long account, UUID id) { this(account,id,null,null,null,null); }
     }
     record Turn(@Positive long accountId, @NotNull UUID sessionId, @Min(1) @Max(2) int ordinal, @Min(1) @Max(160000) int samples) {}
     record Prompt(String question) {}
+    record FixtureContext(String project, String target) {}
+    record FixtureTurn(@Positive long accountId, @NotNull UUID sessionId, @Min(1) @Max(2) int ordinal) {}
 
     private void owner(AccountPrincipal account, String supplied) {
         if (!Long.toString(account.accountId()).equals(supplied)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
@@ -105,7 +114,7 @@ class LocalInterviewController {
                                                      @Valid @RequestBody Owner input) {
         owner(principal,input.accountId());
         local(principal.accountId(),id);
-        return sessions.abortBeforeProvider(principal.accountId(),id);
+        return cancelLocal(principal.accountId(),id);
     }
 
     @PostMapping("/api/internal/realtime/local-interviews/admit")
@@ -132,10 +141,60 @@ class LocalInterviewController {
         authenticate(service,grant,event.accountId(),event.sessionId());
         grants.requireAdmitted(event.accountId(),event.sessionId(),grant);
         var session = sessions.heartbeat(event.accountId(),event.sessionId());
+        if (FIXTURE.equals(session.summary())) throw conflict();
         String category = event.ordinal()==1 ? (event.samples()<48000 ? "SHORT" : "EXTENDED") : session.summary();
         if (event.ordinal()==2 && category.isEmpty()) throw conflict();
         sessions.checkpoint(event.accountId(),event.sessionId(),event.ordinal(),category);
         return new Prompt(event.ordinal()==1 ? followUp(category) : "");
+    }
+
+    @PostMapping("/api/internal/realtime/local-interviews/fixture-admit")
+    @Transactional
+    public FixtureContext fixtureAdmit(@RequestHeader("X-Realtime-Service") String service, @RequestHeader("X-Realtime-Grant") String grant,
+                                       @Valid @RequestBody Session event) {
+        if (!fixtures) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        authenticate(service,grant,event.accountId(),event.sessionId());
+        var context=interviews.context(event.accountId(),event.sessionId());
+        String target;
+        if (context.jobVersion()==null && "java-backend".equals(context.directionId())) target="java-backend";
+        else if ("后端实习合成岗位".equals(context.jobTitle()) && "Java and SQL".equals(context.jobRequirements())) target="backend-job";
+        else throw conflict();
+        boolean approved=false;
+        try {
+            var experiences=json.readTree(context.resume()).path("experiences");
+            if (experiences.isArray()) for (var experience : experiences) {
+                if ("PROJECT".equals(experience.path("type").asString("")) && PROJECT.equals(experience.path("context").asString(""))) approved=true;
+            }
+        } catch (tools.jackson.core.JacksonException invalidDocument) { throw conflict(); }
+        if (!approved) throw conflict();
+        admit(service,grant,event);
+        db.update("UPDATE realtime_sessions SET summary=? WHERE id=?",FIXTURE,event.sessionId());
+        return new FixtureContext("order-service",target);
+    }
+
+    private void requireFixture(String service,String grant,long owner,UUID id) {
+        if (!fixtures) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        authenticate(service,grant,owner,id);
+        grants.requireAdmitted(owner,id,grant);
+        if (!FIXTURE.equals(sessions.heartbeat(owner,id).summary())) throw conflict();
+    }
+
+    @PostMapping("/api/internal/realtime/local-interviews/fixture-permit")
+    @Transactional
+    public java.util.Map<String, Boolean> fixturePermit(@RequestHeader("X-Realtime-Service") String service, @RequestHeader("X-Realtime-Grant") String grant,
+                                                        @Valid @RequestBody Session event) {
+        requireFixture(service,grant,event.accountId(),event.sessionId());
+        sessions.markProviderStarted(event.accountId(),event.sessionId());
+        return java.util.Map.of("started",true);
+    }
+
+    @PostMapping("/api/internal/realtime/local-interviews/fixture-turn")
+    @Transactional
+    public Prompt fixtureTurn(@RequestHeader("X-Realtime-Service") String service, @RequestHeader("X-Realtime-Grant") String grant,
+                              @Valid @RequestBody FixtureTurn event) {
+        requireFixture(service,grant,event.accountId(),event.sessionId());
+        sessions.checkpoint(event.accountId(),event.sessionId(),event.ordinal(),FIXTURE);
+        return new Prompt("");
     }
 
     private String target(InterviewSessions.Context context) {
@@ -165,14 +224,23 @@ class LocalInterviewController {
         var context = interviews.context(owner,id);
         session = sessions.get(owner,id);
         if (session.revision()!=2) throw conflict();
+        boolean semantic=FIXTURE.equals(session.summary());
+        if (semantic ? event.topics()==null || event.topics().size()!=2 : event.topics()!=null) throw conflict();
         String request = "local-interview:" + id;
         sessions.finish(owner,id,request);
-        var topics = List.of(new InterviewReports.Topic(firstQuestion(context),"已收到第一段口头回答，内容未经语义评估。",
+        var topics = semantic ? event.topics() : List.of(new InterviewReports.Topic(firstQuestion(context),"已收到第一段口头回答，内容未经语义评估。",
                         "复习时可以列出个人职责、采取的行动和结果。"),
                 new InterviewReports.Topic(followUp(session.summary()),"已收到追问回答，内容未经语义评估。",
                         "下次练习时可说明判断依据，并给出可核验的例子。"));
-        String summary="本地合成电话练习已完成两轮。肩部构图未评估。以下为复习建议，能力仍待验证。";
-        if ("VIDEO".equals(session.mode())) {
+        boolean video="VIDEO".equals(session.mode());
+        String summary;
+        if (semantic) {
+            long grounded=topics.stream().filter(t -> t!=null && !"本轮没有可核验的回答要点。".equals(t.answerHighlights())).count();
+            summary="本次 MiMo 合成面试共两题，其中 " + grounded + " 题已关联回答要点。";
+        } else {
+            summary=video ? "本地合成视频练习已完成两轮。" : "本地合成电话练习已完成两轮。肩部构图未评估。以下为复习建议，能力仍待验证。";
+        }
+        if (video) {
             String advice=db.queryForObject("""
                     SELECT local_interview_lighting,local_video_framing FROM realtime_sessions WHERE id=?
                     """,(row,n)->{
@@ -180,9 +248,20 @@ class LocalInterviewController {
                 String lightAdvice=lighting==null ? "照明未评估。" : LocalCallLighting.valueOf(lighting).suggestion();
                 return lightAdvice+(framing==null ? LocalCallFraming.UNASSESSED : LocalCallFraming.valueOf(framing)).suggestion();
             },id);
-            summary="本地合成视频练习已完成两轮。" + advice;
+            summary+=advice;
         }
         return reports.complete(owner,id,request,new InterviewReports.Input(target(context),summary,topics));
+    }
+
+    private RealtimeSessionService.SessionView cancelLocal(long owner, UUID id) {
+        // Once a supplier request may have been sent, leave the reservation available for reconciliation.
+        int paused=db.update("""
+                UPDATE realtime_sessions s SET status='PAUSED',updated_at=now()
+                WHERE s.id=? AND s.account_id=? AND s.status='ACTIVE' AND s.summary=?
+                AND EXISTS (SELECT 1 FROM realtime_provider_gate g WHERE g.session_id=s.id AND g.segment=s.segment AND g.state='STARTED')
+                """, id,owner,FIXTURE);
+        if (paused==1 || "PAUSED".equals(sessions.get(owner,id).status())) return sessions.get(owner,id);
+        return sessions.abortBeforeProvider(owner,id);
     }
 
     @Scheduled(fixedDelay=60000,initialDelay=60000)
@@ -193,6 +272,6 @@ class LocalInterviewController {
                     AND status='ACTIVE' AND created_at<now()-interval '6 minutes'
                 ORDER BY created_at LIMIT 50 FOR UPDATE SKIP LOCKED
                 """,(r,n)->new Session(r.getLong(1),r.getObject(2,UUID.class)));
-        for (var row : rows) sessions.abortBeforeProvider(row.accountId(),row.sessionId());
+        for (var row : rows) cancelLocal(row.accountId(),row.sessionId());
     }
 }

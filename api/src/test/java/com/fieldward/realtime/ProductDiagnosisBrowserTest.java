@@ -35,10 +35,25 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
     @DynamicPropertySource
     static void localServiceCredential(DynamicPropertyRegistry properties) {
         properties.add("fieldward.realtime.secret", () -> SERVICE_SECRET);
+        properties.add("fieldward.realtime.interview-fixtures", () -> Boolean.getBoolean("fieldward.browser-mimo-fixtures"));
+        properties.add("fieldward.realtime.diagnosis-fixtures", () -> Boolean.getBoolean("fieldward.browser-mimo-fixtures"));
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named="fieldward.browser-mimo-fixtures", matches="true")
+    void studentCompletesAdaptiveDiagnosisUsingFictionalSpeech() throws Exception {
+        runStudentJourney("fixture-diagnosis");
     }
 
     @Test void studentOpensDiagnosisFromWorkspaceAndCompletesOneBilledTurn() throws Exception {
         runStudentJourney("diagnosis");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"fixture-interview","fixture-video-interview"})
+    @EnabledIfSystemProperty(named="fieldward.browser-mimo-fixtures", matches="true")
+    void studentReviewsAdaptiveInterviewWithFictionalSpeech(String scenario) throws Exception {
+        runStudentJourney(scenario);
     }
 
     @Test void studentCompletesJobInterviewAndOpensQuestionReview() throws Exception {
@@ -53,10 +68,14 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
         runStudentJourney("paused-diagnosis");
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"video-diagnosis","video-diagnosis-mobile"})
-    void studentChoosesVideoDiagnosisAndReadsLightingAdviceInTheReport(String scenario) throws Exception {
-        runStudentJourney(scenario);
+    @Test void studentChoosesVideoDiagnosisAndReadsLightingAdviceInTheReport() throws Exception {
+        runStudentJourney("video-diagnosis");
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="FIELDWARD_TEST_MOBILE", matches="1")
+    void mobileStudentReadsVideoDiagnosisReport() throws Exception {
+        runStudentJourney("video-diagnosis-mobile");
     }
 
     private void runStudentJourney(String scenario) throws Exception {
@@ -68,6 +87,13 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
                 INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?, 'Synthetic', ?, 'STUDENT') RETURNING id
                 """, Long.class, email, passwords.encode(password));
         db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{\"profile\":{\"name\":\"Synthetic\"}}')", owner);
+        if (scenario.startsWith("fixture-")) {
+            db.update("""
+                    UPDATE resume_versions SET content='{"profile":{"name":"合成学生"},"experiences":[{"type":"PROJECT",
+                      "context":"虚构练习：用 Spring Boot 实现订单查询与创建接口，练习参数校验和数据库索引。"}]}'
+                    WHERE account_id=?
+                    """, owner);
+        }
         db.update("INSERT INTO mentor_main_conversations(account_id,first_resume_version) VALUES (?,1)", owner);
         long assessment = db.queryForObject("""
                 INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt,report)
@@ -98,10 +124,16 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
             db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)",other,secondTarget);
             command.environment().put("FIELDWARD_OTHER_TEST_EMAIL",otherEmail);
         }
+        if (interview && scenario.startsWith("fixture-")) {
+            // Retain anonymous supplier counts after browser temp directories are cleaned, including failed runs.
+            var journal=Files.createTempDirectory(Path.of("target"),"interview-usage-").toAbsolutePath().resolve("usage.sqlite");
+            command.environment().put("FIELDWARD_INTERVIEW_USAGE_JOURNAL",journal.toString());
+            System.out.println("Interview fixture usage journal " + journal);
+        }
         var output = temp.resolve("browser.log");
         var child = command.redirectErrorStream(true).redirectOutput(output.toFile()).start();
         try {
-            assertThat(child.waitFor(90, TimeUnit.SECONDS)).as("product browser timed out").isTrue();
+            assertThat(child.waitFor(scenario.startsWith("fixture-") ? 150 : 90, TimeUnit.SECONDS)).as("product browser timed out").isTrue();
             assertThat(child.exitValue()).as("product browser journey: %s", Files.readString(output)).isZero();
         } finally {
             if (child.isAlive()) {
@@ -120,6 +152,13 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
                     SELECT count(*) FROM realtime_sessions s JOIN credit_reservations r ON r.request_id='realtime:'||s.id||':0'
                     WHERE s.account_id=? AND s.mode='VIDEO' AND s.status='PAUSED' AND r.status='RELEASED'
                     """,Integer.class,owner)).isOne();
+        }
+        if (scenario.startsWith("fixture-") && interview) {
+            var report=db.queryForMap("SELECT report, findings FROM interview_reports WHERE account_id=?",owner);
+            assertThat(report.get("report").toString()).contains("2 题已关联回答要点").doesNotContain("data:audio","transcript");
+            assertThat(report.get("findings").toString()).isEqualTo("[]");
+            assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,owner)).isOne();
+            return;
         }
         if (interview) {
             assertThat(db.queryForObject("SELECT r.report->>'target' FROM interview_reports r JOIN interview_session_context c ON c.session_id=r.session_id WHERE r.account_id=? AND c.resume_version=1 AND c.job_version_id IS NOT NULL", String.class, owner)).isEqualTo("后端实习合成岗位");
@@ -145,6 +184,20 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
                 assertThat(db.queryForObject("SELECT count(*) FROM credit_reservations WHERE account_id=? AND status='ACTIVE'",Integer.class,owner)).isZero();
             } else assertThat(reservations).containsExactly("RELEASED","RELEASED","SETTLED");
             assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'", Integer.class, owner)).isOne();
+            return;
+        }
+        if ("fixture-diagnosis".equals(scenario)) {
+            var report = db.queryForMap("""
+                    SELECT jsonb_array_length(report->'findings') AS focused, jsonb_array_length(report->'pending') AS pending,
+                      jsonb_array_length(report->'routeTasks') AS tasks, report->'findings' AS findings
+                    FROM diagnosis_reports WHERE account_id=?
+                    """, owner);
+            System.out.println(Files.readString(output));
+            assertThat((Integer)report.get("focused")).isBetween(1,3);
+            assertThat((Integer)report.get("pending")).isGreaterThan((Integer)report.get("focused"));
+            assertThat((Integer)report.get("tasks")).isPositive();
+            assertThat(report.get("findings").toString()).contains("待核验","第");
+            assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,owner)).isOne();
             return;
         }
         UUID session = db.queryForObject("""

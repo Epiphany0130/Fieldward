@@ -1,6 +1,7 @@
 export function localDiagnosisPort(dev: boolean, protocol: string, hostname: string, value?: string): number | undefined
 export function browserDiagnosis(options: {
   port: number
+  fixtureOnly?: boolean
   getAccount: () => string | undefined
   onQuestion?: (question?: string) => void
   onCompleted?: () => void
@@ -13,5 +14,6 @@ export function browserDiagnosis(options: {
   revalidate(): Promise<void>
   startTurn(): void
   endTurn(): void
+  submitFixture(answer: string): void
   complete(): void
 }

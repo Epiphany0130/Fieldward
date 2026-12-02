@@ -19,7 +19,7 @@ def fake_pcm_secret(secret):
 
 
 class PcmWebSocketTransport(WebSocketTransport):
-    def __init__(self, secret, coordinator_factory, clock, authority=None, diagnosis_factory=None, diagnosis_coordinator_factory=None, local_video=False):
+    def __init__(self, secret, coordinator_factory, clock, authority=None, diagnosis_factory=None, diagnosis_coordinator_factory=None, local_video=False, fixture_answers=None):
         if diagnosis_factory is None:
             if authority is not None:
                 raise ValueError('synthetic PCM cannot use Java grant authority')
@@ -30,6 +30,7 @@ class PcmWebSocketTransport(WebSocketTransport):
             raise ValueError('diagnosis requires shared authority')
         if local_video and diagnosis_factory is None:
             raise ValueError('video requires a bound diagnosis')
+        self.fixture_answers = fixture_answers
         self.local_video = local_video
         self.diagnosis_factory = diagnosis_factory
         self.diagnosis_coordinator_factory = diagnosis_coordinator_factory
@@ -113,6 +114,7 @@ class PcmWebSocketTransport(WebSocketTransport):
         segment = coordinator = turn = cancellation = ack_task = diagnosis = renewal_task = read_task = None
         prompt = 'Respond briefly'
         completed = False
+        fixture_answer_delivered = False
         disconnect_started = False
         generation = 0
         owns_slot = False
@@ -122,7 +124,13 @@ class PcmWebSocketTransport(WebSocketTransport):
         revision = 0
         try:
             message = await self._read(reader, 5)
-            media = call_media(message) if self.local_video else {}
+            fixture_mode = self.fixture_answers is not None
+            if fixture_mode and message.pop('fixtureOnly', None) is not True:
+                raise ValueError('fixture-only handshake required')
+            media = call_media(message) if self.local_video or fixture_mode else {}
+            if fixture_mode and message.get('mode') != 'PHONE':
+                raise ValueError('fixtures require phone mode')
+            used_answers = set()
             mode = message.get('mode')
             if message.get('type') != 'open' or (not self.local_video and mode != 'PHONE'):
                 raise ValueError
@@ -136,7 +144,7 @@ class PcmWebSocketTransport(WebSocketTransport):
                     raise ValueError('PCM requires a guarded diagnosis session')
                 if diagnosis.authority is not self.authority:
                     raise ValueError('mismatched authority')
-                started = await asyncio.wait_for(asyncio.to_thread(diagnosis.begin, account, session, grant, mode, ticket), 5)
+                started = await asyncio.wait_for(asyncio.to_thread(diagnosis.begin, account, session, grant, mode, ticket), self.completion_timeout if fixture_mode else 5)
                 expires = diagnosis.grant_deadline
                 prompt = started['plan']['question']
                 checkpoint = getattr(diagnosis.api, 'local_diagnosis_progress', None)
@@ -175,7 +183,7 @@ class PcmWebSocketTransport(WebSocketTransport):
             await self._send(writer, opened)
 
             async def finish(pcm, make_coordinator, token, cancelled):
-                nonlocal generation, prompt, disconnect_started, coordinator, revision
+                nonlocal generation, prompt, disconnect_started, coordinator, revision, fixture_answer_delivered
                 try:
                     if token != generation:
                         return
@@ -238,7 +246,9 @@ class PcmWebSocketTransport(WebSocketTransport):
                             'data': base64.b64encode(result.audio[offset:offset + 24000]).decode()})
                     if token == generation and self.clock() < expiry():
                         await self._send(writer, {'type': 'turn_complete', 'understanding_usage': result.understanding_usage,
-                                                  'tts_usage': result.tts_usage, **({'question': prompt} if checkpoint else {})})
+                                                  'tts_usage': result.tts_usage, **({'question': prompt} if checkpoint or fixture_mode else {})})
+                        if fixture_mode:
+                            fixture_answer_delivered = True
                 except ConnectionError:
                     pass
                 finally:
@@ -289,10 +299,14 @@ class PcmWebSocketTransport(WebSocketTransport):
                         await self._send(writer, {'type': 'closed'})
                     break
                 if kind == 'complete' and diagnosis and set(message) == {'type', 'finish_request', 'report_event'} and segment is None and (turn is None or turn.done()) and not ack_pending:
+                    if fixture_mode and not fixture_answer_delivered:
+                        raise ValueError('complete a fixture answer first')
                     await asyncio.wait_for(asyncio.to_thread(diagnosis.complete, message['finish_request'], message['report_event']), self.completion_timeout)
                     completed = True
                     await self._send(writer, {'type': 'completed'})
                     break
+                if fixture_mode and kind.startswith('pcm_'):
+                    raise ValueError('fixture mode does not accept recordings')
                 if kind == 'pcm_start' and set(message) == {'type', 'encoding', 'sample_rate', 'channels'} and segment is None and (turn is None or turn.done()) and not ack_pending:
                     if self._reserved:
                         raise ValueError
@@ -302,9 +316,18 @@ class PcmWebSocketTransport(WebSocketTransport):
                 elif kind == 'pcm_chunk' and set(message) == {'type', 'sequence', 'data'} and segment is not None and type(message['sequence']) is int and message['sequence'] == sequence and isinstance(message['data'], str):
                     segment.append(base64.b64decode(message['data'], validate=True))
                     sequence += 1
-                elif kind == 'pcm_end' and set(message) == {'type'} and segment is not None:
-                    pcm = segment.take()
-                    segment = None
+                elif (kind == 'pcm_end' and set(message) == {'type'} and segment is not None
+                      or kind == 'fixture_answer' and fixture_mode and set(message) == {'type','answer'}):
+                    if fixture_mode:
+                        choice = message['answer']
+                        if self._reserved or choice in used_answers or choice not in self.fixture_answers or ack_pending:
+                            raise ValueError('invalid fixture answer')
+                        used_answers.add(choice)
+                        pcm = self.fixture_answers[choice]
+                        self._reserved = True
+                    else:
+                        pcm = segment.take()
+                        segment = None
                     make_coordinator = (lambda: self.diagnosis_coordinator_factory(diagnosis)
                                         if self.diagnosis_coordinator_factory is not None and diagnosis is not None
                                         else self.factory())

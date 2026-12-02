@@ -23,6 +23,7 @@ class MimoDiagnosisPlanner:
         self.lock = threading.Lock()
         self.state = 'new'
         self.points = []
+        self.point_rounds = []
 
     @staticmethod
     def _text(value, limit):
@@ -102,14 +103,16 @@ class MimoDiagnosisPlanner:
             self.state = 'active'
         return copy.deepcopy(result)
 
-    def observe(self, points):
+    def observe(self, points, turn_number=None):
         if (not isinstance(points, list) or not 1 <= len(points) <= 4
                 or any(not self._text(point, 500) for point in points)):
             raise ValueError('invalid evidence')
         with self.lock:
             if self.state != 'active' or len(self.points) + len(points) > self.MAX_POINTS:
                 raise ValueError('invalid state or evidence limit')
+            round_number = turn_number or (self.point_rounds[-1] + 1 if self.point_rounds else 1)
             self.points.extend(points)
+            self.point_rounds.extend([round_number] * len(points))
 
     def finish(self, modules):
         with self.lock:
@@ -126,8 +129,9 @@ class MimoDiagnosisPlanner:
                 return copy.deepcopy(self.report)
             self.state = 'finishing'
             points = list(self.points)
+            rounds = list(self.point_rounds)
         result = self._request(
-            'Return JSON with exactly summary and findings. Each finding has capabilityId, outcome '
+            'Use Simplified Chinese. Return JSON with exactly summary and findings. Each finding has capabilityId, outcome '
             '(PASSED or NEEDS_PRACTICE), highlight, and evidence (nonempty array of zero-based indexes '
             'into keypoints). Assess only supplied module IDs and only from supplied evidence; do not '
             'fabricate claims or treat missing evidence as failure. Omit unassessed modules. '
@@ -149,23 +153,35 @@ class MimoDiagnosisPlanner:
             seen.add(item['capabilityId'])
             # Index references do not establish semantic support for a model claim.
             # Keep every outcome pending until an independently verified assessment exists.
+            citations = []
+            for index in dict.fromkeys(item['evidence']):
+                # Bound two quotes in Java UTF-16 units, even for non-BMP input.
+                excerpt = points[index].encode('utf-16-le')[:420].decode('utf-16-le', errors='ignore')
+                citations.append(f'第{rounds[index]}轮：{excerpt}')
+                if len(citations) == 2:
+                    break
             findings.append({'capabilityId': item['capabilityId'], 'outcome': 'PENDING',
-                             'highlight': 'AI 关联要点（待核验）：' + points[item['evidence'][0]][:470]})
+                             'highlight': 'AI 关联要点（待核验）：' + '；'.join(citations)})
         findings.extend({'capabilityId': module, 'outcome': 'PENDING', 'highlight': '证据不足，待核验'}
                         for module in modules if module not in seen)
-        report = {'summary': '本次内容待进一步核验。', 'findings': findings, 'presentationAdvice': None}
+        report = {'summary': f'本次聚焦 {len(modules)} 个模块，其中 {len(seen)} 个有可引用的回答要点。能力待进一步核验。', 'findings': findings, 'presentationAdvice': None}
         with self.lock:
             if self.state != 'finishing':
                 raise ValueError('provider closed')
             self.report = report
             self.points.clear()
+            self.point_rounds.clear()
             self.state = 'finished'
         return copy.deepcopy(report)
+
+    def observe_turn(self, points, number):
+        self.observe(points, number)
 
     def clear(self):
         with self.lock:
             self.state = 'closed'
             self.points.clear()
+            self.point_rounds.clear()
             for name in ('modules', 'report'):
                 if hasattr(self, name):
                     delattr(self, name)

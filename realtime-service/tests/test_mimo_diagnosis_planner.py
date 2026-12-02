@@ -24,7 +24,7 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(self.provider.plan('backend', '合成简历', ['java', 'db']), self.plan)
         self.provider.observe(['未说明实现'])
         report = self.provider.finish(['java', 'db'])
-        self.assertEqual(report['findings'], [{'capabilityId': 'java', 'outcome': 'PENDING', 'highlight': 'AI 关联要点（待核验）：未说明实现'},
+        self.assertEqual(report['findings'], [{'capabilityId': 'java', 'outcome': 'PENDING', 'highlight': 'AI 关联要点（待核验）：第1轮：未说明实现'},
                                              {'capabilityId': 'db', 'outcome': 'PENDING', 'highlight': '证据不足，待核验'}])
         self.assertEqual(self.provider.finish(['java', 'db']), report)
         self.assertEqual(len(self.http.requests), 2)
@@ -140,3 +140,19 @@ class TraceabilityTest(unittest.TestCase):
         self.assertIn('合成要点：尝试过 Java', finding['highlight'])
         self.assertIn('待核验', finding['highlight'])
         self.assertNotIn('invented', finding['highlight'])
+
+class CitedReportTest(unittest.TestCase):
+    def test_distinct_rounds_remain_traceable_without_accepting_model_skill_claims(self):
+        http = FakeHttp([{'modules':['sql'], 'question':'练习？'}, {'summary':'精通', 'findings':[
+            {'capabilityId':'sql','outcome':'PASSED','highlight':'精通','evidence':[1,0]}]}])
+        planner = MimoDiagnosisPlanner(http, test_only=True)
+        planner.plan('java','虚构项目',['sql'])
+        planner.observe(['使用联合索引'])
+        planner.observe(['检查执行计划'])
+        report = planner.finish(['sql'])
+        self.assertIn('第2轮',report['findings'][0]['highlight'])
+        self.assertIn('第1轮',report['findings'][0]['highlight'])
+        self.assertIn('检查执行计划',report['findings'][0]['highlight'])
+        self.assertIn('使用联合索引',report['findings'][0]['highlight'])
+        self.assertEqual(report['findings'][0]['outcome'],'PENDING')
+        self.assertNotIn('精通',str(report))

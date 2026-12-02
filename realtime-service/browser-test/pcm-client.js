@@ -16,7 +16,7 @@ export class PcmClient {
       if (this.socket.readyState === 1 && !this.completing) this.socket.send(JSON.stringify({ type: 'close' }))
       this.socket.close(); this.socket = undefined
     }
-    this.completing = false
+    this.completing = false; this.opened = false
     this.output = []; this.outputBytes = 0
   }
   releaseCapture() {
@@ -45,8 +45,9 @@ export class PcmClient {
     const generation = this.generation
     try {
       if (mode !== 'PHONE' && (mode !== 'VIDEO' || (!this.sampleLighting && !this.previewVideo))) throw Error('unsupported call mode')
-      const stream = await this.getMedia({ audio: true, video: mode === 'VIDEO' })
-      if (generation !== this.generation) { stream.getTracks().forEach(track => track.stop()); return }
+      if (this.fixtureOnly && mode !== 'PHONE' && !this.allowFixtureVideo) throw Error('fixtures require phone mode')
+      const stream = this.fixtureOnly && mode === 'PHONE' ? undefined : await this.getMedia({ audio: !this.fixtureOnly, video: mode === 'VIDEO' })
+      if (generation !== this.generation) { stream?.getTracks().forEach(track => track.stop()); return }
       this.stream = stream
       let lighting, framing
       if (mode === 'VIDEO' && this.previewVideo) this.previewVideo(stream)
@@ -64,19 +65,24 @@ export class PcmClient {
         if (framing !== undefined && !['UNASSESSED','FRAMED','EDGE','TILTED'].includes(framing)) throw Error('invalid framing sample')
       }
       const socket = this.socket = this.makeSocket(`ws://127.0.0.1:${port}/`)
-      socket.onopen = () => socket.send(JSON.stringify({ type: 'open', account_id: account, session_id: session, grant, mode, ...(lighting ? {lighting} : {}), ...(framing ? {framing} : {}) }))
+      socket.onopen = () => socket.send(JSON.stringify({ type: 'open', account_id: account, session_id: session, grant, mode, ...(this.fixtureOnly ? {fixtureOnly:true} : {}), ...(lighting ? {lighting} : {}), ...(framing ? {framing} : {}) }))
       socket.onmessage = async event => {
         if (generation !== this.generation) return
         try {
           const message = JSON.parse(event.data)
           if (message.type === 'opened') {
-            if (this.captureAbort || this.capture) throw Error('duplicate handshake')
-            this.captureAbort = new AbortController()
-            const capture = await this.makeCapture(stream, bytes => {
-              if (generation === this.generation) this.sendChunk(bytes)
-            }, this.captureAbort.signal)
-            if (generation !== this.generation) { capture.stop(); return }
-            this.capture = capture; this.onQuestion?.(message.question); this.onStatus('已连接本地 PCM 假服务。')
+            if (this.opened) throw Error('duplicate handshake')
+            this.opened = true
+            if (!this.fixtureOnly) {
+              this.captureAbort = new AbortController()
+              const capture = await this.makeCapture(stream, bytes => {
+                if (generation === this.generation) this.sendChunk(bytes)
+              }, this.captureAbort.signal)
+              if (generation !== this.generation) { capture.stop(); return }
+              this.capture = capture
+            }
+            this.onQuestion?.(message.question)
+            this.onStatus(this.fixtureOnly ? '已连接合成语音演练。' : '已连接本地 PCM 假服务。')
             clearTimeout(this.readyTimer); this.readyTimer = undefined
             this.readyResolve?.(); this.readyResolve = this.readyReject = undefined
           } else if (message.type === 'completed' && this.completing) {
@@ -95,13 +101,19 @@ export class PcmClient {
             this.onTurnComplete?.(message.question)
             const audio = new Uint8Array(this.outputBytes); let offset = 0
             for (const bytes of this.output) { audio.set(bytes, offset); offset += bytes.length }
-            this.output = []; this.outputBytes = 0; this.playAudio(audio)
+            this.output = []; this.outputBytes = 0
+            if (audio.length) this.playAudio(audio)
             this.onStatus(`测试完成：理解 ${message.understanding_usage?.total_tokens ?? '未知'}，语音 ${message.tts_usage?.total_tokens ?? '未知'} tokens。`)
           } else if (message.type === 'error' || message.type === 'turn_error') throw Error('server error')
         } catch { if (generation === this.generation) this.fail() }
       }
       socket.onclose = socket.onerror = () => { if (generation === this.generation) this.fail() }
     } catch { if (generation === this.generation) this.fail() }
+  }
+  submitFixture(answer) {
+    if (!this.fixtureOnly || !this.opened || this.busy || this.completing || this.socket?.readyState !== 1) return
+    this.busy = true
+    this.socket.send(JSON.stringify({type:'fixture_answer', answer}))
   }
   startTurn() {
     if (!this.capture || this.recording || this.busy || this.completing || this.socket?.readyState !== 1) return
@@ -125,7 +137,7 @@ export class PcmClient {
     if (this.recording && !this.ending) { this.ending = true; this.endTimer = setTimeout(() => this.finishTurn(), 600) }
   }
   completeDiagnosis() {
-    if (!this.capture || this.busy || this.ignoring || this.completing || this.socket?.readyState !== 1) return
+    if (!(this.capture || (this.fixtureOnly && this.opened)) || this.busy || this.ignoring || this.completing || this.socket?.readyState !== 1) return
     this.completing = true
     this.releaseCapture()
     try {

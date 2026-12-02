@@ -29,8 +29,12 @@ class MentorChatController {
     private final MentorTurns turns;
     private final MentorModel model;
     private final MentorAsyncStream stream;
+    private final ChatForgetRequests forget;
+    private final tools.jackson.databind.json.JsonMapper json;
 
-    MentorChatController(MentorTurns turns, MentorModel model, MentorAsyncStream stream) {
+    MentorChatController(MentorTurns turns, MentorModel model, MentorAsyncStream stream, ChatForgetRequests forget, tools.jackson.databind.json.JsonMapper json) {
+        this.forget = forget;
+        this.json = json;
         this.turns = turns;
         this.model = model;
         this.stream = stream;
@@ -51,15 +55,12 @@ class MentorChatController {
         if (!Long.toString(student.accountId()).equals(message.accountId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前登录账号已变更，请重新登录后再发送");
         }
-        if (ChatForgetIntent.matches(message.content())) {
+        if (forget.matches(message.content())) {
             turns.requireThread(student.accountId(),side);
+            var notice = forget.handle(student.accountId(), side, message.content());
             response.setContentType("text/event-stream;charset=UTF-8");
             response.setHeader("Cache-Control","no-store");
-            response.getWriter().write("""
-                    event:notice
-                    data:{"text":"遗忘功能尚未开放，这次请求没有删除任何内容。处理范围需要区分长期记忆、原始对话、上传文件和简历版本，待功能开放后再逐项确认。"}
-
-                    """);
+            response.getWriter().write("event:notice\ndata:" + json.writeValueAsString(notice) + "\n\n");
             return;
         }
         var claim = turns.claimStream(student.accountId(), side, message.requestId().toString(), message.content(), model.available());

@@ -123,7 +123,13 @@ class DiagnosisRecovery:
             self.recoverable.add(operation)
 
     def start_provider_call(self, operation, model):
-        operation = str(uuid.UUID(operation))
+        return self._begin_usage_record(str(uuid.UUID(operation)), model)
+
+    def start_anonymous_provider_call(self, model):
+        """For a separately authorized interview; create no diagnosis recovery identity."""
+        return self._begin_usage_record(None, model)
+
+    def _begin_usage_record(self, operation, model):
         if model not in ('mimo-v2.6-pro', 'mimo-v2.5-tts'):
             raise ValueError('unsupported provider model')
         call = str(uuid.uuid4())
@@ -133,7 +139,7 @@ class DiagnosisRecovery:
             with self.db:
                 if self.db.execute('SELECT count(*) FROM provider_usage').fetchone()[0] >= self.MAX_PROVIDER_CALLS:
                     raise RuntimeError('provider usage ledger full')
-                if not self.db.execute('SELECT 1 FROM pending WHERE operation=?', (operation,)).fetchone():
+                if operation is not None and not self.db.execute('SELECT 1 FROM pending WHERE operation=?', (operation,)).fetchone():
                     raise ValueError('unknown operation')
                 self.db.execute('INSERT INTO provider_usage(id,model) VALUES (?,?)', (call, model))
             self._provider_inflight += 1

@@ -762,3 +762,20 @@ class DiagnosisSessionTest(unittest.TestCase):
         self.assertEqual(self.media.sessions, {})
         with self.assertRaises(ValueError):
             self.service.media(b'data')
+
+class OpeningTimeTest(unittest.TestCase):
+    def test_student_gets_the_full_idle_window_after_model_finishes_planning(self):
+        secret = b'x' * 32
+        identifier = str(uuid.uuid4())
+        now = [100]
+        planner = Planner()
+        def plan(direction, resume, route):
+            now[0] = 111
+            return {'modules':route, 'question':'Q?'}
+        planner.plan = plan
+        session = DiagnosisSession(secret, Api(), FakeProvider(), planner, lambda *args:None, clock=lambda:now[0])
+        try:
+            session.begin(3, identifier, grant(secret,3,identifier,220),'PHONE')
+            self.assertEqual(session.idle_deadline,141)
+        finally:
+            session.close()

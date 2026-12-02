@@ -13,16 +13,18 @@ import {registerStudent} from './student-browser-actions.mjs'
 import { terminate } from './pcm-e2e-checks.js'
 
 const scenario = process.argv[3] || 'diagnosis'
+const fixtureInterview = ['fixture-interview','fixture-video-interview'].includes(scenario)
+const fixtureDiagnosis = scenario === 'fixture-diagnosis'
 const learning = scenario === 'learning'
-assert(['learning','diagnosis','interview','beginner','experienced','direction-chat','video-interview','video-diagnosis','video-diagnosis-mobile','paused-diagnosis'].includes(scenario))
+assert(fixtureDiagnosis || fixtureInterview || ['forget-chat','forget-chat-copy','learning','diagnosis','interview','beginner','experienced','direction-chat','video-interview','video-diagnosis','video-diagnosis-mobile','paused-diagnosis'].includes(scenario))
 const beginner = ['beginner','direction-chat'].includes(scenario) ? await import('./beginner-journey.mjs') : null
-const videoInterview = scenario === 'video-interview'
+const videoInterview = ['video-interview','fixture-video-interview'].includes(scenario)
 const videoDiagnosis = scenario.startsWith('video-diagnosis')
 const videoCall = videoInterview || videoDiagnosis
 const referenceCamera = videoCall && process.env.FIELDWARD_POSE_REFERENCE_CAMERA
 const expectedFraming = referenceCamera ? '双肩均在画面内' : '肩部构图未评估'
 const diagnosisStart = videoDiagnosis ? '开始视频诊断' : '开始电话诊断'
-const interview = scenario === 'interview' || videoInterview
+const interview = scenario === 'interview' || videoInterview || fixtureInterview
 const experienced = scenario === 'experienced' ? await import('./experienced-journey.mjs') : null
 const upload = process.env.FIELDWARD_TEST_DOCX
 const expectedSource = process.env.FIELDWARD_TEST_SOURCE
@@ -33,6 +35,10 @@ assert(Number.isInteger(apiPort) && apiPort > 0 && apiPort <= 65535)
 const { FIELDWARD_TEST_EMAIL: email, FIELDWARD_TEST_PASSWORD: password, FIELDWARD_REALTIME_SECRET: secret } = process.env
 assert(email && password && secret, 'Run via ProductDiagnosisBrowserTest')
 // Vite can expose prefixed environment variables. Only the Python process needs the service credential.
+const interviewUsagePath = process.env.FIELDWARD_INTERVIEW_USAGE_JOURNAL
+delete process.env.FIELDWARD_INTERVIEW_USAGE_JOURNAL
+const fixtureKey = process.env.MIMO_API_KEY
+delete process.env.MIMO_API_KEY
 delete process.env.FIELDWARD_TEST_EMAIL
 delete process.env.FIELDWARD_TEST_PASSWORD
 delete process.env.FIELDWARD_REALTIME_SECRET
@@ -117,8 +123,8 @@ function devTools(browser) {
       await call('Network.enable')
       await call('Page.enable')
     },
-    async evaluate(expression) {
-      const value = await call('Runtime.evaluate', {expression, returnByValue: true, userGesture: true})
+    async evaluate(expression, awaitPromise = false) {
+      const value = await call('Runtime.evaluate', {expression, awaitPromise, returnByValue: true, userGesture: true})
       if (value.exceptionDetails) throw Error('Page interaction failed')
       return value.result.value
     },
@@ -129,8 +135,14 @@ async function startLocalService(kind) {
   const script = fileURLToPath(new URL('../local_' + kind + '.py', import.meta.url))
   const args = ['-u', script, '--java-port', String(apiPort)]
   if (kind === 'diagnosis') args.push('--outbox', path.join(temp,'outbox.sqlite'))
+  const fixtureProvider = scenario === 'fixture-' + kind || (kind === 'interview' && fixtureInterview)
+  if (fixtureProvider) args.push('--mimo-fixtures')
+  if (fixtureInterview && kind === 'interview') {
+    assert(interviewUsagePath, 'missing isolated interview usage path')
+    args.push('--usage-journal', interviewUsagePath)
+  }
   const child = spawn('python3', args, {
-    env:{...process.env, FIELDWARD_REALTIME_SECRET:secret, PYTHONDONTWRITEBYTECODE:'1'}, stdio:['ignore','pipe','inherit'],
+    env:{...process.env, ...(fixtureProvider && {MIMO_API_KEY:fixtureKey}), FIELDWARD_REALTIME_SECRET:secret, PYTHONDONTWRITEBYTECODE:'1'}, stdio:['ignore','pipe','inherit'],
   })
   children.push(child)
   let output = ''
@@ -143,9 +155,11 @@ async function startLocalService(kind) {
 }
 
 async function runJourney() {
+  if (fixtureInterview) process.env.VITE_FIELDWARD_INTERVIEW_FIXTURES = '1'
+  if (fixtureDiagnosis) process.env.VITE_FIELDWARD_DIAGNOSIS_FIXTURES = '1'
   process.env.FIELDWARD_API_PORT = String(apiPort)
   if (learning) process.env.VITE_FIELDWARD_LEARNING_PORT = await startLocalService('learning')
-  if (!interview && !learning) process.env.VITE_FIELDWARD_DIAGNOSIS_PORT = await startLocalService('diagnosis')
+  if (!interview && !learning && !scenario.startsWith('forget-chat')) process.env.VITE_FIELDWARD_DIAGNOSIS_PORT = await startLocalService('diagnosis')
   if (interview || experienced) process.env.VITE_FIELDWARD_INTERVIEW_PORT = await startLocalService('interview')
   process.chdir(web)
   const vitePath = createRequire(path.join(web, 'package.json')).resolve('vite')
@@ -172,7 +186,6 @@ async function runJourney() {
   await once(chrome, 'spawn')
   const browser = devTools(chrome)
   await browser.attach()
-  if (['learning','direction-chat','video-diagnosis-mobile'].includes(scenario)) await browser.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true})
   const mobile = process.env.FIELDWARD_TEST_MOBILE === '1'
   if (mobile) {
     await browser.call('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:3,mobile:true})
@@ -209,6 +222,10 @@ async function runJourney() {
   }
   await evaluate(`document.querySelector('button[type="submit"]').click()`)
   const driver = {...browser, until, expectedSource}
+  if (scenario.startsWith('forget-chat')) {
+    await (await import('./forget-chat.mjs')).exerciseForgetChat(driver, scenario === 'forget-chat-copy')
+    return
+  }
   if (learning) {
     await (await import('./topic-learning.mjs')).exerciseTopicLearning(driver)
     return
@@ -227,13 +244,73 @@ async function runJourney() {
   function waitForFrame(direction, type, count = 1) {
     return until(type, () => (browser.frames.get(`Network.webSocketFrame${direction}/${type}`) || 0) >= count)
   }
-  if (interview) {
+  if (interview && scenario !== 'fixture-video-interview') {
     await until('job selection', () => evaluate(`(() => { const choice = document.querySelector('input[value="job"]'); if (choice) choice.click(); return !!choice })()`))
     await until('synthetic job option', () => evaluate(`(() => {
       const option = [...document.querySelectorAll('option')].find(o => o.textContent.includes('后端实习合成岗位'));
       if (!option) return false;
       option.parentElement.value = option.value; option.parentElement.dispatchEvent(new Event('change', {bubbles:true})); return true;
     })()`))
+  }
+  if (fixtureInterview) {
+    if (videoInterview) {
+      await until('loaded interview mode selector', () => evaluate("!!document.querySelector('input[value=VIDEO]')"))
+      await evaluate("document.querySelector('input[value=VIDEO]').click()")
+      await browser.call('Browser.setPermission',{permission:{name:'camera'},setting:'granted',origin:base},null)
+    }
+    await clickButton('开始模拟面试')
+    const current = () => evaluate("document.querySelector('[aria-label=当前面试问题]')?.textContent")
+    const opening = await until('context-specific interview opening',current,40000)
+    assert.match(opening,/订单|接口|Spring|校验|数据库|索引|查询/i)
+    await clickButton('使用慢查询排查的合成回答')
+    const followup = await until('follow-up about selected spoken answer', async () => {
+      const value = await current()
+      return value && value !== opening && /索引|查询|执行计划|字段|数据库|顺序/.test(value) && value
+    },60000)
+    await clickButton('使用请求校验的合成回答')
+    await until('second semantic answer processed', () => evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='完成面试')"),60000)
+    await clickButton('完成面试')
+    await until('saved interview report', () => evaluate("location.pathname==='/workspace/interview-reports' && document.querySelectorAll('article section').length===2"))
+    const result = await evaluate("Array.from(document.querySelectorAll('article section')).map(section=>[section.querySelector('h3').textContent,section.querySelector('p').textContent])")
+    assert.equal(result[0][0],opening)
+    assert.equal(result[1][0],followup)
+    assert.match(result[0][1],/索引|执行计划/)
+    assert.match(result[1][1],/校验|测试/)
+    assert.equal(await evaluate('capturedTracks.filter(t=>t.kind==="audio").length'),0)
+    assert.equal(browser.frames.get('Network.webSocketFrameSent/pcm_chunk') || 0,0)
+    if (videoInterview) assert(await evaluate("sampledCameraFrames===1 && capturedTracks.every(t=>t.readyState==='ended') && document.querySelector('article').innerText.includes('画面建议')"))
+    await clickButton('在旁聊中复习')
+    await until('saved question review', () => evaluate("location.pathname==='/workspace' && new URLSearchParams(location.search).has('side') && document.body.innerText.includes('面经复习')"))
+    console.log('合成面试首问与追问', opening, followup)
+    return
+  }
+  if (fixtureDiagnosis) {
+    await clickButton('开始合成语音诊断')
+    const question = () => evaluate("document.querySelector('[aria-label=当前问题]')?.textContent")
+    const opening = await until('model first question',question,35000)
+    assert.match(opening,/订单|接口|Spring|校验|数据库|索引/i)
+    let previous = opening
+    for (const [label,topic,otherTopic] of [['使用联合索引',/索引|执行计划|字段|列顺序/,/校验|空值/],
+                                 ['检查参数校验',/校验|验证|测试|异常|参数|状态码|400|四百|商品/,/索引|执行计划/]]) {
+      await clickButton(label)
+      previous = await until('answer-specific question',async () => {
+        const value = await question()
+        return value && value !== previous && topic.test(value) && value
+      },35000)
+      assert.doesNotMatch(previous,otherTopic)
+      assert.ok((previous.match(/[？?]/g) || []).length <= 1)
+      console.log('虚构回答「' + label + '」的追问：' + previous)
+    }
+    assert.equal(await evaluate('capturedTracks.length'),0)
+    assert.equal(browser.frames.get('Network.webSocketFrameSent/pcm_chunk') || 0,0)
+    await clickButton('完成诊断')
+    await until('saved report link', () => evaluate("document.querySelector('main a[href*=report]')?.click() || location.pathname.includes('report')"),35000)
+    await until('cited report and route', () => evaluate("document.querySelector('[aria-label=诊断报告]')?.innerText.includes('待核验') && document.body.innerText.includes('进入个人学习路线')"))
+    console.log('首问：' + opening)
+    console.log(await evaluate("document.querySelector('[aria-label=诊断报告]').innerText"))
+    await evaluate("document.querySelector('[aria-label=诊断报告] a').click()")
+    await until('learning route', () => evaluate("document.querySelector('h1')?.textContent.includes('学习路线')"))
+    return
   }
   const camera = setting => browser.call('Browser.setPermission',{permission:{name:'camera'},setting,origin:base},null)
   if (videoCall) {
@@ -312,6 +389,6 @@ try {
   try { await terminate(chrome) }
   finally {
     try { blockingProxy?.close(); await vite?.close() }
-    finally { await Promise.all(children.map(child => terminate(child))); await rm(temp, {recursive: true, force: true}) }
+    finally { await Promise.all(children.map(child => terminate(child))); await rm(temp, {recursive: true, force: true, maxRetries: 5, retryDelay: 100}) }
   }
 }

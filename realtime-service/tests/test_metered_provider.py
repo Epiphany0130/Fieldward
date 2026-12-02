@@ -9,6 +9,40 @@ from metered_provider import MeteredProvider
 
 
 class MeteredProviderTest(unittest.TestCase):
+    def test_anonymous_interview_calls_persist_counts_and_failures_without_diagnosis_operations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'interview-usage.sqlite')
+            journal = DiagnosisRecovery(path)
+            replies = [
+                {'usage': {'prompt_tokens':4, 'completion_tokens':3, 'total_tokens':7, 'answer':'private'}},
+                {'usage': {'prompt_tokens':1, 'completion_tokens':2, 'total_tokens':3}},
+                TimeoutError('supplier timeout'),
+            ]
+            def post(*args):
+                result = replies.pop(0)
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            metered = MeteredProvider(post, journal, None)
+            try:
+                metered({'model':'mimo-v2.6-pro', 'messages':['private']}, 5, threading.Event())
+                metered({'model':'mimo-v2.5-tts', 'messages':['private']}, 5, threading.Event())
+                with self.assertRaises(TimeoutError):
+                    metered({'model':'mimo-v2.5-tts'}, 5, threading.Event())
+            finally:
+                journal.close()
+            reopened = DiagnosisRecovery(path)
+            try:
+                records = reopened.export_provider_usage()
+                self.assertCountEqual([(r['model'],r['status'],r['total_tokens']) for r in records],
+                    [('mimo-v2.6-pro','KNOWN',7),('mimo-v2.5-tts','KNOWN',3),('mimo-v2.5-tts','UNKNOWN',None)])
+                self.assertEqual(set(records[0]), {'id','model','status','prompt_tokens','completion_tokens','total_tokens'})
+                self.assertEqual(reopened.db.execute('SELECT count(*) FROM pending').fetchone(), (0,))
+                self.assertEqual(reopened.db.execute('SELECT count(*) FROM staged').fetchone(), (0,))
+                self.assertFalse(reopened.recoverable)
+            finally:
+                reopened.close()
+
     def test_failed_provider_gate_never_dispatches_or_records_call(self):
         with tempfile.TemporaryDirectory() as directory:
             store = DiagnosisRecovery(os.path.join(directory, 'outbox'))

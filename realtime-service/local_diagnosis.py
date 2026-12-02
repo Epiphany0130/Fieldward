@@ -1,4 +1,4 @@
-"""Run the recovery-enabled local diagnosis with a synthetic planner and audio replies."""
+"""Run the recovery-enabled local diagnosis with offline replies or explicitly enabled MiMo fixtures."""
 import argparse
 import asyncio
 import base64
@@ -10,7 +10,9 @@ import wave
 
 from urllib.parse import urlencode
 
+from diagnosis_fixtures import answers_pcm, fixture_context
 from java_api import JavaApi
+from mimo_http_transport import MimoHttpTransport
 from mimo_turn import MimoTurnCoordinator
 from pcm_demo import fake_post as demo_post
 from pcm_recovery_service import LocalPcmDiagnosisService
@@ -67,11 +69,24 @@ class SyntheticPlanner:
         self.checkpoint_summary = ''
 
 
-async def serve(secret, port, path):
-    api = LocalSyntheticApi(f'http://127.0.0.1:{port}', secret)
-    service = LocalPcmDiagnosisService(
-        secret.encode(), api, lambda: MimoTurnCoordinator(fake_post), SyntheticPlanner,
-        path, test_only=True, shared_admission=True, renewal_interval=120, local_video=True)
+class FixtureDiagnosisApi(JavaApi):
+    def context(self, account, session, grant):
+        return fixture_context(super().context(account, session, grant))
+
+    def provider_start(self, account, session, grant):
+        return self._request('/local-diagnosis-fixture-start', grant, {'accountId': account, 'sessionId': session})
+
+
+async def serve(secret, port, path, *, fixture_post=None):
+    address = f'http://127.0.0.1:{port}'
+    if fixture_post is None:
+        service = LocalPcmDiagnosisService(
+            secret.encode(), LocalSyntheticApi(address, secret), lambda: MimoTurnCoordinator(fake_post), SyntheticPlanner,
+            path, test_only=True, shared_admission=True, renewal_interval=120, local_video=True)
+    else:
+        service = LocalPcmDiagnosisService(
+            secret.encode(), FixtureDiagnosisApi(address, secret), None, None, path, test_only=True,
+            shared_admission=True, metered_post=fixture_post, fixture_answers=answers_pcm())
     try:
         server = await service.start()
         print(f'Local diagnosis port: {server.sockets[0].getsockname()[1]}', flush=True)
@@ -84,13 +99,18 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--java-port', type=int, default=18080)
     parser.add_argument('--outbox', required=True, help='SQLite file in an owner-only directory')
+    parser.add_argument('--mimo-fixtures', action='store_true', help='use MiMo with only the bundled fictional résumé and speech')
     args = parser.parse_args()
     secret = os.environ.get('FIELDWARD_REALTIME_SECRET', '')
     if len(secret.encode()) < 32:
         parser.error('FIELDWARD_REALTIME_SECRET must contain at least 32 bytes')
     if not 1 <= args.java_port <= 65535:
         parser.error('invalid Java port')
+    key = os.environ.get('MIMO_API_KEY')
+    if args.mimo_fixtures and not key:
+        parser.error('MIMO_API_KEY required for the fixture experiment')
     try:
-        asyncio.run(serve(secret, args.java_port, args.outbox))
+        asyncio.run(serve(secret, args.java_port, args.outbox,
+                          fixture_post=MimoHttpTransport(key) if args.mimo_fixtures else None))
     except KeyboardInterrupt:
         pass

@@ -6,7 +6,7 @@ import MentorDirectionChange from './MentorDirectionChange.vue'
 import MentorMarkdown from './MentorMarkdown.vue'
 
 const props = defineProps<{ accountId: string; sideId: string | null; readOnly?: boolean }>()
-const emit = defineEmits<{ expired: []; directionChanged: [] }>()
+const emit = defineEmits<{ expired: []; directionChanged: []; refreshAfterForget: [notice: string] }>()
 const turns = ref<MentorTurn[]>([])
 const loading = ref(true)
 const loadingEarlier = ref(false)
@@ -14,6 +14,7 @@ const ready = ref(false)
 const available = ref(false)
 const message = ref('')
 const capabilityNotice = ref('')
+const forgetProposal = ref<string>()
 const draft = ref('')
 const editSeed = ref<StudentMessage>()
 const syncing = ref(false)
@@ -104,6 +105,7 @@ async function send(input: StudentMessage) {
   if (busy.value || !ready.value || syncing.value) return
   message.value = ''
   capabilityNotice.value = ''
+  forgetProposal.value = undefined
   if (!turns.value.some(({ requestId }) => requestId === input.requestId)) pending.value = input
   currentRequest.value = input.requestId
   partial.value = ''
@@ -118,6 +120,8 @@ async function send(input: StudentMessage) {
       const shouldScroll = nearEnd()
       if (event.name === 'notice') {
         capabilityNotice.value = event.text
+        forgetProposal.value = event.forgetProposal
+        if (event.historyChanged) emit('refreshAfterForget', event.text)
         pending.value = null
       } else if (event.name === 'delta') {
         partial.value += event.text
@@ -131,6 +135,12 @@ async function send(input: StudentMessage) {
     })
   } catch (error) {
     if (!unmounted) {
+      if (input.content.startsWith('确认遗忘 ')) {
+        const notice = error instanceof ApiError && error.status === 409 ? error.message
+          : '未收到有效的遗忘确认回执，请核对重新加载后的资料。'
+        emit('refreshAfterForget', notice)
+        return
+      }
       handleError(error)
       partial.value = ''
       await syncHistory(input.requestId)
@@ -141,6 +151,13 @@ async function send(input: StudentMessage) {
     partial.value = ''
     schedulePoll()
   }
+}
+
+function decideForget(confirm: boolean) {
+  if (forgetProposal.value) void send({
+    requestId: crypto.randomUUID(),
+    content: (confirm ? '确认遗忘 ' : '取消遗忘 ') + forgetProposal.value,
+  })
 }
 
 function submit() {
@@ -247,7 +264,15 @@ onBeforeUnmount(() => {
         </li>
       </ol>
     </div>
-    <p v-if="capabilityNotice" class="notice chat-notice" role="status">{{ capabilityNotice }}</p>
+    <div v-if="capabilityNotice" class="notice chat-notice" role="status">
+      <p class="forget-preview">{{ capabilityNotice }}</p>
+      <div v-if="forgetProposal" class="composer-actions">
+        <button type="button" class="button button-quiet" :disabled="busy || syncing"
+                @click="decideForget(false)">取消遗忘</button>
+        <button type="button" class="button button-primary" :disabled="busy || syncing"
+                @click="decideForget(true)">确认遗忘所列资料</button>
+      </div>
+    </div>
     <div v-if="message" class="chat-notice">
       <p class="notice notice-error" role="alert">{{ message }}</p>
       <button v-if="!busy" type="button" class="button button-quiet" @click="reloadHistory">重新加载对话</button>
@@ -271,6 +296,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.forget-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
 .mentor-chat { display: grid; min-width: 0; }
 .mentor-thread { min-height: 15rem; max-height: min(54dvh, 38rem); overflow: auto; padding: clamp(.9rem, 3vw, 1.35rem); }
 .mentor-thread:focus-visible { outline-offset: -4px; }

@@ -40,7 +40,7 @@ class _LazyPlanner:
 
 class LocalPcmDiagnosisService:
     def __init__(self, secret, api, coordinator_factory, planner_factory, recovery_path,
-                 *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None, retry_interval=1, shared_admission=False, metered_post=None, local_video=False):
+                 *, test_only=False, clock=time.time, startup_timeout=5, renewal_interval=None, retry_interval=1, shared_admission=False, metered_post=None, local_video=False, fixture_answers=None):
         if test_only is not True or not math.isfinite(startup_timeout) or startup_timeout <= 0 or not math.isfinite(retry_interval) or retry_interval <= 0 or (renewal_interval is not None and (not math.isfinite(renewal_interval) or renewal_interval <= 0)):
             raise ValueError('explicit local test opt-in required')
         if local_video and (not shared_admission or metered_post is not None):
@@ -73,7 +73,7 @@ class LocalPcmDiagnosisService:
             return MimoDiagnosisTurn(MeteredProvider(metered_post, self.recovery, lambda: session.operation,
                                      before_call=session.provider_request_permit), test_only=True)
         self.transport = PcmWebSocketTransport(secret, coordinator_factory, clock=clock,
-                                               authority=self.authority, diagnosis_factory=create, local_video=local_video,
+                                               authority=self.authority, diagnosis_factory=create, local_video=local_video, fixture_answers=fixture_answers,
                                                diagnosis_coordinator_factory=metered_turn if metered_post is not None else None)
         self.transport.renew_interval = renewal_interval
 

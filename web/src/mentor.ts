@@ -74,7 +74,7 @@ export interface StudentMessage {
 type MentorEvent =
   | { name: 'turn' | 'done' | 'interrupted'; turn: MentorTurn }
   | { name: 'delta'; text: string }
-  | { name: 'notice'; text: string }
+  | { name: 'notice'; text: string; forgetProposal?: string; historyChanged?: boolean }
 
 function readEvent(frame: string): MentorEvent | null {
   let name = ''
@@ -84,7 +84,11 @@ function readEvent(frame: string): MentorEvent | null {
     if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
   }
   if (!data.length) return null
-  if (name === 'delta' || name === 'notice') return { name, text: JSON.parse(data.join('\n')).text }
+  if (name === 'delta') return { name, text: JSON.parse(data.join('\n')).text }
+  if (name === 'notice') {
+    const notice = JSON.parse(data.join('\n'))
+    return { name, text: notice.text, forgetProposal: notice.forgetProposal, historyChanged: notice.historyChanged === true }
+  }
   if (name === 'turn' || name === 'done' || name === 'interrupted') {
     return { name, turn: JSON.parse(data.join('\n')) }
   }

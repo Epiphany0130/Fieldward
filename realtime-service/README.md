@@ -4,7 +4,7 @@ This directory contains a fake provider and loopback-only TCP and test WebSocket
 
 An `open` frame contains `account_id`, `session_id`, `mode` (`PHONE` or `VIDEO`), and a Java-compatible `grant`. It must arrive within five seconds. The service validates the signature, account, session, expiry and maximum five-minute lifetime, then responds with `opened`. Subsequent `media` frames have a zero-based `sequence` and base64 `data`; the service responds with `ack` in order. A `close` frame closes the provider and connection; disconnect, invalid frames, idle timeout, expiry and service shutdown also clean up. Frames are limited to 64 KiB. Reconnecting requires a fresh grant and starts sequence numbering again.
 
-Standalone demos use process-local replay protection until grant expiry. The local product diagnosis records single-use admission in Java’s database. New Java grants include a random nonce so a new grant can be issued within the same second; older grants remain valid until they expire. Keep the experiment on trusted loopback listeners. Java defaults to disabled. The local profile opens the authenticated diagnosis paths described below. The current bounded free-text checkpoint cannot prove that submitted text excludes a transcript, and the segment charge is provisional rather than measured provider cost.
+Standalone demos use process-local replay protection until grant expiry. The local product diagnosis records single-use admission in Java’s database. New Java grants include a random nonce so a new grant can be issued within the same second; older grants remain valid until they expire. Keep the experiment on trusted loopback listeners. Java defaults to disabled. The local profile opens the authenticated diagnosis paths described below. The public checkpoint API accepts a progress stage and persists its server-defined label. The segment charge is provisional until reconciled with measured provider cost.
 
 Run `python3 -m unittest discover -s tests` from this directory. The transport tests require permission to bind a loopback socket.
 
@@ -22,6 +22,14 @@ Use an isolated local Fieldward database and a synthetic student account with a 
 
 The browser obtains its account, creation intent, session and short-lived grant from the signed-in Java service. The Python process uses the synthetic-turn permission and database-backed admission. Disconnecting a registered synthetic operation releases its unused reservation. If the browser leaves before registration, the next local start can reclaim the hold once its five-minute creation intent expires. A reservation with unknown external cost remains protected and blocks a second hold. Production builds omit this route.
 
+### Adaptive diagnosis with fictional speech
+
+For the real-provider phone exercise use the same signed-in student workflow and a separate private outbox. Enable the Java property `fieldward.realtime.diagnosis-fixtures=true` on the loopback `local-diagnosis` profile. Start Python with `--mimo-fixtures` and provide `MIMO_API_KEY` in that process's environment. Set `VITE_FIELDWARD_DIAGNOSIS_FIXTURES=1` on the Vite development server alongside the listener port.
+
+Select Java 后端开发 and submit a résumé with this exact text in the context field of a project experience: **虚构练习：用 Spring Boot 实现订单查询与创建接口，练习参数校验和数据库索引。** The service matches that project locally and sends only its bundled text and recognized Java catalog modules. Choose **开始合成语音诊断** and select either response to hear a follow-up about the chosen answer. The browser sends only the answer ID. The server uses the corresponding bundled, synthetic Mandarin WAV. Each recording can be used once per session. Completing the exercise saves cited observations and a personal route. The report identifies the round behind each observation and leaves ability verification pending.
+
+From `api/`, run `mvn -Dfieldward.browser-product=true -Dfieldward.browser-mimo-fixtures=true -Dtest=ProductDiagnosisBrowserTest#studentCompletesAdaptiveDiagnosisUsingFictionalSpeech test` with the test key in the environment to verify the live journey on an isolated database. The run sends a planning request, two understanding/TTS pairs, and a report request to MiMo. The ordinary browser tests stay offline. A disconnect after a provider start may leave a test reservation under review.
+
 ## Signed-in student phone and video interviews
 
 Start the Java API on `server.address=127.0.0.1` with the `local-interview` Spring profile and its isolated test database. Share a randomly generated `FIELDWARD_REALTIME_SECRET` of at least 32 bytes between Java and Python. Use a student with a submitted résumé and test credits.
@@ -33,7 +41,19 @@ Start the Java API on `server.address=127.0.0.1` with the `local-interview` Spri
 
 Video mode uses the same local frame for a 32 × 24 lighting sample and a single on-device shoulder-framing check. A dedicated worker loads the pinned, self-hosted MediaPipe model. The loopback service receives lighting and framing categories. Low confidence, missing assets or unsupported devices produce an explicit unassessed shoulder-framing result. Reports use these categories for setup suggestions only. Camera denial ends the attempt and releases its reservation. [Measurement scope, license and verification](../docs/superpowers/plans/fieldward-local-video-framing.md)
 
-A user cancellation releases the reservation. If the browser or runner exits abruptly, the local profile checks every minute for abandoned reservations older than six minutes. To run the signed-in phone and video diagnosis and interview journeys using freshly generated test credentials, execute `mvn -f api/pom.xml -Dfieldward.browser-product=true -Dtest=ProductDiagnosisBrowserTest test`.
+Cancelling an offline interview releases the reservation. If the browser or runner exits abruptly, the local profile checks every minute for abandoned reservations older than six minutes. To run the signed-in phone and video diagnosis and interview journeys using freshly generated test credentials, execute `mvn -f api/pom.xml -Dfieldward.browser-product=true -Dtest=ProductDiagnosisBrowserTest test`.
+
+For connected synthetic interview acceptance, also enable the Java property `fieldward.realtime.interview-fixtures=true`, start the interview runner with `--mimo-fixtures` and a server-side `MIMO_API_KEY`, and set `VITE_FIELDWARD_INTERVIEW_FIXTURES=1` in the local Vite process. The fixture résumé must include a `PROJECT` experience with the exact context “虚构练习：用 Spring Boot 实现订单查询与创建接口，练习参数校验和数据库索引。” Choose the Java backend direction or the fictional job “后端实习合成岗位” with requirements “Java and SQL”. The browser offers two locally synthesized answers. MiMo generates the opening and listens to each selected sample to choose supported keypoints and ask a follow-up. The saved report links both questions to their highlights and review suggestions. Phone uses no devices; video requests just the camera for the local single-frame advice. After supplier dispatch, cancellation retains the test reservation for reconciliation. The experiment admits only these fixtures, with production media and job material gated on supplier retention verification.
+
+The fixture runner journals supplier attempts before dispatch in `~/.fieldward-local-interview/usage.sqlite`. Set `--usage-journal PATH` to use another SQLite file in an owner-only directory. Each row stores a random call ID, model, status and validated prompt/completion/total token counts. A timeout or incomplete usage leaves the counts unknown. Both Pro understanding/planning and TTS use the same journal. The limit is 10,000 rows, including unknown attempts. No interview session, account ID, grant, audio, model output or diagnosis recovery operation is recorded. Inspect counts after a run with the following read-only query. Caching details, prices, and cash settlement are unavailable from these rows.
+
+```sql
+SELECT model, status, COUNT(*) AS calls, SUM(prompt_tokens) AS prompt_tokens,
+       SUM(completion_tokens) AS completion_tokens, SUM(total_tokens) AS total_tokens
+FROM provider_usage GROUP BY model, status;
+```
+
+Run `mvn -f api/pom.xml -Dfieldward.browser-product=true -Dfieldward.browser-mimo-fixtures=true -Dtest=ProductDiagnosisBrowserTest#studentReviewsAdaptiveInterviewWithFictionalSpeech test` with a server-side key for the connected phone/job and video/direction browser journeys. The test prints its per-run journal path under the API build target; the file survives browser cleanup.
 
 ## Knowledge-point calls on the student workspace
 

@@ -99,6 +99,7 @@ class DiagnosisSession:
         self.cleanup_inflight = 0
         self.renewing = False
         self.lease_epoch = 0
+        self.turn_number = 0
 
     def is_settled(self):
         with self.lock:
@@ -262,7 +263,7 @@ class DiagnosisSession:
         del self.begin_identity, self.begin_epoch
         self.grant_deadline = expires
         self.state = 'active'
-        self.idle_deadline = now + 30
+        self.idle_deadline = self.clock() + 30
         self._arm(min(expires, self.idle_deadline))
         return {'plan': copy.deepcopy(plan), 'capabilities': capabilities}
 
@@ -328,9 +329,14 @@ class DiagnosisSession:
         if (not isinstance(points, list) or len(points) > 4
                 or any(not isinstance(point, str) or not point.strip() or len(point) > 500 for point in points)):
             raise ValueError('invalid evidence')
+        self.turn_number += 1
         if points:
             self._external(self.provider_request_permit)
-            self._external(self.bridge.provider.observe, list(points))
+            observe_turn = getattr(self.bridge.provider, 'observe_turn', None)
+            if callable(observe_turn):
+                self._external(observe_turn, list(points), self.turn_number)
+            else:
+                self._external(self.bridge.provider.observe, list(points))
         self.idle_deadline = self.clock() + 30
         self._arm(min(self.grant_deadline, self.idle_deadline))
 

@@ -45,6 +45,72 @@ class PcmDiagnosisTest(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
 
+    async def connect_fixtures(self):
+        from unittest.mock import patch
+        from authorization import SharedGrantAuthority
+        self.api.consume_grant = lambda *args, **media: {'accepted': True}
+        self.transport.authority = self.authority = SharedGrantAuthority(SECRET, self.api, clock=lambda:100)
+        self.transport.fixture_answers = {'first': b'\x01\x02', 'second': b'\x01\x02'}
+        send = self.send
+        async def fixture_handshake(writer, message):
+            await send(writer, dict(message, fixtureOnly=True))
+        with patch.object(self, 'send', fixture_handshake):
+            reader, writer, _ = await self.connect()
+        self.assertEqual((await self.receive(reader))['type'], 'opened')
+        return reader, writer
+
+    async def request_fixture_completion(self, reader, writer):
+        await self.send(writer, {'type':'complete', 'finish_request':'finish', 'report_event':'report'})
+        return (await self.receive(reader))['type']
+
+    def assert_no_report_or_settlement(self):
+        self.assertEqual(self.finished, [])
+        self.assertFalse(any(isinstance(call, tuple) and call[0]=='report' for call in self.api.calls))
+
+    async def test_fixture_completion_rejects_zero_answers_before_requesting_report(self):
+        reader, writer = await self.connect_fixtures()
+        finish_calls = []
+        self.planner.finish = lambda modules: finish_calls.append(modules)
+        self.assertEqual(await self.request_fixture_completion(reader,writer), 'error')
+        self.assertEqual(finish_calls, [])
+        self.assert_no_report_or_settlement()
+
+    async def failed_fixture_answer(self, reader, writer):
+        from mimo_turn import TurnError
+        class FailedTts(FakeTurn):
+            def run(self, pcm, prompt):
+                raise TurnError('tts')
+        self.transport.factory = FailedTts
+        await self.send(writer, {'type':'fixture_answer', 'answer':'first'})
+        response = await self.receive(reader)
+        self.assertEqual((response['type'], response['stage']), ('turn_error','tts'))
+        self.transport.factory = FakeTurn
+
+    async def test_fixture_completion_rejects_answer_with_failed_tts(self):
+        reader, writer = await self.connect_fixtures()
+        await self.failed_fixture_answer(reader,writer)
+        self.assertEqual(await self.request_fixture_completion(reader,writer), 'error')
+        self.assert_no_report_or_settlement()
+
+    async def test_fixture_completion_allows_success_after_an_earlier_turn_failed(self):
+        reader, writer = await self.connect_fixtures()
+        await self.failed_fixture_answer(reader,writer)
+        await self.send(writer, {'type':'fixture_answer', 'answer':'second'})
+        self.assertEqual((await self.receive(reader))['type'], 'audio_chunk')
+        self.assertEqual((await self.receive(reader))['type'], 'turn_complete')
+        self.assertEqual(await self.request_fixture_completion(reader,writer), 'completed')
+        self.assertEqual(self.finished, ['finish'])
+        self.assertEqual(sum(isinstance(call, tuple) and call[0]=='report' for call in self.api.calls), 1)
+
+    async def test_report_after_success_still_requires_provider_authorization(self):
+        reader, writer = await self.connect_fixtures()
+        await self.send(writer, {'type':'fixture_answer', 'answer':'first'})
+        self.assertEqual((await self.receive(reader))['type'], 'audio_chunk')
+        self.assertEqual((await self.receive(reader))['type'], 'turn_complete')
+        self.api.provider_start = lambda *args: {'started': False}
+        self.assertEqual(await self.request_fixture_completion(reader,writer), 'error')
+        self.assert_no_report_or_settlement()
+
     async def test_injected_turn_cannot_run_when_provider_gate_rejects(self):
         called = []
         class ExternalTurn(FakeTurn):

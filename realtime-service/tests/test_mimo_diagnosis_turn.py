@@ -48,3 +48,15 @@ class DiagnosisTurnTest(unittest.TestCase):
 
     def test_requires_explicit_test_opt_in(self):
         with self.assertRaises(ValueError): MimoDiagnosisTurn(lambda *args: None)
+
+    def test_student_hears_only_the_first_followup_when_model_appends_other_topics(self):
+        spoken = []
+        def post(body, *_):
+            if body['model'] == 'mimo-v2.6-pro':
+                content = {'question': '你怎么选择联合索引的列顺序？请求校验呢？', 'evidence':['添加了联合索引']}
+                return {'choices':[{'message':{'content':json.dumps(content)}}]}
+            spoken.append(body['messages'][0]['content'])
+            return {'choices':[{'message':{'audio':{'data':base64.b64encode(output_wav()).decode()}}}]}
+        turn = MimoDiagnosisTurn(post, test_only=True).run(b'\0\0','请介绍订单项目。')
+        self.assertEqual(spoken,['你怎么选择联合索引的列顺序？'])
+        self.assertEqual(turn.question,spoken[0])

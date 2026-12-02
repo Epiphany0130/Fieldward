@@ -6,7 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @ActiveProfiles("local-learning")
 class TopicLearningBrowserIT extends BrowserJourneyFixture {
-    @Test void mobileTextPhoneAndVideoUseTheSameTopicAndLeaveOnlyLearningNotes() throws Exception {
+    @Test void textPhoneAndVideoUseTheSameTopicAndLeaveOnlyLearningNotes() throws Exception {
         long owner = run("learning",null,null);
         org.mockito.Mockito.verify(model,org.mockito.Mockito.times(2)).completeJson(org.mockito.ArgumentMatchers.anyString(),
             org.mockito.ArgumentMatchers.argThat(data -> data instanceof java.util.Map<?,?> input && input.containsKey("recentTeaching")),

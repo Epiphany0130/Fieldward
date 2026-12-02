@@ -38,13 +38,19 @@ class ForgetRequestService {
         return new ForgetProposal(id.toString(), description.strip(), fixed, snapshot.objects(), snapshot.dependencies(), snapshot.sharedSources(), snapshot.sharedDependencies(), snapshot.references(), true);
     }
 
-    private PreviewSnapshot snapshot(long accountId, Scope scope) {
+    PreviewSnapshot snapshot(long accountId, Scope scope) {
         List<PreviewObject> objects = new ArrayList<>();
         preview(objects, scope.notes(), "note", "SELECT n.body FROM mentor_memory_notes n JOIN mentor_main_conversations c ON c.id=n.conversation_id WHERE c.account_id=? AND n.id=? FOR SHARE OF n", accountId);
         preview(objects, scope.turns(), "turn", "SELECT concat_ws(E'\\n',t.student_message,t.mentor_reply) FROM mentor_turns t JOIN mentor_main_conversations c ON c.id=t.conversation_id WHERE c.account_id=? AND t.id=? FOR SHARE OF t", accountId);
         preview(objects, scope.files(), "file", "SELECT f.file_name FROM mentor_files f JOIN mentor_main_conversations c ON c.id=f.conversation_id WHERE c.account_id=? AND f.id=? FOR SHARE OF f", accountId);
         preview(objects, scope.resumes(), "resume", "SELECT content::text FROM resume_versions WHERE account_id=? AND version=? FOR SHARE", accountId);
         // Source content stays out of the returned preview and persisted proposal.
+        var citationState = new ArrayList<String>();
+        for (long turn : scope.turns()) {
+            citationState.add(jdbc.queryForObject("""
+                    SELECT encode(sha256(convert_to(sources::text,'UTF8')),'hex') FROM mentor_turns WHERE id=?
+                    """, String.class, turn));
+        }
         var fileState = new ArrayList<String>();
         for (long file : scope.files()) fileState.add(jdbc.queryForObject(
                 "SELECT json_build_array(content_type, sha256, extracted_text, md5(file_bytes))::text FROM mentor_files WHERE id=?", String.class, file));
@@ -91,13 +97,17 @@ class ForgetRequestService {
             var affected = jdbc.query("""
                 SELECT type, identity, effect FROM (
                     SELECT 'resume_evidence_update' AS type, json_build_array(e.account_id,e.request_id)::text AS identity, 'restrict' AS effect FROM resume_evidence_updates e WHERE e.account_id=? AND e.version=?
+                    UNION SELECT 'interview_session_context', json_build_array(i.session_id)::text, 'cascade' FROM interview_session_context i WHERE i.account_id=? AND i.resume_version=?
+                    UNION SELECT 'personal_job_analysis', json_build_array(j.id)::text, 'review_required' FROM personal_job_analyses j WHERE j.account_id=? AND j.resume_version=?
+                    UNION SELECT 'personal_analysis_legacy_allowance', json_build_array(l.job_version_id)::text, 'review_required' FROM personal_analysis_legacy_allowances l WHERE l.account_id=? AND l.resume_version=?
                     UNION SELECT 'career_skill_session', json_build_array(s.assessment_id)::text, 'cascade' FROM career_skill_sessions s JOIN career_assessments a ON a.account_id=s.account_id AND a.id=s.assessment_id WHERE a.account_id=? AND a.resume_version=?
                     UNION SELECT 'direction_change_proposal', json_build_array(p.id)::text, 'cascade' FROM direction_change_proposals p JOIN career_assessments a ON a.account_id=p.account_id AND (a.id=p.old_assessment_id OR a.id=p.confirmed_assessment_id) WHERE a.account_id=? AND a.resume_version=?
                     UNION SELECT 'legacy_capability_migration', json_build_array(m.account_id,m.assessment_id)::text, 'cascade' FROM legacy_capability_migrations m JOIN career_assessments a ON a.account_id=m.account_id AND a.id=m.assessment_id WHERE a.account_id=? AND a.resume_version=?
                     UNION SELECT 'legacy_capability_unmapped', json_build_array(m.account_id,m.source_type,m.source_id)::text, 'cascade' FROM legacy_capability_unmapped m JOIN career_assessments a ON a.account_id=m.account_id AND a.id=m.assessment_id WHERE a.account_id=? AND a.resume_version=?
                 ) refs ORDER BY type, identity LIMIT 501
                 """, (rs, row) -> new Reference(rs.getString(1), rs.getString(2), rs.getString(3)),
-                accountId, version, accountId, version, accountId, version, accountId, version, accountId, version);
+                accountId, version, accountId, version, accountId, version, accountId, version,
+                accountId, version, accountId, version, accountId, version, accountId, version);
             budget.consume(affected.size());
             references.addAll(affected);
             if (Boolean.TRUE.equals(jdbc.queryForObject(CROSS_ACCOUNT_SKILL_DEPENDENCY, Boolean.class,
@@ -119,7 +129,7 @@ class ForgetRequestService {
         return new PreviewSnapshot(List.copyOf(objects), dependencies.stream().sorted(dependencyOrder).toList(),
                 shared.stream().sorted(sharedOrder).toList(), sharedDependencies.stream().sorted(dependencyOrder).toList(),
                 references.stream().sorted(java.util.Comparator.comparing(Reference::type).thenComparing(Reference::identity)).toList(),
-                hashes.stream().sorted().toList(), List.copyOf(fileState), List.copyOf(ocrState));
+                hashes.stream().sorted().toList(), List.copyOf(citationState), List.copyOf(fileState), List.copyOf(ocrState));
     }
 
     private String fingerprint(PreviewSnapshot snapshot) {
@@ -151,6 +161,33 @@ class ForgetRequestService {
                 next.addAll(jdbc.query("SELECT DISTINCT s.turn_id FROM mentor_generation_sources s JOIN mentor_main_conversations c ON c.id=s.conversation_id WHERE c.account_id=? AND s.source_type=? AND s.source_id IN (" + placeholders(ids.size()) + ") ORDER BY s.turn_id LIMIT 501",
                         (rs, row) -> new Dependency("turn", rs.getLong(1)), args.toArray()));
             }
+            // Historical turns can retain citation excerpts even without a generation-source row.
+            // Match the same public links and legacy label suffixes as MentorPublicSources.
+            var citationTargets = new ArrayList<String>();
+            for (var source : frontier) {
+                switch (source.type()) {
+                    case "note" -> citationTargets.add("记忆 #" + source.id());
+                    case "turn" -> {
+                        citationTargets.add(MentorPublicSources.messagePath(source.id()));
+                        citationTargets.add("消息 #" + source.id());
+                    }
+                    case "file" -> citationTargets.add("/api/mentor/files/" + source.id());
+                    case "resume" -> citationTargets.add("/resume/final?version=" + source.id());
+                }
+            }
+            if (!citationTargets.isEmpty()) {
+                var args = new ArrayList<Object>();
+                args.add(accountId);
+                args.addAll(citationTargets);
+                next.addAll(jdbc.query("""
+                        SELECT t.id FROM mentor_turns t JOIN mentor_main_conversations c ON c.id=t.conversation_id
+                        WHERE c.account_id=? AND EXISTS (
+                            SELECT 1 FROM jsonb_array_elements(t.sources) AS citation
+                            WHERE COALESCE(citation->>'href',
+                                substring(citation->>'label' FROM ' · ((?:记忆|消息) #[1-9][0-9]{0,18})$'))
+                        """ + " IN (" + placeholders(citationTargets.size()) + ")) ORDER BY t.id LIMIT 501",
+                        (rs, row) -> new Dependency("turn", rs.getLong(1)), args.toArray()));
+            }
             budget.consume(next.size());
             var following = new java.util.LinkedHashSet<Dependency>();
             for (var dependency : next) if (discovered.add(dependency)) following.add(dependency);
@@ -167,6 +204,14 @@ class ForgetRequestService {
     private class PreviewBudget {
         private int rows;
         void consume(int amount) { rows += amount; if (amount > 500 || rows > 5000) throw tooLarge(); }
+    }
+
+    public void cancel(long accountId, UUID id) {
+        int changed = jdbc.update("""
+                UPDATE mentor_forget_requests SET preview_fingerprint=NULL
+                WHERE account_id=? AND id=? AND confirmed_at IS NULL AND preview_fingerprint IS NOT NULL
+                """, accountId, id);
+        if (changed == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "预览已失效，请重新预览");
     }
 
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED, propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
@@ -194,9 +239,7 @@ class ForgetRequestService {
         }
         if (expected == null || !expected.equals(actual))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "预览已变更，请重新预览");
-        // File and resume deletion also require shared OCR and foreign-key handling.
-        if (!scope.files().isEmpty() || !scope.resumes().isEmpty())
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "此范围尚未开放");
+        if (!scope.files().isEmpty() || !scope.resumes().isEmpty()) clearOriginals(accountId, scope, current);
         // Dependency IDs in a preview are disclosures, not consent to delete them.
         // The user must request and confirm a new preview with every descendant selected.
         if (!current.dependencies().isEmpty())
@@ -211,6 +254,12 @@ class ForgetRequestService {
         for (long turn : scope.turns()) jdbc.update("DELETE FROM mentor_turns WHERE id=?", turn);
         jdbc.update("UPDATE mentor_forget_requests SET confirmed_scope=CAST(? AS jsonb), confirmed_at=now(), preview_fingerprint=NULL WHERE id=?", json.writeValueAsString(scope), id);
         return new ForgetResult(id.toString(), scope);
+    }
+
+    // The production service always refuses original material removal. Only the factory-seeded
+    // embedded database supplies a test-classpath implementation for its exact five objects.
+    void clearOriginals(long accountId, Scope scope, PreviewSnapshot preview) {
+        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "此范围尚未开放");
     }
 
     private void preview(List<PreviewObject> objects, List<Long> ids, String type, String sql, long owner) {
@@ -231,7 +280,7 @@ class ForgetRequestService {
         if (total == 0 || total > 100) throw bad("请选择一至一百项资料");
     }
     private ResponseStatusException bad(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST, message); }
-    private record PreviewSnapshot(List<PreviewObject> objects, List<Dependency> dependencies, List<SharedSource> sharedSources, List<Dependency> sharedDependencies, List<Reference> references, List<String> hashes, List<String> fileState, List<String> ocrState) {}
+    record PreviewSnapshot(List<PreviewObject> objects, List<Dependency> dependencies, List<SharedSource> sharedSources, List<Dependency> sharedDependencies, List<Reference> references, List<String> hashes, List<String> citationState, List<String> fileState, List<String> ocrState) {}
     // Report only the presence of an invalid legacy link, never the other account's identifiers.
     static final String CROSS_ACCOUNT_SKILL_DEPENDENCY = """
             SELECT EXISTS (

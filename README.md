@@ -32,6 +32,16 @@
 
 如需另建数据库，请使用含 pgvector 的 PostgreSQL 17，并由数据库管理员预先执行 `CREATE EXTENSION IF NOT EXISTS vector`。应用账号需要数据库连接权限及 `public` schema 的 `USAGE`、`CREATE` 权限。
 
+## 在临时库中体验聊天遗忘
+
+在项目根目录执行以下命令。启动器创建新的本机 PostgreSQL，生成合成学生、随机密码、样本对话和引文，并在终端打印 Web 启动命令。普通 API 保持原有的遗忘门控。
+
+```sh
+mvn -f api/pom.xml -Dspring-boot.run.main-class=com.fieldward.mentor.LocalForgetSandbox spring-boot:test-run
+```
+
+在另一个终端进入 `web` 目录，执行启动器打印的命令。用终端提供的合成账号登录，在 Mentor 主对话发送「请忘记我的紫藤样本记忆、对话、附件和第2版简历」。预览列出一条长期记忆、两条对话及引文、一份附带 OCR 文本的 PDF 和独立的第 2 版简历。取消后可刷新查看原记录，或重新预览并确认，再刷新核对保留的橙色样本。重启演示可还原样本。当前第 3 版简历、另一账号的同字节附件及其 OCR 会保留。若同账号还有其他文件共用该来源，或所选简历仍有关联评估、面试或岗位分析，演示会拒绝确认。
+
 ## 账号入口
 
 - 学生在 [注册页](http://127.0.0.1:5178/register) 用邮箱和密码注册，然后登录。刷新可恢复 PostgreSQL 中的会话。
