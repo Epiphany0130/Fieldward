@@ -77,7 +77,7 @@ export async function finishBeginnerJourney(driver) {
   }
   const issues = await driver.evaluate(`(() => {
     const cards = [...document.querySelectorAll('main article')].filter(card => card.querySelector('h2'));
-    const issues = cards.filter(card => /无法计算(匹配度|覆盖率)/.test(card.innerText))
+    const issues = cards.filter(card => /证据覆盖率估算：\\d+%/.test(card.innerText) && /无法计算(匹配度|覆盖率)/.test(card.innerText))
       .map(card => card.querySelector('h2').innerText + ' 同时显示分数和无法计算');
     if (window.innerWidth <= 680) {
       const [a,b] = cards.map(card => card.getBoundingClientRect());
