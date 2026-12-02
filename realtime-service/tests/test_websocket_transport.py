@@ -42,8 +42,12 @@ class WebSocketTransportTest(unittest.IsolatedAsyncioTestCase):
         writer.write(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
         await writer.drain()
 
-    async def receive(self, reader):
-        header = await asyncio.wait_for(reader.readexactly(2), 1)
+    async def receive(self, reader, timeout=1):
+        return await asyncio.wait_for(WebSocketTransportTest.read_frame(reader), timeout)
+
+    @staticmethod
+    async def read_frame(reader):
+        header = await reader.readexactly(2)
         length = header[1] & 127
         if length == 126:
             length = int.from_bytes(await reader.readexactly(2), 'big')
