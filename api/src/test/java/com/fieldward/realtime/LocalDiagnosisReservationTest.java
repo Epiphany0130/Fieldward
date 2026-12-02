@@ -1,0 +1,146 @@
+package com.fieldward.realtime;
+
+import com.fieldward.PostgresIntegrationTest;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.web.server.ResponseStatusException;
+import static org.assertj.core.api.Assertions.*;
+
+@ActiveProfiles("local-diagnosis")
+@org.springframework.test.context.TestPropertySource(properties="fieldward.realtime.secret=synthetic-test-secret-32-bytes-minimum")
+class LocalDiagnosisReservationTest extends PostgresIntegrationTest {
+    @Autowired DiagnosisIntent intents;
+    @Autowired RealtimeSessionService sessions;
+    @Autowired JdbcTemplate db;
+    @Autowired RealtimeController controller;
+    @Autowired RealtimeInternalController internal;
+    @Autowired RealtimeGrantAdmissionController admission;
+    @Autowired RealtimeAuthorization authorization;
+    private static final String SECRET = "synthetic-test-secret-32-bytes-minimum";
+
+    private long studentWithDirection() {
+        long owner = db.queryForObject("""
+                INSERT INTO accounts(email,display_name,password_hash,role) VALUES (?, 'Synthetic','hash','STUDENT') RETURNING id
+                """, Long.class, UUID.randomUUID() + "@test.invalid");
+        db.update("INSERT INTO resume_versions(account_id,version,draft_revision,content) VALUES (?,1,1,'{}')", owner);
+        long assessment = db.queryForObject("""
+                INSERT INTO career_assessments(account_id,resume_version,direction_id,source_digest,status,attempt)
+                VALUES (?,1,'java-backend',?,'WAITING_TEXT',1) RETURNING id
+                """, Long.class, owner, "a".repeat(64));
+        db.update("INSERT INTO career_targets(account_id,assessment_id) VALUES (?,?)",owner,assessment);
+        return owner;
+    }
+
+    @Test void onlyOneReservationUntilDisconnectedAndKnownUnusedOrCompleted() {
+        long owner = studentWithDirection();
+        var session = intents.start(owner, intents.issue(owner), "java-backend", "PHONE").id();
+        var held = intents.issue(owner);
+        assertThatThrownBy(() -> intents.start(owner, held, "java-backend", "PHONE")).isInstanceOf(ResponseStatusException.class);
+        var op = UUID.randomUUID();
+        sessions.registerDiagnosisOperation(owner, session, op);
+        assertThat(sessions.cancelDiagnosisOperation(owner, session, op)).isTrue();
+        assertThat(sessions.cancelDiagnosisOperation(owner, session, op)).isTrue();
+        assertThat(sessions.get(owner, session).status()).isEqualTo("PAUSED");
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?",String.class,"realtime:"+session+":0")).isEqualTo("RELEASED");
+
+        var next = intents.start(owner, held, "java-backend", "PHONE").id();
+        var op2 = UUID.randomUUID();
+        sessions.registerDiagnosisOperation(owner,next,op2);
+        sessions.markProviderStarted(owner,next);
+        assertThat(sessions.cancelDiagnosisOperation(owner,next,op2)).isTrue();
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?",String.class,"realtime:"+next+":0")).isEqualTo("ACTIVE");
+        var third = intents.issue(owner);
+        assertThatThrownBy(() -> intents.start(owner,third,"java-backend","PHONE")).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void abandonedExpiredLocalIntentIsReclaimedAfterReloginButKnownOrPossibleCostsStayHeld() {
+        long owner = studentWithDirection();
+        var first = intents.issue(owner);
+        var abandoned = intents.start(owner,first,"java-backend","PHONE").id();
+        db.update("UPDATE diagnosis_creation_intents SET expires_at=now()-interval '1 minute' WHERE id=?",first);
+        var next = intents.issue(owner);
+        var session = intents.start(owner,next,"java-backend","PHONE").id();
+        assertThat(sessions.get(owner, abandoned).status()).isEqualTo("PAUSED");
+        assertThat(db.queryForObject("SELECT count(*) FROM diagnosis_creation_intents WHERE id=?",Integer.class,first)).isZero();
+        var op = UUID.randomUUID();
+        sessions.registerDiagnosisOperation(owner,session,op);
+        db.update("UPDATE diagnosis_creation_intents SET expires_at=now()-interval '1 minute' WHERE id=?",next);
+        var retry = intents.issue(owner);
+        assertThatThrownBy(() -> intents.start(owner,retry,"java-backend","PHONE")).isInstanceOf(ResponseStatusException.class);
+        sessions.cancelDiagnosisOperation(owner,session,op);
+        intents.issue(owner);
+        assertThat(db.queryForObject("SELECT count(*) FROM diagnosis_creation_intents WHERE id=?",Integer.class,next)).isZero();
+        var unknown = intents.start(owner,retry,"java-backend","PHONE").id();
+        sessions.markProviderStarted(owner,unknown);
+        db.update("UPDATE diagnosis_creation_intents SET expires_at=now()-interval '1 minute' WHERE id=?",retry);
+        var last = intents.issue(owner);
+        assertThatThrownBy(() -> intents.start(owner,last,"java-backend","PHONE")).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void expiredLegacyIntentIsNeverTreatedAsAnAbandonedSyntheticRun() {
+        long owner = studentWithDirection();
+        var intent = intents.issue(owner);
+        var session = intents.start(owner,intent,"java-backend","PHONE").id();
+        db.update("UPDATE diagnosis_creation_intents SET local_synthetic=false,expires_at=now()-interval '1 minute' WHERE id=?",intent);
+        var next = intents.issue(owner);
+        assertThatThrownBy(() -> intents.start(owner,next,"java-backend","PHONE")).isInstanceOf(ResponseStatusException.class);
+        assertThat(sessions.get(owner,session).status()).isEqualTo("ACTIVE");
+        assertThat(db.queryForObject("SELECT status FROM credit_reservations WHERE request_id=?",String.class,"realtime:"+session+":0")).isEqualTo("ACTIVE");
+    }
+
+    @Test void syntheticProfileRejectsExplicitLegacyIntentsAndHistoricalPhoneSessions() {
+        long owner = studentWithDirection();
+        var account = org.mockito.Mockito.mock(com.fieldward.account.AccountPrincipal.class);
+        org.mockito.Mockito.when(account.accountId()).thenReturn(owner);
+        var intent = intents.issue(owner);
+        db.update("UPDATE diagnosis_creation_intents SET local_synthetic=false WHERE id=?",intent);
+        forbidden(() -> intents.start(owner,intent,"java-backend","PHONE"));
+        forbidden(() -> intents.cancel(owner,intent));
+        var id = sessions.start(owner,"DIAGNOSIS","PHONE",UUID.randomUUID().toString()).id();
+        db.update("UPDATE diagnosis_creation_intents SET session_id=?,state='CONSUMED',direction_id='java-backend',mode='PHONE' WHERE id=?",id,intent);
+        forbidden(() -> intents.start(owner,intent,"java-backend","PHONE"));
+        forbidden(() -> intents.cancel(owner,intent));
+        String grant = authorization.issue(owner,id);
+        var operation = UUID.randomUUID();
+        forbidden(() -> controller.grant(account,id));
+        forbidden(() -> admission.consume(SECRET,grant,new RealtimeGrantAdmissionController.Admission(owner,id)));
+        forbidden(() -> internal.syntheticTurn(SECRET,grant,new RealtimeInternalController.Heartbeat(owner,id)));
+        forbidden(() -> internal.completeDiagnosis(SECRET,grant,new RealtimeInternalController.AtomicDiagnosis(owner,id,"f","r",null,0L)));
+        forbidden(() -> internal.recoverDiagnosis(SECRET,new RealtimeInternalController.RecoverDiagnosis(owner,id,operation,"f","r",null,0L)));
+        forbidden(() -> internal.cancelDiagnosisOperation(SECRET,new RealtimeInternalController.DiagnosisOperation(owner,id,operation)));
+        assertThat(sessions.get(owner,id).status()).isEqualTo("ACTIVE");
+    }
+
+    private void forbidden(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(ResponseStatusException.class,
+                error -> assertThat(error.getStatusCode().value()).isEqualTo(403));
+    }
+
+    @Test void completedSyntheticReportRemainsRecoverableAfterExpiredCreationIntentIsCleaned() {
+        long owner = studentWithDirection();
+        var intent = intents.issue(owner);
+        var id = intents.start(owner,intent,"java-backend","PHONE").id();
+        var operation = UUID.randomUUID();
+        var epoch = sessions.registerDiagnosisOperation(owner,id,operation);
+        var report = new com.fieldward.mentor.DiagnosisReports.Input("java-backend","synthetic",java.util.List.of(),null);
+        var recovery = new RealtimeInternalController.RecoverDiagnosis(owner,id,operation,"finish","event",report,epoch);
+        internal.recoverDiagnosis(SECRET,recovery);
+        db.update("UPDATE diagnosis_creation_intents SET expires_at=now()-interval '1 minute' WHERE id=?",intent);
+        intents.issue(owner);
+        assertThat(db.queryForObject("SELECT count(*) FROM diagnosis_creation_intents WHERE id=?",Integer.class,intent)).isZero();
+        assertThat(internal.recoverDiagnosis(SECRET,recovery).sessionId()).isEqualTo(id);
+        assertThat(db.queryForObject("SELECT count(*) FROM credit_ledger WHERE account_id=? AND kind='CONSUME'",Integer.class,owner)).isOne();
+    }
+
+    @Test void clientAbortingBeforeSyntheticCompletionInvalidatesTheOldEpoch() {
+        long owner = studentWithDirection();
+        var intent = intents.issue(owner);
+        var session = intents.start(owner,intent,"java-backend","PHONE").id();
+        long epoch = sessions.registerDiagnosisOperation(owner,session,UUID.randomUUID());
+        intents.cancel(owner,intent);
+        assertThatThrownBy(() -> sessions.finishDiagnosisAtEpoch(owner,session,"late-finish",epoch)).isInstanceOf(ResponseStatusException.class);
+    }
+}

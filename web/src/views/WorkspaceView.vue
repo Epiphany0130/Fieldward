@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { diagnosisPort } from '../diagnosisConfig'
 import { ApiError, api, errorMessage } from '../api'
 import { account, forgetSession } from '../session'
 import MentorChat from '../components/MentorChat.vue'
@@ -114,6 +115,7 @@ onBeforeUnmount(() => ownerGuard.invalidate())
 
 <template>
   <main id="main" tabindex="-1" class="page workspace-page" :aria-busy="loading">
+    <RouterLink v-if="diagnosisPort" :to="{ name: 'diagnosis' }">电话诊断</RouterLink>
     <RouterLink to="/workspace/credits">我的积分</RouterLink> · <RouterLink :to="{ name: 'interview-reports' }">我的面经</RouterLink> · <RouterLink :to="{ name: 'interview-setup' }">准备模拟面试</RouterLink>
     <p v-if="loading" role="status" class="workspace-feedback">正在打开工作台…</p>
     <div v-else-if="message" class="surface workspace-feedback">

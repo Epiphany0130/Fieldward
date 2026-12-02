@@ -11,6 +11,8 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class RealtimeSessionService {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private LocalDiagnosisExperiment localDiagnosis;
     private final JdbcTemplate db;
     private final CreditService credits;
     public RealtimeSessionService(JdbcTemplate db, CreditService credits) { this.db = db; this.credits = credits; }
@@ -133,7 +135,9 @@ public class RealtimeSessionService {
         if (session.status().equals("PAUSED") && segment > 0 && Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM realtime_provider_gate WHERE session_id=? AND segment=? AND state='ABORTED') AND NOT EXISTS(SELECT 1 FROM realtime_provider_gate WHERE session_id=? AND segment=?)", Boolean.class, id, segment-1, id, segment))) return session;
         if (!session.status().equals("ACTIVE") || db.update("UPDATE realtime_provider_gate SET state='ABORTED' WHERE session_id=? AND segment=? AND state='NOT_STARTED'", id, segment) != 1) throw conflict("会话费用待核实，无法释放预留");
         credits.releaseIfPresent("realtime:" + id + ":" + segment);
-        db.update("UPDATE realtime_sessions SET status='PAUSED',segment=segment+1,updated_at=now() WHERE id=?", id);
+        boolean invalidateDiagnosis = localDiagnosis != null && "DIAGNOSIS".equals(session.purpose()) && "PHONE".equals(session.mode());
+        db.update("UPDATE realtime_sessions SET status='PAUSED',segment=segment+1,diagnosis_epoch=diagnosis_epoch+?,updated_at=now() WHERE id=?",
+                invalidateDiagnosis ? 1 : 0, id);
         return read(accountId, id, false);
     }
     private void lockDiagnosisOperation(UUID operation) {
@@ -192,7 +196,14 @@ public class RealtimeSessionService {
         long actual = db.queryForObject("SELECT diagnosis_epoch FROM realtime_sessions WHERE id=?", Long.class, id);
         if (actual == epoch) {
             if (Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE session_id=?)", Boolean.class, id))) return false;
-            db.update("UPDATE realtime_sessions SET diagnosis_epoch=diagnosis_epoch+1 WHERE id=?", id);
+            if (localDiagnosis != null && "PHONE".equals(current.mode()) && "ACTIVE".equals(current.status())
+                    && Boolean.TRUE.equals(db.queryForObject("""
+                        SELECT EXISTS (SELECT 1 FROM realtime_provider_gate g JOIN realtime_sessions s
+                            ON s.id=g.session_id AND s.segment=g.segment
+                            WHERE s.id=? AND s.local_synthetic AND g.state='NOT_STARTED')
+                        """, Boolean.class, id)))
+                abortBeforeProvider(accountId, id);
+            else db.update("UPDATE realtime_sessions SET diagnosis_epoch=diagnosis_epoch+1 WHERE id=?", id);
         }
         db.update("UPDATE diagnosis_operations SET cancelled=true WHERE operation_id=?", operation);
         return true;

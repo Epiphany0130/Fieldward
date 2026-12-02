@@ -17,6 +17,8 @@ class RealtimeInternalController {
     private final RealtimeSessionService sessions;
     private final RealtimeAuthorization authorization;
     private final boolean enabled;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private LocalDiagnosisExperiment localDiagnosis;
     private final RealtimeGrantRenewal renewal;
     private final com.fieldward.mentor.InterviewReports interviewReports;
     private final com.fieldward.mentor.InterviewSessions interviewSessions;
@@ -40,9 +42,26 @@ class RealtimeInternalController {
         sessions.markProviderStarted(event.accountId(), event.sessionId());
         return new ProviderStartResult(true);
     }
+    @PostMapping("/synthetic-turn")
+    ProviderStartResult syntheticTurn(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
+            @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody Heartbeat event) {
+        if (localDiagnosis == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        authenticateDiagnosis(credential, grant, event.accountId(), event.sessionId());
+        var session = sessions.get(event.accountId(), event.sessionId());
+        if (!"ACTIVE".equals(session.status())) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return new ProviderStartResult(true);
+    }
     private void authenticate(String credential, String grant, long accountId, UUID sessionId) {
         if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        checkCredentials(credential, grant, accountId, sessionId);
+    }
+    private void checkCredentials(String credential, String grant, long accountId, UUID sessionId) {
         if (!authorization.serviceCredential(credential) || grant == null || !authorization.verify(grant, accountId, sessionId)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+    }
+    private void authenticateDiagnosis(String credential, String grant, long accountId, UUID sessionId) {
+        if (!enabled && localDiagnosis == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        checkCredentials(credential, grant, accountId, sessionId);
+        if (localDiagnosis != null) localDiagnosis.requirePhone(accountId, sessionId);
     }
     @GetMapping("/{sessionId}/interview-context")
     com.fieldward.mentor.InterviewSessions.Context interviewContext(@RequestHeader(value="X-Realtime-Service",required=false) String credential,
@@ -61,7 +80,7 @@ class RealtimeInternalController {
     @PostMapping("/renew-grant")
     CompletionGrant renewGrant(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
             @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody Heartbeat event) {
-        authenticate(credential, grant, event.accountId(), event.sessionId());
+        authenticateDiagnosis(credential, grant, event.accountId(), event.sessionId());
         return new CompletionGrant(renewal.renew(event.accountId(), event.sessionId(), grant));
     }
     @PostMapping("/completion-grant")
@@ -91,14 +110,21 @@ class RealtimeInternalController {
     @PostMapping("/diagnosis-recover-complete")
     com.fieldward.mentor.DiagnosisReports.Report recoverDiagnosis(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
             @Valid @RequestBody RecoverDiagnosis event) {
-        if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if (!enabled && localDiagnosis == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         if (!authorization.serviceCredential(credential)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (localDiagnosis != null) {
+            try { localDiagnosis.requirePhone(event.accountId(), event.sessionId()); }
+            catch (ResponseStatusException error) {
+                if (error.getStatusCode().value() == 404) throw new ResponseStatusException(HttpStatus.GONE, "诊断恢复已失效");
+                throw error;
+            }
+        }
         return atomicCompletion.recover(event.accountId(), event.sessionId(), event.operationId(), event.requestId(), event.eventId(), event.epoch(), event.report());
     }
     @PostMapping("/diagnosis-complete")
     com.fieldward.mentor.DiagnosisReports.Report completeDiagnosis(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
             @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody AtomicDiagnosis event) {
-        authenticate(credential, grant, event.accountId(), event.sessionId());
+        authenticateDiagnosis(credential, grant, event.accountId(), event.sessionId());
         return atomicCompletion.complete(event.accountId(), event.sessionId(), event.requestId(), event.eventId(), event.epoch(), event.report());
     }
     @PostMapping("/diagnosis-finish")
@@ -112,15 +138,16 @@ class RealtimeInternalController {
     @PostMapping("/diagnosis-register")
     DiagnosisRegistered registerDiagnosis(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
             @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @Valid @RequestBody DiagnosisOperation event) {
-        authenticate(credential, grant, event.accountId(), event.sessionId());
+        authenticateDiagnosis(credential, grant, event.accountId(), event.sessionId());
         return new DiagnosisRegistered(sessions.registerDiagnosisOperation(event.accountId(), event.sessionId(), event.operationId()));
     }
     record DiagnosisOperationOutcome(boolean cancelled, boolean completed) {}
     @PostMapping("/diagnosis-cancel-operation")
     DiagnosisOperationOutcome cancelDiagnosisOperation(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
             @Valid @RequestBody DiagnosisOperation event) {
-        if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if (!enabled && localDiagnosis == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         if (!authorization.serviceCredential(credential)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (localDiagnosis != null) localDiagnosis.requirePhone(event.accountId(), event.sessionId());
         boolean cancelled = sessions.cancelDiagnosisOperation(event.accountId(), event.sessionId(), event.operationId());
         return new DiagnosisOperationOutcome(cancelled, !cancelled);
     }
@@ -137,7 +164,7 @@ class RealtimeInternalController {
     @GetMapping("/{id}/context")
     Object context(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
             @RequestHeader(value="X-Realtime-Grant", required=false) String grant, @RequestParam long accountId, @PathVariable UUID id) {
-        authenticate(credential, grant, accountId, id);
+        authenticateDiagnosis(credential, grant, accountId, id);
         var session = sessions.get(accountId, id);
         if (!session.status().equals("ACTIVE")) throw new ResponseStatusException(HttpStatus.CONFLICT, "会话未进行");
         if ("DIAGNOSIS".equals(session.purpose())) return diagnosisReports.context(accountId, id);

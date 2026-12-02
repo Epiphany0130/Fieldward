@@ -16,6 +16,8 @@ class RealtimeGrantAdmissionController {
     private final RealtimeGrantConsumption consumption;
     private final RealtimeAuthorization authorization;
     private final boolean enabled;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private LocalDiagnosisExperiment localDiagnosis;
     @Autowired RealtimeGrantAdmissionController(RealtimeGrantConsumption consumption, RealtimeAuthorization authorization) {
         this(consumption, authorization, false);
     }
@@ -28,9 +30,10 @@ class RealtimeGrantAdmissionController {
     Accepted consume(@RequestHeader(value="X-Realtime-Service", required=false) String credential,
                      @RequestHeader(value="X-Realtime-Grant", required=false) String grant,
                      @Valid @RequestBody Admission request) {
-        if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if (!enabled && localDiagnosis == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         if (!authorization.serviceCredential(credential) || grant == null || !authorization.verify(grant, request.accountId(), request.sessionId()))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (localDiagnosis != null) localDiagnosis.requirePhone(request.accountId(), request.sessionId());
         consumption.consume(request.accountId(), request.sessionId(), grant);
         return new Accepted(true);
     }

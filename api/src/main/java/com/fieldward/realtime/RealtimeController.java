@@ -16,6 +16,8 @@ class RealtimeController {
     private final RealtimeSessionService sessions;
     private final RealtimeAuthorization authorization;
     private final boolean enabled;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private LocalDiagnosisExperiment localDiagnosis;
     private final com.fieldward.mentor.DiagnosisSessions diagnosis;
     private final com.fieldward.mentor.InterviewSessions interviews;
     private DiagnosisIntent intents;
@@ -36,6 +38,10 @@ class RealtimeController {
         if (!enabled) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "实时对话尚未开放");
         authorization.requireConfigured();
     }
+    private void requireDiagnosisEnabled() {
+        if (localDiagnosis == null) requireEnabled();
+        else authorization.requireConfigured();
+    }
     record Start(@NotBlank String purpose, @NotBlank String mode, @NotBlank @Size(max=150) String requestId, @Size(max=150) String directionId, Long resumeVersion, Long jobVersion, String accountId) {
         Start(String purpose,String mode,String requestId,String directionId) { this(purpose,mode,requestId,directionId,null,null,null); }
     }
@@ -47,19 +53,21 @@ class RealtimeController {
     record IntentId(UUID id) {}
     @PostMapping("/diagnosis-intents")
     IntentId issueIntent(@AuthenticationPrincipal AccountPrincipal account, @Valid @RequestBody AccountBinding input) {
-        requireEnabled();
+        requireDiagnosisEnabled();
         if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN);
         return new IntentId(intents.issue(account.accountId()));
     }
     @PostMapping("/diagnosis-intents/{id}/start")
     RealtimeSessionService.SessionView startIntent(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody IntentStart input) {
-        requireEnabled();
+        requireDiagnosisEnabled();
         if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN);
+        if (localDiagnosis != null && !"PHONE".equals(input.mode()))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST);
         return intents.start(account.accountId(),id,input.directionId(),input.mode());
     }
     @PostMapping("/diagnosis-intents/{id}/cancel")
     void cancelIntent(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody AccountBinding input) {
-        requireEnabled();
+        requireDiagnosisEnabled();
         if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN);
         intents.cancel(account.accountId(),id);
     }
@@ -92,9 +100,10 @@ class RealtimeController {
     RealtimeSessionService.SessionView finish(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody Finish input) { requireEnabled(); return sessions.finish(account.accountId(), id, input.requestId()); }
     @PostMapping("/{id}/grant")
     Grant grant(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id) {
-        requireEnabled();
+        requireDiagnosisEnabled();
         var session = sessions.get(account.accountId(), id);
         if (!session.status().equals("ACTIVE")) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "会话未进行");
+        if (localDiagnosis != null) localDiagnosis.requirePhone(account.accountId(), id);
         return new Grant(authorization.issue(account.accountId(), id));
     }
     @PostMapping("/{id}/abort-before-provider")

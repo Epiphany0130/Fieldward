@@ -48,3 +48,18 @@ test('Java adapter hands a started session and grant to PCM handshake', async ()
   assert.deepEqual(calls.map(x=>x[0]),['/api/auth/csrf','/api/realtime','/api/auth/csrf',`/api/realtime/${id}/grant`])
   result.stop()
 })
+
+test('hanging compensation is bounded and reported as unconfirmed', async () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  const {post} = javaHttp(async (path, options) => {
+    if (path.endsWith('/csrf')) return Response.json({headerName:'X-CSRF',token:'t'})
+    if (path.endsWith('/diagnosis-intents')) return Response.json({id})
+    if (path.endsWith('/start')) return Response.json({id,status:'ACTIVE'})
+    if (path.endsWith('/grant')) return new Response(null,{status:409})
+    return new Promise((_, reject) => options.signal?.addEventListener('abort', () => reject(Error('timeout'))))
+  }, 20)
+  const {startIntentDiagnosis} = await import('./java-diagnosis.js')
+  const started = startIntentDiagnosis({post,pcm:{connectReady(){}},accountId:'42',directionId:'java',port:1234,isCurrent:()=>true})
+  const timeout = new Promise((_, reject) => setTimeout(() => reject(Error('hung compensation')), 150))
+  await assert.rejects(Promise.race([started, timeout]), error => error.compensation === 'unconfirmed')
+})

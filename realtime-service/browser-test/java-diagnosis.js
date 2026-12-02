@@ -34,9 +34,11 @@ export async function startIntentDiagnosis({post,pcm,accountId,directionId,port,
     const ready=pcm.connectReady({port,account,session:sessionId,grant:grant.token});connectionGeneration=pcm.generation
     await wait(ready);if(cancelled())throw Error('cancelled')
     connected=true;return {sessionId,stop}
-  } catch {
+  } catch (cause) {
     stop();const safe=!started||await cancel()
-    const error=new Error('diagnosis connection failed');error.compensation=safe?'confirmed':'unconfirmed';error.sessionId=sessionId;throw error
+    const error=new Error('diagnosis connection failed');error.compensation=safe?'confirmed':'unconfirmed';error.sessionId=sessionId
+    if(cause?.code==='DIAGNOSIS_RESERVATION_HELD')error.code=cause.code
+    throw error
   } finally {if(!connected)signal?.removeEventListener('abort',onAbort)}
 }
 export async function startDiagnosis({ post, get, pcm, accountId, directionId, requestId, port, isCurrent, signal }) {
