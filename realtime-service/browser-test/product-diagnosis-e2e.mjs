@@ -5,13 +5,22 @@ import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
+import { createServer as createTcpServer } from 'node:net'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import {registerStudent} from './student-browser-actions.mjs'
 import { terminate } from './pcm-e2e-checks.js'
 
-const beginner = process.argv[3] === 'beginner' ? await import('./beginner-journey.mjs') : null
-const interview = process.argv[3] === "interview"
+const scenario = process.argv[3] || 'diagnosis'
+assert(['diagnosis','interview','beginner','experienced'].includes(scenario))
+const beginner = scenario === 'beginner' ? await import('./beginner-journey.mjs') : null
+const interview = scenario === 'interview'
+const experienced = scenario === 'experienced' ? await import('./experienced-journey.mjs') : null
+const upload = process.env.FIELDWARD_TEST_DOCX
+const expectedSource = process.env.FIELDWARD_TEST_SOURCE
+delete process.env.FIELDWARD_TEST_DOCX
+delete process.env.FIELDWARD_TEST_SOURCE
 const apiPort = Number(process.argv[2])
 assert(Number.isInteger(apiPort) && apiPort > 0 && apiPort <= 65535)
 const { FIELDWARD_TEST_EMAIL: email, FIELDWARD_TEST_PASSWORD: password, FIELDWARD_REALTIME_SECRET: secret } = process.env
@@ -21,9 +30,9 @@ delete process.env.FIELDWARD_TEST_EMAIL
 delete process.env.FIELDWARD_TEST_PASSWORD
 delete process.env.FIELDWARD_REALTIME_SECRET
 const web = fileURLToPath(new URL('../../web/', import.meta.url))
-const runner = fileURLToPath(new URL(interview ? '../local_interview.py' : '../local_diagnosis.py', import.meta.url))
 const temp = await mkdtemp(path.join(tmpdir(), 'fieldward-product-diagnosis-'))
-let python, vite, chrome
+const children = []
+let vite, chrome, blockingProxy
 
 async function until(label, probe, timeout = 12000) {
   const deadline = Date.now() + timeout
@@ -38,6 +47,7 @@ async function until(label, probe, timeout = 12000) {
 // A private pipe keeps the browser debugger off the network. Only record protocol event types.
 function devTools(browser) {
   const pending = new Map(), frames = new Map()
+  let popupGuard = false, popupClosed = false, popupUrl = null, popupError = null
   let sequence = 0, buffer = '', sessionId
   browser.stdio[4].setEncoding('utf8').on('data', chunk => {
     buffer += chunk
@@ -49,6 +59,15 @@ function devTools(browser) {
       if (command) {
         message.error ? command.reject(Error(message.error.message)) : command.resolve(message.result)
         pending.delete(message.id)
+      } else if (message.method === 'Page.javascriptDialogOpening' && message.params.type === 'confirm'
+          && message.params.message.includes('转换会替换当前已保存的简历草稿')) {
+        void call('Page.handleJavaScriptDialog', {accept:true}, message.sessionId).catch(error => { popupError = error })
+      } else if (popupGuard && message.method === 'Page.windowOpen' && message.sessionId === sessionId) {
+        popupUrl = message.params.url
+      } else if (popupGuard && message.method === 'Target.attachedToTarget' && message.params.waitingForDebugger
+          && message.params.targetInfo.type === 'page') {
+        void call('Target.closeTarget', {targetId:message.params.targetInfo.targetId}, null)
+          .then(() => { popupClosed = true }).catch(error => { popupError = error })
       } else if (message.sessionId === sessionId && /^Network.webSocketFrame(Sent|Received)$/.test(message.method)) {
         try {
           const { type } = JSON.parse(message.params.response.payloadData)
@@ -71,12 +90,20 @@ function devTools(browser) {
       return await new Promise((resolve, reject) => {
         timer = setTimeout(() => reject(Error(`Chrome command timed out: ${method}`)), 5000)
         pending.set(id, { resolve, reject })
-        browser.stdio[3].write(JSON.stringify({ id, method, params, sessionId: target }) + '\0')
+        browser.stdio[3].write(JSON.stringify({ id, method, params, sessionId: target || undefined }) + '\0')
       })
     } finally { clearTimeout(timer); pending.delete(id) }
   }
   return {
     call, frames,
+    async blockExternalPopups() {
+      popupGuard = true
+      await call('Target.setAutoAttach', {autoAttach:true,waitForDebuggerOnStart:true,flatten:true,filter:[{type:'page'}]}, null)
+    },
+    blockedPopup() {
+      if (popupError) throw popupError
+      return popupClosed && popupUrl
+    },
     async attach() {
       const {targetId} = await call('Target.createTarget', { url: 'about:blank' })
       sessionId = (await call('Target.attachToTarget', {targetId, flatten: true})).sessionId
@@ -91,20 +118,27 @@ function devTools(browser) {
   }
 }
 
-try {
-  python = spawn('python3', ['-u', runner, '--java-port', String(apiPort), ...(interview ? [] : ['--outbox', path.join(temp, 'outbox.sqlite')])], {
-    env: {...process.env, FIELDWARD_REALTIME_SECRET: secret, PYTHONDONTWRITEBYTECODE: '1'}, stdio: ['ignore', 'pipe', 'inherit'],
+async function startLocalService(kind) {
+  const script = fileURLToPath(new URL(kind === 'interview' ? '../local_interview.py' : '../local_diagnosis.py', import.meta.url))
+  const args = ['-u', script, '--java-port', String(apiPort)]
+  if (kind === 'diagnosis') args.push('--outbox', path.join(temp,'outbox.sqlite'))
+  const child = spawn('python3', args, {
+    env:{...process.env, FIELDWARD_REALTIME_SECRET:secret, PYTHONDONTWRITEBYTECODE:'1'}, stdio:['ignore','pipe','inherit'],
   })
+  children.push(child)
   let output = ''
-  python.stdout.setEncoding('utf8').on('data', chunk => { output += chunk })
-  await once(python, 'spawn')
-  const pcmPort = await until('local diagnosis listener', () => {
-    assert.equal(python.exitCode, null, 'Python diagnosis runner stopped')
+  child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk })
+  await once(child, 'spawn')
+  return until('local ' + kind + ' listener', () => {
+    assert.equal(child.exitCode,null)
     return output.match(/Local (?:diagnosis|interview) port: (\d+)/)?.[1]
   })
+}
+
+try {
   process.env.FIELDWARD_API_PORT = String(apiPort)
-  process.env.VITE_FIELDWARD_DIAGNOSIS_PORT = pcmPort
-  if (interview) process.env.VITE_FIELDWARD_INTERVIEW_PORT = pcmPort
+  if (!interview) process.env.VITE_FIELDWARD_DIAGNOSIS_PORT = await startLocalService('diagnosis')
+  if (interview || experienced) process.env.VITE_FIELDWARD_INTERVIEW_PORT = await startLocalService('interview')
   process.chdir(web)
   const vitePath = createRequire(path.join(web, 'package.json')).resolve('vite')
   const {createServer} = await import(pathToFileURL(vitePath))
@@ -112,8 +146,18 @@ try {
   await vite.listen()
   const base = `http://127.0.0.1:${vite.httpServer.address().port}`
   const chromePath = process.env.CHROME_PATH || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'chromium')
+  const proxyFlags = []
+  if (experienced) {
+    // Keep the source link local even if Chrome starts connecting before CDP pauses the popup.
+    blockingProxy = createTcpServer(socket => socket.destroy())
+    blockingProxy.listen(0,'127.0.0.1')
+    await once(blockingProxy,'listening')
+    proxyFlags.push('--proxy-server=http://127.0.0.1:' + blockingProxy.address().port,
+      '--proxy-bypass-list=127.0.0.1;localhost','--host-resolver-rules=MAP jobs.lever.co ~NOTFOUND')
+  }
   chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-pipe', '--disable-background-networking',
     '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required',
+    ...proxyFlags,
     '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--user-data-dir=' + path.join(temp, 'chrome')],
     {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']})
   await once(chrome, 'spawn')
@@ -122,7 +166,7 @@ try {
   const evaluate = browser.evaluate
   await browser.call('Page.navigate', {url: base + '/login'})
   await until('login form', () => evaluate(`!!document.querySelector('#password')`))
-  if (beginner) await beginner.registerBeginner({evaluate, until}, email, password)
+  if (beginner || experienced) await registerStudent({evaluate, until}, email, password)
   await evaluate(`(() => {
     const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     window.capturedTracks = [];
@@ -134,6 +178,8 @@ try {
     await evaluate(`{ const field = document.querySelector(${JSON.stringify(selector)}); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input', {bubbles:true})); }`)
   }
   await evaluate(`document.querySelector('button[type="submit"]').click()`)
+  const driver = {...browser, until, expectedSource}
+  if (experienced) await experienced.enterExperiencedJourney(driver,upload)
   if (beginner) await beginner.enterBeginnerJourney({evaluate, until})
   await until('authenticated student workspace', () => evaluate(`location.pathname === '/workspace' && document.body.innerText.includes('学生工作台')`))
   const route = interview ? '/workspace/interview' : '/workspace/diagnosis'
@@ -154,34 +200,47 @@ try {
       option.parentElement.value = option.value; option.parentElement.dispatchEvent(new Event('change', {bubbles:true})); return true;
     })()`))
   }
-  await clickButton(interview ? '开始模拟面试' : '开始电话诊断')
-  await waitForFrame('Received', 'opened')
-  await clickButton('开始说话')
-  await waitForFrame('Sent', 'pcm_chunk', 3)
-  await clickButton('结束说话')
-  await waitForFrame('Received', 'turn_complete')
-  if (interview) {
-    await until('visible follow-up', () => evaluate(`[...document.querySelectorAll('main p')].some(p => p.textContent.startsWith('追问：'))`))
-    const chunks = browser.frames.get('Network.webSocketFrameSent/pcm_chunk')
+  async function performCall(interview, title) {
+    const opened = browser.frames.get('Network.webSocketFrameReceived/opened') || 0
+    const completed = browser.frames.get('Network.webSocketFrameReceived/completed') || 0
+    const turnsBefore = browser.frames.get('Network.webSocketFrameReceived/turn_complete') || 0
+    const chunksBefore = browser.frames.get('Network.webSocketFrameSent/pcm_chunk') || 0
+    const tracksBefore = await evaluate('capturedTracks.length')
+    await clickButton(interview ? '开始模拟面试' : '开始电话诊断')
+    await waitForFrame('Received', 'opened', opened + 1)
     await clickButton('开始说话')
-    await waitForFrame('Sent', 'pcm_chunk', chunks + 3)
+    await waitForFrame('Sent', 'pcm_chunk', chunksBefore + 3)
     await clickButton('结束说话')
-    await waitForFrame('Received','turn_complete',2)
+    await waitForFrame('Received', 'turn_complete', turnsBefore + 1)
+    if (interview) {
+      await until('visible follow-up', () => evaluate(`[...document.querySelectorAll('main p')].some(p => p.textContent.startsWith('追问：'))`))
+      const chunks = browser.frames.get('Network.webSocketFrameSent/pcm_chunk')
+      await clickButton('开始说话')
+      await waitForFrame('Sent', 'pcm_chunk', chunks + 3)
+      await clickButton('结束说话')
+      await waitForFrame('Received','turn_complete',turnsBefore + 2)
+    }
+    await clickButton(interview ? '完成面试' : '完成诊断')
+    await waitForFrame('Received', 'completed', completed + 1)
+    if (interview) {
+      await until('saved report with job title', () => evaluate(`location.pathname === '/workspace/interview-reports' && document.querySelector('article h2')?.textContent === ${JSON.stringify(title)} && document.querySelectorAll('article section').length === 2 && document.body.innerText.includes('回答要点')`))
+      await clickButton('在旁聊中复习')
+      await until('topic review conversation', () => evaluate(`location.pathname === '/workspace' && new URLSearchParams(location.search).has('side') && document.body.innerText.includes('面经复习')`))
+    } else await until('visible diagnosis completion', () => evaluate(`document.querySelector('main [role="status"]')?.textContent.includes('诊断报告已完成')`))
+    await until('released audio device', () => evaluate(`capturedTracks.length === ${tracksBefore + 1} && capturedTracks.every(track => track.kind === 'audio' && track.readyState === 'ended')`))
   }
-  await clickButton(interview ? '完成面试' : '完成诊断')
-  await waitForFrame('Received', 'completed')
-  if (interview) {
-    await until('saved report with job title', () => evaluate(`location.pathname === '/workspace/interview-reports' && document.querySelector('article h2')?.textContent === '后端实习合成岗位' && document.querySelectorAll('article section').length === 2 && document.body.innerText.includes('回答要点')`))
-    await clickButton('在旁聊中复习')
-    await until('topic review conversation', () => evaluate(`location.pathname === '/workspace' && new URLSearchParams(location.search).has('side') && document.body.innerText.includes('面经复习')`))
-  } else await until('visible diagnosis completion', () => evaluate(`document.querySelector('main [role="status"]')?.textContent.includes('诊断报告已完成')`))
-  await until('released audio device', () => evaluate(`capturedTracks.length === 1 && capturedTracks[0].kind === 'audio' && capturedTracks[0].readyState === 'ended'`))
+  await performCall(interview, '后端实习合成岗位')
+  if (experienced) {
+    await experienced.openJobInterview(driver)
+    await performCall(true, '合成数据分析实习')
+    await experienced.checkUpdatedResume(driver,upload,temp)
+  }
   if (beginner) await beginner.finishBeginnerJourney({evaluate, until})
-  console.log(interview ? 'Job interview, two audio turns, saved report and topic chat passed.' : 'Phone diagnosis, report and audio cleanup passed.')
+  console.log(scenario + ' student browser journey passed.')
 } finally {
   try { await terminate(chrome) }
   finally {
-    try { await vite?.close() }
-    finally { await terminate(python); await rm(temp, {recursive: true, force: true}) }
+    try { blockingProxy?.close(); await vite?.close() }
+    finally { await Promise.all(children.map(child => terminate(child))); await rm(temp, {recursive: true, force: true}) }
   }
 }
