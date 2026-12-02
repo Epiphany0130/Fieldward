@@ -1,0 +1,45 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { javaHttp } from './java-http.js'
+import { startDiagnosis } from './java-diagnosis.js'
+
+test('sends same-origin CSRF protected Java requests and parses responses', async () => {
+  const calls=[]
+  const fetcher=async (url, options) => { calls.push([url, options]); return new Response(JSON.stringify(url === '/api/auth/csrf' ? {headerName:'X-CSRF-TOKEN',token:'token'} : {id:'abc'}), {status:200}) }
+  const {post,get}=javaHttp(fetcher)
+  assert.deepEqual(await post('/api/realtime',{accountId:'42'}),{id:'abc'})
+  assert.equal(calls[0][0],'/api/auth/csrf')
+  assert.equal(calls[1][1].headers.get('X-CSRF-TOKEN'),'token')
+  assert.equal(calls[1][1].credentials,'same-origin')
+  assert.equal(calls[0][1].redirect,'error')
+  assert.equal(calls[1][1].redirect,'error')
+  assert.deepEqual(JSON.parse(calls[1][1].body),{accountId:'42'})
+  await get('/api/realtime/diagnosis-by-request?accountId=42&requestId=x')
+  assert.equal(calls[2][1].method,'GET')
+})
+
+test('rejects non-realtime destinations and Java failures', async () => {
+  let calls=0
+  const client=javaHttp(async()=>{calls++;return new Response('{}',{status:403})})
+  await assert.rejects(client.get('https://example.com/api/realtime'))
+  assert.equal(calls,0)
+  await assert.rejects(client.post('/api/realtime',{}))
+  assert.equal(calls,1)
+})
+
+test('Java adapter hands a started session and grant to PCM handshake', async () => {
+  const calls=[]; const id='00000000-0000-4000-8000-000000000001'
+  const fetcher=async (url,options)=>{
+    calls.push([url,options.method])
+    const body=url==='/api/auth/csrf'?{headerName:'X-CSRF-TOKEN',token:'t'}:
+      url==='/api/realtime'?{id,status:'ACTIVE'}:{token:'grant'}
+    return new Response(JSON.stringify(body),{status:200})
+  }
+  let handshake
+  const pcm={generation:1,connectReady:async args=>{handshake=args},stop(){}}
+  const result=await startDiagnosis({...javaHttp(fetcher),pcm,accountId:'42',directionId:'java',requestId:'r',port:1234,isCurrent:()=>true})
+  assert.equal(result.sessionId,id)
+  assert.equal(handshake.grant,'grant')
+  assert.deepEqual(calls.map(x=>x[0]),['/api/auth/csrf','/api/realtime','/api/auth/csrf',`/api/realtime/${id}/grant`])
+  result.stop()
+})
