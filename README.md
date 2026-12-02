@@ -1,57 +1,41 @@
 # 循职 Fieldward
 
-面向准备实习或校招的大学生的求职工作台。功能范围见 [开发 Spec](./开发%20Spec.md)。
+面向准备实习或校招的大学生的求职工作台。当前桌面版的功能和验收记录见[产品规格](openspec/changes/redesign-mvp/specs)及[桌面验收](docs/superpowers/plans/fieldward-mvp-acceptance-results.md)。
 
-## 本地启动
+## 打开电脑端系统
 
-安装 Java 21、Maven 3.9 和 Node.js 22.12+。数据库运行在服务器，Web 和 API 在本地启动。项目数据库端口只监听服务器回环地址。
+打开 [Fieldward 工作台](http://127.0.0.1:5180/)，使用已有邮箱登录，或在[注册页](http://127.0.0.1:5180/register)创建学生账号。Mac 上也可双击仓库根目录的 **打开 Fieldward.command**。服务已运行时直接打开网页；冷启动时会启动本地 API、Web 和语音服务。需要重新连接数据库时，SSH 会通过终端提示登录。冷启动的终端保持打开即可。
 
-1. 建立 SSH 隧道，保持终端运行。
+### 搭建相同的桌面环境
 
-   ```sh
-   ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:55432:127.0.0.1:55432 dev@62.234.18.82
-   ```
-
-2. 将 `.env.example` 复制为项目根目录的 `.env`，填写专用数据库账号密码。如果本地已生成 `.env`，可直接使用。
-3. 在另一个终端启动 API。首次启动由 Flyway 执行迁移。
-
-   ```sh
-   cd api
-   mvn spring-boot:run
-   ```
-
-4. 在另一个终端启动 Web。
-
-   ```sh
-   cd web
-   npm ci
-   npm run dev
-   ```
-
-打开 [本地 Web](http://127.0.0.1:5178)。Web 将 `/api` 转发给本地 18080 端口上的 Java 服务。健康检查为 [GET /api/health](http://127.0.0.1:5178/api/health)，OpenAPI 为 [GET /api/openapi](http://127.0.0.1:5178/api/openapi)。
-
-如需另建数据库，请使用含 pgvector 的 PostgreSQL 17，并由数据库管理员预先执行 `CREATE EXTENSION IF NOT EXISTS vector`。应用账号需要数据库连接权限及 `public` schema 的 `USAGE`、`CREATE` 权限。
-
-## 在临时库中体验聊天遗忘
-
-在项目根目录执行以下命令。启动器创建新的本机 PostgreSQL，生成合成学生、随机密码、样本对话和引文，并在终端打印 Web 启动命令。普通 API 保持原有的遗忘门控。
+桌面语音宿主为 Apple Silicon Mac，使用 Python 3.11、Java 21、Maven、Node.js 22.12+ 和系统中文声音。Web、API 和录音处理都运行在本机，业务数据使用服务器上的 PostgreSQL 17 和 pgvector。首次配置在项目根目录放置私有 `.env`，字段见 `.env.example`。MiMo 使用小米中国大陆按量 API。
 
 ```sh
-mvn -f api/pom.xml -Dspring-boot.run.main-class=com.fieldward.mentor.LocalForgetSandbox spring-boot:test-run
+python3.11 -m venv .fieldward-runtime/venv
+.fieldward-runtime/venv/bin/python -m pip install -r realtime-service/requirements-desktop.txt
+python3 scripts/install-desktop-voice.py
+mvn -f api/pom.xml -DskipTests package
+npm --prefix web ci
+npm --prefix web run build
+python3 scripts/start-desktop.py --connect-db --open-browser
 ```
 
-在另一个终端进入 `web` 目录，执行启动器打印的命令。用终端提供的合成账号登录，在 Mentor 主对话发送「请忘记我的紫藤样本记忆、对话、附件和第2版简历」。预览列出一条长期记忆、两条对话及引文、一份附带 OCR 文本的 PDF 和独立的第 2 版简历。取消后可刷新查看原记录，或重新预览并确认，再刷新核对保留的橙色样本。重启演示可还原样本。当前第 3 版简历、另一账号的同字节附件及其 OCR 会保留。若同账号还有其他文件共用该来源，或所选简历仍有关联评估、面试或岗位分析，演示会拒绝确认。
+若已有配置文件或 SSH 转发端口，可在首次启动时传入 `--env-file <配置文件>` 和 `--db-port <本地转发端口>`。启动器只在项目的私有运行目录记录路径及端口，模型密钥只交给后端。默认网页地址为 `http://127.0.0.1:5180`，接口健康检查为 [GET /api/health](http://127.0.0.1:5180/api/health)。
+
+### Mentor 遗忘
+
+在普通学生的主对话告诉 Mentor 想忘掉哪些资料。选择具体记录后预览范围，可以取消，也可以确认一次。确认会重新核对归属、引用和预览后的更改；当前简历、在用业务记录或另有未选副本的内容会说明保留原因。附件和历史版本的处理范围以确认页列出的实际对象为准。
 
 ## 账号入口
 
-- 学生在 [注册页](http://127.0.0.1:5178/register) 用邮箱和密码注册，然后登录。刷新可恢复 PostgreSQL 中的会话。
-- 管理员使用同一个 [登录页](http://127.0.0.1:5178/login)，登录后进入 [用户管理中心](http://127.0.0.1:5178/admin/users)，可以搜索、分页查看以及停用或恢复学生账号。停用会使已登录的学生会话失效。
+- 学生在 [注册页](http://127.0.0.1:5180/register) 用邮箱和密码注册，然后登录。刷新可恢复 PostgreSQL 中的会话。
+- 管理员使用同一个 [登录页](http://127.0.0.1:5180/login)，登录后进入 [用户管理中心](http://127.0.0.1:5180/admin/users)，可以搜索、分页查看以及停用或恢复学生账号。停用会使已登录的学生会话失效。
 - 首次初始化管理员时，在 `.env` 中填写 `FIELDWARD_ADMIN_EMAIL` 和 `FIELDWARD_ADMIN_PASSWORD`，再启动 API。初始密码至少 12 个字符且最多 72 字节。已有管理员重启时沿用原密码。
 - 本地 HTTP 在 `.env` 中设 `FIELDWARD_SECURE_COOKIE=false`。HTTPS 环境使用默认的 `true`。所有写请求先从 `GET /api/auth/csrf` 获取本会话的令牌。
 
 ## 简历制作
 
-学生首次登录进入 [简历制作页](http://127.0.0.1:5178/resume/edit)。填写姓名和学校即可点击「创建简历」，经历、技能和联系方式可以稍后补充。首次提交会保存正式简历并创建 Mentor 主对话，随后进入职业方向选择。编辑器提供可添加和调整顺序的栏目、实时 A4 预览、缩放及版式设置。栏目顺序、版式和间距会随草稿保存。点击「保存草稿」可暂存未完成的内容，重新登录后继续编辑。提交会保存当前草稿的独立版本，重复提交同一份草稿会返回同一版本。
+学生首次登录进入 [简历制作页](http://127.0.0.1:5180/resume/edit)。填写姓名和学校即可点击「创建简历」，经历、技能和联系方式可以稍后补充。首次提交会保存正式简历并创建 Mentor 主对话，随后进入职业方向选择。编辑器提供可添加和调整顺序的栏目、实时 A4 预览、缩放及版式设置。栏目顺序、版式和间距会随草稿保存。点击「保存草稿」可暂存未完成的内容，重新登录后继续编辑。提交会保存当前草稿的独立版本，重复提交同一份草稿会返回同一版本。
 
 已有简历可点击「上传已有简历」，选择或拖入 5 MB 以内的 PDF 或 Word（.docx）。在「查看成稿」可阅读提取出的文字和下载原件。扫描版 PDF 可通过下载原件查看，工作台的「上传新版本」可保存后续修改。
 
@@ -63,7 +47,7 @@ mvn -f api/pom.xml -Dspring-boot.run.main-class=com.fieldward.mentor.LocalForget
 
 在主对话中说「我想换到数据工程」，Mentor 会先比较新旧路线，说明已有能力能沿用多少、需要补哪些知识。点击「确认切换」才会更新目标。岗位市场可以跨方向浏览、收藏并选择简历版本前往来源网站。诊断后，岗位页面会根据可核验的能力和项目证据更新估算，未验证项会单独显示。
 
-电话和视频的本地验收入口需要单独启动 Java 与 Python 服务，使用隔离数据库和测试账号。电话只请求麦克风，视频诊断和面试在本机取一帧，随即关闭摄像头，只发送亮度和肩部构图分类。可靠性不足时显示“肩部构图未评估”。生产语音和视频仍需完成供应商留存及真机验收。[音视频启动步骤](realtime-service/README.md)
+在工作台进入方向诊断或模拟面试，可使用自己的简历和本轮回答。桌面麦克风的录音在本机转成文字并提取要点，学生可修改后提交；视频只在本机预览和评估画面。MiMo 根据简历、方向或岗位与确认的要点进行追问。系统朗读问题，报告记录要点、反馈和待验证项。知识点旁聊也可切换为电话或视频讲练。
 
 在项目根目录的 `.env` 设置按量付费的 `MIMO_API_KEY`，重启 API 后即可与 Mentor 对话。默认模型是 `mimo-v2.6-pro`，使用小米官方按量 `https://api.xiaomimimo.com/v1/chat/completions`。项目配置可用 `FIELDWARD_MENTOR_ENDPOINT` 与 `FIELDWARD_MENTOR_MODEL` 覆盖。每轮先保存学生消息，再通过 SSE 返回增量内容。完整回复提交后才进入历史。打开工作台可以恢复历史，失败时可重试同一条学生消息。
 

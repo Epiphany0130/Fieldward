@@ -1,5 +1,23 @@
 # 实时供应商与试用成本验证
 
+## 桌面交付实测
+
+普通学生账号在本机正式网页注册并上传虚构 DOCX，使用服务器 PostgreSQL 和小米中国大陆按量 `mimo-v2.6-pro`，完成方向初评、诊断、模拟面试、SQL 旁聊、独立核验和岗位分析。一次真实录音输入由 Chrome 虚拟麦克风提供，识别、要点提取和播报在 Mac 完成。验收使用合成素材。云模型收到学生已确认的要点和业务所需上下文。
+
+| 学生操作 | 调用数 | 输入 token | 输出 token | 按实测用量和标准价计（元） |
+| --- | ---: | ---: | ---: | ---: |
+| 简历与方向初评 | 1 | 2,187 | 798 | 0.0113490 |
+| 自适应诊断 | 7 | 4,731 | 1,245 | 0.0212822 |
+| SQL 讲练旁聊 | 1 | 1,383 | 206 | 0.0053850 |
+| 独立出题与判答 | 2 | 487 | 349 | 0.0035550 |
+| 模拟面试与统一反馈 | 3 | 932 | 349 | 0.0048900 |
+| 岗位分析及能力变更后的刷新 | 5 | 7,829 | 7,508 | 0.0658694 |
+| 合计 | 19 | 17,549 | 10,455 | **0.1123306** |
+
+服务端的 19 条用量均已知，含 1,024 个缓存命中输入 token。UTC 2026-12-02 的官方日用量按密钥、模型、在线推理和人民币筛选。核对时，该行请求数及三类 token 均覆盖本次样本。其分项消费与实际应用费率在返回精度内相符；按三类实测用量分摊，学生对应 **¥0.112331** 折后消费。核对时相同密钥和模型当日累计折后消费也低于 ¥20。这个样本支持一次完整试用的预算目标；岗位数量、上下文长度及重试会改变后续使用成本。本机硬件、电费和服务器固定费用未分摊。[小米日用量接口](https://mimo.mi.com/docs/zh-CN/api/asset/consumption-get)
+
+本次查询时，UTC 当日的现金日账单尚无人民币记录。日账单按账号汇总赠金和最终实付，没有学生标识。本报告将可归属的模型用量消费与个人最终现金支出分别记录。计费窗口、缺失回执、重试和阶段预留见下文。[小米日账单接口](https://mimo.mi.com/docs/zh-CN/api/asset/daily-bill-get)
+
 ## 验收标准（先于测量）
 
 - 官方资料须注明访问日期、地区、型号、计费单位、输入与输出单价及适用条件；无法核实的项目标为未知。
@@ -97,3 +115,35 @@
 ¥20 是否覆盖一次真实试用，受岗位版本变更频率、简历与证据长度、实际对话轮数、缓存、失败用量及共享成本分摊影响。上表使用人民币国内在线公布价，未计折扣、赠金、税费差异、基础设施或优惠结束后的 TTS 价格。还需要能归属到测试账号及这次试用的账单、代表性工作量分布和供应商留存确认，才能据此定积分与预留。
 
 2026-11-30 本地浏览器合成测试：使用无头 Chrome 打开 `realtime-service/browser-test/pcm.html`，以浏览器内 440 Hz 振荡器替代麦克风，并连接仅监听回环地址、调用 `pcm_demo.py` 假提供商的服务。WebSocket 成功打开；采集 AudioContext 为 16 kHz，发送声明为单声道 PCM16，捕获到 4 个非零的 8,192 字节音频块；一次轮次收到合成音频和完成事件，第二次采集中断后收到确认；断开时发送 close，合成音轨变为 ended，采集 AudioContext 关闭。此测试不使用真实麦克风、真实提供商或生产数据，也不验证真实语音理解、播放质量、真实服务延迟、计费或留存。可在仓库根目录运行 `node realtime-service/browser-test/pcm-e2e.mjs` 复现；需要 Node.js 22、Chrome 和本机回环网络权限，非 macOS 可通过 `CHROME_PATH` 指定 Chrome 可执行文件。
+
+### 普通桌面诊断与模拟面试的试用额度（2026-12-03）
+
+已登录学生的普通桌面流程将语音识别和回答要点提取放在本机，MiMo 接收确认后的文字。下表给出这两个阶段的远端模型调用次数。电话和视频共用该学生的阶段额度。每个阶段从当前时间向前计 24 小时，默认值可通过 Spring 属性 `fieldward.mentor.desktop-diagnosis-attempts-per-day` 和 `fieldward.mentor.desktop-interview-attempts-per-day` 调整。[本机语音处理](../../../realtime-service/desktop_speech.py) · [用量与额度实现](../../../api/src/main/java/com/fieldward/mentor/ProviderUsage.java)
+
+| 阶段 | 一次完整体验的模型调用 | 每次输出 token 上限 | 每人每 24 小时默认尝试数 |
+| --- | --- | --- | --- |
+| 诊断 | 1 次开题，最多 6 次按回答评估；最终报告使用已保存的证据 | 每次 800 | 9 |
+| 模拟面试 | 1 次开题、1 次反馈和追问、1 次总结 | 420、420、1,000 | 5 |
+
+同一窗口内，学生各完成一次最长正常流程后，每个阶段还容纳两次明确重试。重新开场也使用该阶段剩余额度。新会话遇到已满的窗口会在预留积分前返回 429；继续已有会话时，服务端在进入可计费步骤前再次核验。并发请求由数据库串行分配最后一个名额。失联或缺失用量回执的尝试仍占用窗口。重放已完成的步骤直接返回原结果。已开始但未获结果的请求保留已有积分预留供核对。[诊断流程](../../../api/src/main/java/com/fieldward/mentor/StudentDiagnoses.java) · [面试流程](../../../api/src/main/java/com/fieldward/mentor/StudentInterviews.java)
+
+采用出厂模板的新注册账号仍获 50 积分。按每次 1 分的默认计费，诊断和技能各预留 10 分，知识点讲练 2 分，独立核验 2 分，模拟面试和可评分的岗位分析各 1 分，普通操作起始可共享 24 分。简历与方向匹配、首次诊断从诊断阶段用分；知识点讲解与追问各用 1 分；独立核验出新题和判答各用 1 分；面试在会话内完成多轮后统一结算。岗位后台分析与页面扫描共用岗位阶段，一次可评分结果可使用预留，之后只能继续使用可用共享余额。材料更新后的再次评分使用当时的余额。自定义积分模板与已注册账号保留原配置，旧账号的讲练、独立核验和岗位分析沿用原共享计费。管理员若另设每次扣分值，需要同步核对其试用模板。[新账号模板](../../../api/src/main/resources/db/migration/V67__new_student_trial_stage_reserves.sql) · [积分预留与结算](../../../api/src/main/java/com/fieldward/credits/CreditService.java) · [共享余额先耗尽的回归测试](../../../api/src/test/java/com/fieldward/credits/CreditServiceTest.java)
+
+**标准费率情景。** 沿用上文已记录的国内 Pro 费率，假设每次均有 10,000 个未命中输入 token，且输出达到相应上限。最长诊断和一次完整面试合计 10 次、7,440 个输出 token，对应 ¥0.34464。若两个阶段各追加两次最昂贵轮次的重试，同一窗口共 14 次、11,040 个输出 token，对应 ¥0.48624。10,000 是示例输入长度。学习、核验、岗位分析、后台岗位要求抽取和本机算力需要分别核算。近 24 小时的次数限额和这个情景不能证明单人全生命周期实付低于 ¥20。
+
+**核对一名学生的使用量。** 对指定学生和时间段，可按以下口径汇总。两个普通阶段的每个新业务尝试先写一条记录；模型出站前原子领取同一条记录，并填写 `dispatch_started_at`。该时间表示本地领取出站权，供应商是否收到了请求仍需回执。迁移前的历史行保留原有时间信息。只有供应商返回一致的 token 计数时才记录已知用量；只有匹配国内 Pro 端点、模型且缓存命中数有效时才计算标准价。金额列仅为可估算行的小计，缺少估算的记录数应同时报告。[计量测试](../../../api/src/test/java/com/fieldward/mentor/ProviderUsageTest.java)
+
+```sql
+SELECT operation, count(*) AS attempts,
+       count(*) FILTER (WHERE usage_status = 'UNKNOWN') AS unknown_usage,
+       sum(prompt_tokens) AS known_prompt_tokens,
+       sum(completion_tokens) AS known_completion_tokens,
+       count(*) FILTER (WHERE estimated_standard_cost IS NULL) AS missing_estimate,
+       sum(estimated_standard_cost) AS known_standard_cny
+FROM ai_provider_calls
+WHERE account_id = :student_id AND created_at >= :period_start AND created_at < :period_end
+  AND operation IN ('DESKTOP_DIAGNOSIS', 'STUDENT_INTERVIEW')
+GROUP BY operation;
+```
+
+此前 22 次合成请求的 ¥0.0266266 仍是有记录可复算的标准价样本。此处验证使用本机模型替身和临时数据库，没有新增供应商账单证据；约 ¥20 的完整试用目标仍需包含其他阶段、按账号核对账单及未知用量。

@@ -1,6 +1,16 @@
 # Fieldward MVP acceptance results
 
-## 电脑端网页验收（12 月 2 日更新）
+## 可直接使用的电脑端版本
+
+在运行项目的 Mac 打开 [工作台](http://127.0.0.1:5180/) 或[注册](http://127.0.0.1:5180/register)。关闭服务后可双击项目中的 `打开 Fieldward.command` 再启动。程序运行在本机，业务数据在项目服务器原 PostgreSQL 数据库。升级前已备份该库，Flyway 已应用到 V67。
+
+验收通过普通学生页面，使用自行上传的虚构项目简历、按量 MiMo 和服务器数据库。Chrome 虚拟麦克风向实际本机识别服务提供中文录音。测试覆盖用户核对要点、自适应追问、诊断报告与个人路线、按题复习的面经、SQL 文字旁聊和独立核验。岗位列表显示两条来自已授权来源的在招岗位记录；DOCX 上传型简历已能正常用于岗位分析。正式网页复验的 SQL 旁聊得到完整的模型讲解与三道练习，已同时确认浏览器显示、会话回合完成以及供应商用量。
+
+19 次模型调用均返回用量，输入 17,549、输出 10,455 个 token，本次学生的折后模型消费分摊约 ¥0.112331。现金账单按账号出具。遗忘真实历史文件的破坏性用例在独立测试库中运行，覆盖普通账号入口、确认、清除、当前版本保护、跨账号隔离。[费用明细](fieldward-realtime-cost-evaluation.md) · [普通学生诊断](../../../api/src/test/java/com/fieldward/mentor/StudentDiagnosisBrowserIT.java) · [面试](../../../api/src/test/java/com/fieldward/mentor/StudentInterviewBrowserIT.java) · [语音学习](../../../api/src/test/java/com/fieldward/mentor/StudentTopicCallBrowserIT.java)
+
+最终构建通过 Vue 类型检查、生产构建及 OpenSpec 严格校验。组合 Java/Chrome 回归发现 498 项，495 项通过，3 项条件用例跳过，零失败与错误。跳过项为移动端和两项需显式启用的旧版付费合成素材用例；普通学生的真实付费路径另外完成了上述网页验收。岗位刷新定时任务另行独立运行通过。Python 265 项、网页与实时客户端 142 项全部通过。Mac 桌面的快捷方式已实际执行并打开系统。
+
+## 此前电脑端实验（12 月 2 日）
 
 本期交付电脑端网页。移动端适配及真机联调延期。下文的移动端记录属于此前的实验。
 
