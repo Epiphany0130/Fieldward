@@ -85,3 +85,65 @@ test('cancelled lost response uses only a read-only lookup and safe abort', asyn
   await assert.rejects(pending, error => error.compensation === 'confirmed')
   assert.deepEqual(calls.map(c=>c[0]), ['POST','GET','POST'])
 })
+test('abort after a successful handshake stops the active microphone', async () => {
+  const controller = new AbortController(); let stopped = 0
+  const post = async path => path === '/api/realtime' ? { id: sid, status: 'ACTIVE' } : { token: 'g' }
+  await startDiagnosis({ ...options, post, signal: controller.signal, pcm: { connectReady: async () => {}, stop() { stopped++ } } })
+  controller.abort()
+  assert.equal(stopped, 1)
+})
+test('old session abort does not stop a newer PCM connection', async () => {
+  const old = new AbortController(); let stops = 0
+  const pcm = { generation: 1, connectReady: async () => {}, stop() { stops++; this.generation++ } }
+  const post = async path => path === '/api/realtime' ? { id: sid, status: 'ACTIVE' } : { token: 'g' }
+  await startDiagnosis({ ...options, post, signal: old.signal, pcm })
+  pcm.generation++ // old connection closed; a new connection is active
+  old.abort()
+  assert.equal(stops, 0)
+})
+test('a stale start cannot replace a newer connection after its grant arrives late', async () => {
+  let releaseA; const grants = new Promise(resolve => { releaseA = resolve }); let connections = 0
+  const pcm = { generation: 0, async connectReady() { this.generation++; connections++ }, stop() { this.generation++ } }
+  const postA = async path => path === '/api/realtime' ? { id: sid, status: 'ACTIVE' } : path.endsWith('/grant') ? grants : { id: sid, status: 'PAUSED' }
+  const postB = async path => path === '/api/realtime' ? { id: sid, status: 'ACTIVE' } : { token: 'b' }
+  const a = startDiagnosis({ ...options, post: postA, pcm })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await startDiagnosis({ ...options, requestId: 'new-request', post: postB, pcm })
+  releaseA({ token: 'a' })
+  await assert.rejects(a, error => error.compensation === 'confirmed')
+  assert.equal(connections, 1)
+})
+test('superseded start does not abort a session shared by the same request ID', async () => {
+  let release; const grant = new Promise(resolve => { release = resolve }); let aborts = 0
+  const pcm = { generation: 0, async connectReady() { this.generation++ }, stop() { this.generation++ } }
+  const postA = async path => path === '/api/realtime' ? { id: sid, status: 'ACTIVE' } : path.endsWith('/grant') ? grant : (aborts++, { id: sid, status: 'PAUSED' })
+  const postB = async path => path === '/api/realtime' ? { id: sid, status: 'ACTIVE' } : { token: 'b' }
+  const a = startDiagnosis({ ...options, post: postA, pcm })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await startDiagnosis({ ...options, post: postB, pcm })
+  release({ token: 'a' })
+  await assert.rejects(a, error => error.compensation === 'unconfirmed')
+  assert.equal(aborts, 0)
+})
+test('new start closes old microphone immediately while its grant is pending', async () => {
+  const previous = new AbortController(); let stopCount = 0
+  const pcm = { generation: 0, async connectReady() { this.generation++ }, stop() { stopCount++; this.generation++ } }
+  const postA = async path => path === '/api/realtime' ? { id: sid, status: 'ACTIVE' } : { token: 'a' }
+  await startDiagnosis({ ...options, signal: previous.signal, post: postA, pcm })
+  let grantResolve; const grant = new Promise(resolve => { grantResolve = resolve })
+  const postB = async path => path === '/api/realtime' ? { id: sid, status: 'ACTIVE' } : grant
+  const b = startDiagnosis({ ...options, requestId: 'new', post: postB, pcm })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(stopCount, 1)
+  previous.abort()
+  assert.equal(stopCount, 1)
+  grantResolve({ token: 'b' }); await b
+})
+test('already cancelled replacement cannot stop the active connection', async () => {
+  let stops = 0; const pcm = { generation: 0, async connectReady() { this.generation++ }, stop() { stops++; this.generation++ } }
+  const post = async path => path === '/api/realtime' ? { id: sid, status: 'ACTIVE' } : { token: 'g' }
+  await startDiagnosis({ ...options, post, pcm })
+  const controller = new AbortController(); controller.abort()
+  await assert.rejects(startDiagnosis({ ...options, requestId: 'new', post, pcm, signal: controller.signal }))
+  assert.equal(stops, 0)
+})
