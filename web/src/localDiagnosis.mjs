@@ -60,9 +60,10 @@ async function readSessionAccount() {
   return (await response.json()).id
 }
 
-export function browserDiagnosis({ port, getAccount, onState, onInvalidated, verifyAccount = readSessionAccount }) {
+export function browserDiagnosis({ port, getAccount, onState, onInvalidated, onCompleted, verifyAccount = readSessionAccount }) {
   let connected = false
   const pcm = browserPhone({
+    onCompleted,
     onPlaybackError: () => onState('浏览器阻止了音频播放。', true),
     onStatus(text) {
       if (!connected) return

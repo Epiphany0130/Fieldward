@@ -2,6 +2,7 @@ export function localDiagnosisPort(dev: boolean, protocol: string, hostname: str
 export function browserDiagnosis(options: {
   port: number
   getAccount: () => string | undefined
+  onCompleted?: () => void
   onInvalidated: () => void
   onState: (text: string, connected: boolean) => void
 }): {

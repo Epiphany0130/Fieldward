@@ -24,7 +24,6 @@ const career = ref<CareerAssessment | null>(null)
 const nextStep = ref('')
 const report = computed(() => career.value?.report)
 const interviewReady = computed(() => report.value?.stage === 'INTERVIEW_READY')
-const firstStep = computed(() => report.value?.roadmap[0])
 const loading = ref(true)
 const message = ref('')
 const sides = ref<SideChat[]>([])
@@ -131,30 +130,24 @@ onBeforeUnmount(() => ownerGuard.invalidate())
           <h2>{{ career.directionTitle }}</h2>
           <p>{{ career.status === 'FAILED' ? '分析未完成，可以重试。' : career.status === 'ANALYZING' ? '正在分析简历。' : '等待继续分析。' }}</p>
           <RouterLink class="button button-quiet" :to="{ name: 'career-direction', query: { change: '1' } }">查看方向与分析状态</RouterLink>
+          <RouterLink class="button button-quiet" :to="{ name: 'learning-route', params: { directionId: career.directionId } }">方向课程与诊断结果</RouterLink>
         </div>
       </section>
       <section v-if="career && report" class="surface fit-banner" aria-labelledby="fit-heading">
         <div>
           <h2 id="fit-heading">{{ career.directionTitle }}</h2>
-          <p v-if="report.matchPercent !== null">岗位方向匹配度 <strong>{{ report.matchPercent }}%</strong></p>
-          <p v-else>简历暂未评分 · 已生成基础计划</p>
+          <p v-if="report.matchPercent !== null">简历初评匹配度 <strong>{{ report.matchPercent }}%</strong></p>
+          <p v-else>简历初评暂未评分</p>
         </div>
         <div class="fit-next">
-          <strong v-if="report.route">先确认路线上的技能，再由 Mentor 核验和带学</strong>
-          <strong v-else-if="interviewReady">已进入模拟面试准备</strong>
-          <template v-else-if="firstStep">
-            <strong>首个学习任务 · {{ firstStep.title }}</strong>
-            <p>{{ firstStep.task }}</p>
-          </template>
-          <p v-if="career.resumeVersion !== workspace.latestResumeVersion">
-            当前计划依据第 {{ career.resumeVersion }} 版简历。
-          </p>
+          <p>简历初评使用第 {{ career.resumeVersion }} 版简历，方向诊断完成后可查看个人学习路线。</p>
         </div>
         <div class="workspace-links">
           <RouterLink class="button button-primary"
                       :to="{ name: !report.route && interviewReady ? 'career-interview' : 'career-plan', params: { id: career.id } }">
-            {{ !report.route && interviewReady ? '查看面试准备' : '查看匹配与学习路线' }}
+            查看简历初评
           </RouterLink>
+          <RouterLink class="button button-quiet" :to="{ name: 'learning-route', params: { directionId: career.directionId } }">方向课程与诊断结果</RouterLink>
           <RouterLink class="button button-quiet" :to="{ name: 'career-direction', query: { change: '1' } }">更换方向或重评</RouterLink>
           <RouterLink v-if="career.needsReanalysis" class="button button-quiet"
                       :to="{ name: 'career-direction', query: { reanalyze: career.directionId } }">使用新版 AI 分析</RouterLink>

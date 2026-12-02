@@ -56,6 +56,25 @@ public class DiagnosisReports {
     }
     @Transactional(readOnly=true)
     public boolean hasCompleted(long account) { return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE account_id=?)", Boolean.class, account)); }
+    public record LearningRoute(String accountId, String directionId, String directionTitle, int version,
+                                List<CapabilityService.RouteCapability> capabilities, Report diagnosis) {}
+
+    @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public LearningRoute learningRoute(long account, String direction) {
+        var report = db.query("""
+                SELECT r.report::text FROM diagnosis_reports r
+                JOIN realtime_sessions s ON s.id=r.session_id AND s.account_id=r.account_id
+                    AND s.purpose='DIAGNOSIS' AND s.status='COMPLETED'
+                JOIN career_targets t ON t.account_id=r.account_id
+                JOIN career_assessments a ON a.id=t.assessment_id AND a.account_id=t.account_id
+                WHERE r.account_id=? AND a.direction_id=? AND r.report->>'directionId'=a.direction_id
+                ORDER BY r.created_at DESC, r.session_id LIMIT 1
+                """, (row,n) -> json.readValue(row.getString(1),Report.class), account, direction)
+                .stream().findFirst().orElse(null);
+        var route = capabilities.currentRoute(account, direction, report != null);
+        String title = db.queryForObject("SELECT title FROM career_directions WHERE id=?", String.class, direction);
+        return new LearningRoute(Long.toString(account), route.directionId(), title, route.version(), route.capabilities(), report);
+    }
     @Transactional(readOnly=true)
     public List<Report> list(long account) { return db.query("SELECT report::text FROM diagnosis_reports WHERE account_id=? ORDER BY created_at DESC,session_id",(r,n)->json.readValue(r.getString(1),Report.class),account); }
     @Transactional(readOnly=true)

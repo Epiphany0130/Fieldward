@@ -7,11 +7,9 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, errorMessage } from '../api'
 import { account } from '../session'
 import type { SideChat } from '../mentor'
+import { readDirectionRoute, type RouteSnapshot } from '../directionRoute'
 
-interface Evidence { id: number; outcome: string; sourceType: string }
 interface Challenge { parentChallengeId: number | null; verificationQuestion: string | null; reassessmentRelation: string | null; requirementText: string | null; assessmentId: number | null; diagnosisSessionId: string | null; reportExcerpt: string | null; verificationOutcome: string | null; verificationFeedback: string | null; id: number; originalEvidenceId: number | null; capabilityId: string; explanation: string; status: string; verificationEvidenceId: number | null; jobVersionId: number | null; requirementTitle: string | null }
-interface Capability { capabilityId: string; title: string; objective: string; evidence: Evidence[]; currentOutcome: string }
-interface RouteSnapshot { capabilities: Capability[] }
 const route = useRoute()
 const router = useRouter()
 const loaded = reactive<{ owner: string | undefined; snapshot: RouteSnapshot | undefined; challenges: Challenge[]; error: unknown }>({ owner: undefined, snapshot: undefined, challenges: [], error: '' })
@@ -27,7 +25,11 @@ const challenges = computed({ get: () => loaded.challenges, set: value => { load
 const explanations = ref<Record<number, string>>({})
 const challengeRequests = new Map<number, string>()
 let ownerEpoch = 0
-const loadOwner = createOwnerLoader(loaded, async (_owner: string, direction: string) => Promise.all([api<RouteSnapshot>(`/career/directions/${encodeURIComponent(direction)}/route`), api<Challenge[]>('/mentor/challenges')]))
+async function readRoute(owner: string, direction: string): Promise<[RouteSnapshot, Challenge[]]> {
+  return Promise.all([readDirectionRoute(owner, direction), api<Challenge[]>('/mentor/challenges')])
+}
+const loadOwner = createOwnerLoader(loaded, readRoute)
+
 watch(() => [account.value?.id, String(route.params.directionId)] as const, ([owner, direction]) => { ownerEpoch++; busy.value = false; verifying.value = ''; question.value = undefined; verificationRequest.value = undefined; result.value = undefined; answer.value = ''; explanations.value = {}; challengeRequests.clear(); void loadOwner(owner, direction) }, { immediate: true, flush: 'sync' })
 function requestKey(owner: string, capability: string) { return `learning-verification:${owner}:${capability}` }
 async function startVerification(capability: string, challengeId?: number) {
@@ -71,7 +73,7 @@ function newVerification() {
   void startVerification(capability)
 }
 async function refresh(owner: string, epoch: number) {
-  const [next, items] = await Promise.all([api<RouteSnapshot>(`/career/directions/${encodeURIComponent(String(route.params.directionId))}/route`), api<Challenge[]>('/mentor/challenges')])
+  const [next, items] = await readRoute(owner, String(route.params.directionId))
   if (account.value?.id === owner && ownerEpoch === epoch) { snapshot.value = next; challenges.value = items }
 }
 async function reassessChallenge(id: number) {
@@ -128,10 +130,15 @@ async function open(capabilityId: string) {
 <template>
   <main id="main" tabindex="-1" class="page learning-route">
     <RouterLink :to="{ name: 'workspace' }">返回工作台</RouterLink>
-    <h1>学习路线</h1>
-    <p>可以按照推荐顺序学习，也可以选择任何感兴趣的知识点。选择后进入文字旁聊。</p>
+    <h1>{{ snapshot ? (snapshot.diagnosis ? '个人学习路线' : '方向基础课程') : '方向课程' }}</h1>
+    <RouterLink v-if="snapshot?.diagnosis" :to="{name:'direction-diagnosis-report',params:{directionId:snapshot.directionId}}">查看最近一次诊断报告</RouterLink>
+    <template v-if="snapshot">
+      <p>{{ snapshot.directionTitle }}</p>
+      <h2>{{ snapshot.diagnosis ? '诊断后的推荐顺序' : '基础课程目录' }}</h2>
+      <p>{{ snapshot.diagnosis ? '推荐顺序会结合最新核验结果调整。' : '完成当前求职方向的诊断后，可在这里查看个人学习路线。' }}你可以自由选择知识点进入文字旁聊。</p>
+    </template>
     <p v-if="error" class="notice notice-error" role="alert">{{ error }}</p>
-    <p v-if="!snapshot && !error" role="status">正在读取学习路线…</p>
+    <p v-if="!snapshot && !error" role="status">正在读取方向课程…</p>
     <ol v-if="snapshot" class="topics">
       <li v-for="item in snapshot.capabilities" :key="item.capabilityId" class="surface topic">
         <h2>{{ item.title }}</h2>

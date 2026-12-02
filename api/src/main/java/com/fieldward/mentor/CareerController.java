@@ -23,7 +23,10 @@ class CareerController {
     private final CareerPlans plans;
     private final CapabilityService capabilities;
 
-    CareerController(CareerPlans plans, CapabilityService capabilities) {
+    private final DiagnosisReports diagnoses;
+
+    CareerController(CareerPlans plans, CapabilityService capabilities, DiagnosisReports diagnoses) {
+        this.diagnoses = diagnoses;
         this.capabilities = capabilities;
         this.plans = plans;
     }
@@ -34,9 +37,9 @@ class CareerController {
     }
 
     @GetMapping("/directions/{directionId}/route")
-    CapabilityService.RouteSnapshot route(@AuthenticationPrincipal AccountPrincipal student,
+    DiagnosisReports.LearningRoute route(@AuthenticationPrincipal AccountPrincipal student,
                                            @PathVariable String directionId) {
-        return capabilities.currentRoute(student.accountId(), directionId);
+        return diagnoses.learningRoute(student.accountId(), directionId);
     }
 
     @GetMapping("/capabilities/{capabilityId}/evidence")

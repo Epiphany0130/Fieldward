@@ -116,16 +116,18 @@ class CapabilityServiceTest extends PostgresIntegrationTest {
     }
 
     @Test
+    @Transactional
     void repeatedMigrationPreservesSeedAndSeparatesUnrelatedModules() {
         assertThat(flyway.migrate().migrationsExecuted).isZero();
+        long owner = account("migration-catalog");
         for (var direction : CareerCatalog.DIRECTIONS) {
-            assertThat(service.currentRoute(1, direction.id()).capabilities())
+            assertThat(service.currentRoute(owner, direction.id()).capabilities())
                     .extracting(CapabilityService.RouteCapability::title)
                     .containsExactlyElementsOf(direction.skills().stream().map(CareerCatalog.Skill::title).toList());
         }
-        assertThat(service.currentRoute(1, "software-testing").capabilities())
+        assertThat(service.currentRoute(owner, "software-testing").capabilities())
                 .extracting(CapabilityService.RouteCapability::capabilityId).doesNotContainAnyElementsOf(
-                        service.currentRoute(1, "harmony-app").capabilities().stream()
+                        service.currentRoute(owner, "harmony-app").capabilities().stream()
                                 .map(CapabilityService.RouteCapability::capabilityId).toList());
     }
 

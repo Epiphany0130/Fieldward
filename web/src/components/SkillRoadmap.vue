@@ -53,7 +53,7 @@ async function start() {
   <section aria-labelledby="full-roadmap" class="full-roadmap">
     <header class="roadmap-intro">
       <div>
-        <h2 id="full-roadmap">完整技术路线 <span>{{ allTopics.length }} 项</span></h2>
+        <h2 id="full-roadmap">简历初评参考课程 <span>{{ allTopics.length }} 项</span></h2>
         <p v-if="!session">AI 根据简历给了初始标记。请逐项确认你实际会什么，再让 Mentor 核验绿项和黄项。</p>
         <p v-else-if="hasReport">已核验的技能按 Mentor 的评分更新。红色自评项保留为待学。</p>
         <p v-else>已保存你的自评。继续核验时，Mentor 会按顺序逐项提问。</p>

@@ -70,7 +70,7 @@ export async function openJobInterview(driver) {
 
 export async function checkUpdatedResume(driver, upload, temp) {
   const {click, visible} = actions(driver)
-  await click('main a', '查看匹配与学习路线')
+  await click('main a', '查看简历初评')
   await click('main a', '自由选择知识点')
   await verifySql(driver)
   await click('main a', '返回工作台')

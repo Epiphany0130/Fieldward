@@ -114,12 +114,12 @@ onBeforeUnmount(() => { request++ })
       <header class="career-result-heading">
         <div>
           <p>{{ assessment.directionTitle }}</p>
-          <h1>{{ interview ? '模拟面试准备' : '匹配分析与学习路线' }}</h1>
-          <p v-if="interview">匹配度和核心技能已达到面试准备标准。</p>
-          <p v-else-if="!report.route">从待补的技能开始，每一步都有一个可以交给 Mentor 核对的小任务。</p>
+          <h1>简历初评</h1>
+          <p v-if="interview">当时的简历分析建议进入面试准备。</p>
+          <p v-else-if="!report.route">以下为本版简历的技能分析与练习建议。</p>
         </div>
         <div class="result-actions">
-          <RouterLink class="button button-quiet open-chat" :to="{ name: 'learning-route', params: { directionId: assessment.directionId } }">自由选择知识点</RouterLink>
+          <RouterLink class="button button-quiet open-chat" :to="{ name: 'learning-route', params: { directionId: assessment.directionId } }">方向课程与诊断结果 · 自由选择知识点</RouterLink>
 
           <RouterLink v-if="assessment.needsReanalysis" class="button button-primary"
                       :to="{ name: 'career-direction', query: { reanalyze: assessment.directionId } }">使用新版 AI 分析</RouterLink>
@@ -176,7 +176,7 @@ onBeforeUnmount(() => { request++ })
           </ul>
         </section>
         <section class="surface result-panel" aria-labelledby="roadmap-heading">
-          <h2 id="roadmap-heading">{{ interview ? '面试前可以补强' : '接下来的学习路线' }}</h2>
+          <h2 id="roadmap-heading">{{ interview ? '面试前可以补强' : '简历初评建议的练习' }}</h2>
           <p v-if="!report.roadmap.length">可以先回顾核心项目、职责和技术取舍。</p>
           <ol v-else class="roadmap">
             <li v-for="step in report.roadmap" :key="step.skillId">

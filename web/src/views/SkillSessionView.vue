@@ -109,7 +109,7 @@ onBeforeUnmount(() => { generation++; ownerGuard.invalidate() })
 <template>
   <main id="main" tabindex="-1" class="page skill-session">
     <nav aria-label="技能路线导航">
-      <RouterLink :to="{ name: 'career-plan', params: { id } }">返回学习路线</RouterLink>
+      <RouterLink :to="{ name: 'career-plan', params: { id } }">返回简历初评</RouterLink>
       <RouterLink :to="{ name: 'workspace' }">工作台</RouterLink>
     </nav>
     <header>

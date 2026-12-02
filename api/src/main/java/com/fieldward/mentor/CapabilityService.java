@@ -41,6 +41,10 @@ public class CapabilityService {
 
     @Transactional(readOnly = true)
     public RouteSnapshot currentRoute(long accountId, String directionId) {
+        return currentRoute(accountId, directionId, true);
+    }
+
+    RouteSnapshot currentRoute(long accountId, String directionId, boolean prioritizeEvidence) {
         var version = mapper.currentVersion(directionId);
         if (version == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到该方向的学习路线");
         var evidence = mapper.routeEvidence(accountId, directionId, version).stream()
@@ -49,12 +53,14 @@ public class CapabilityService {
                 .map(item -> {
                     var history = evidence.getOrDefault(item.capabilityId(), List.of());
                     return new RouteCapability(item.capabilityId(), item.title(), item.objective(), history, currentOutcome(history));
-                })
-                .sorted(java.util.Comparator.comparingInt(item -> switch (item.currentOutcome()) {
+                }).toList();
+        if (prioritizeEvidence) {
+            capabilities = capabilities.stream().sorted(java.util.Comparator.comparingInt(item -> switch (item.currentOutcome()) {
                     case "NEEDS_PRACTICE" -> 0;
                     case "PASSED" -> 2;
                     default -> 1;
                 })).toList();
+        }
         return new RouteSnapshot(directionId, version, capabilities);
     }
 
