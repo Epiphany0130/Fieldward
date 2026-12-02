@@ -94,6 +94,85 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
         verify(model,never()).stream(anyList(),any(),any(),any());
     }
 
+    @Test void legacyCitationsExposeOnlyOwnedOriginalsWithStableNumbersInHistoryAndReplay() throws Exception {
+        var owner=fixture(); var other=fixture();
+        try {
+            long origin=originalMessage(owner,"我的原留言：喜欢在图书馆复习。");
+            long foreign=originalMessage(other,"other-account-message");
+            long linked=note(owner,origin,"NOTE","derived-private-paraphrase");
+            long unlinked=note(owner,null,"GOAL","standalone-private-fact");
+            long file=db.queryForObject("""
+                INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes)
+                VALUES (?,?,'读书.pdf','application/pdf',?,'sample',?) RETURNING id
+                """,Long.class,owner.conversation(),UUID.randomUUID(),"f".repeat(64),new byte[]{66});
+            String filePath="/api/mentor/files/"+file;
+            String originPath="/workspace/messages/"+origin;
+            var sources=java.util.List.of(
+                new MentorMemory.Source("S1","学生手动保存 · GOAL · 记忆 #"+unlinked,null,"standalone-private-fact"),
+                new MentorMemory.Source("S2","资料文件 · 读书.pdf",filePath,"sample"),
+                new MentorMemory.Source("S3","主对话留言 · NOTE · 记忆 #"+linked,null,"derived-private-paraphrase"),
+                new MentorMemory.Source("S4","主对话 · 消息 #"+foreign,null,"other-account-message"),
+                new MentorMemory.Source("S5","简历第 1 版","/resume/final?version=1","我的简历"),
+                new MentorMemory.Source("S6","不能访问的原件","/api/mentor/files/9223372036854775807","inaccessible-file"),
+                new MentorMemory.Source("S7","其他链接","https://example.invalid/","unknown-source"));
+            var id=UUID.randomUUID();
+            db.update("""
+                INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt,sources)
+                VALUES (?,?,'hello','资料[S2]、留言[S3]和简历[S5]；旧引用[S1][S4][S6][S7]','COMPLETED',1,CAST(? AS jsonb))
+                """,owner.conversation(),id,json.writeValueAsString(sources));
+            var client=login(owner.email());
+            var history=client.send(HttpRequest.newBuilder(uri("/api/mentor/turns")).GET().build(),HttpResponse.BodyHandlers.ofString());
+            var replay=client.send(request(client,owner.account(),id),HttpResponse.BodyHandlers.ofString());
+            for (var response:java.util.List.of(history,replay)) {
+                assertThat(response.statusCode()).isEqualTo(200);
+                assertThat(response.body()).contains("资料[S2]","留言[S3]","简历[S5]",filePath,originPath,"/resume/final?version=1")
+                    .doesNotContain("standalone-private-fact","derived-private-paraphrase","other-account-message","记忆 #",
+                        "inaccessible-file","unknown-source","[S1]","[S4]","[S6]","[S7]");
+            }
+            var apiPath="/api/mentor/turns/"+origin+"/source";
+            assertThat(client.send(HttpRequest.newBuilder(uri(apiPath)).GET().build(),HttpResponse.BodyHandlers.ofString()).body())
+                .contains("我的原留言").doesNotContain("derived-private-paraphrase");
+            assertThat(login(other.email()).send(HttpRequest.newBuilder(uri(apiPath)).GET().build(),HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(404);
+            assertThat(client.send(HttpRequest.newBuilder(uri(filePath)).GET().build(),HttpResponse.BodyHandlers.ofString()).body()).isEqualTo("B");
+            assertThat(client.send(HttpRequest.newBuilder(uri("/api/workspace")).GET().build(),HttpResponse.BodyHandlers.ofString()).body()).doesNotContain("standalone-private-fact");
+            assertThat(db.queryForObject("SELECT sources::text FROM mentor_turns WHERE request_id=?",String.class,id)).contains("standalone-private-fact","derived-private-paraphrase");
+        } finally {delete(owner);delete(other);}
+    }
+
+    @Test void freshSseUsesBackgroundFactsWithoutPublishingPrivateCitations() throws Exception {
+        var owner=fixture();
+        try {
+            long origin=originalMessage(owner,"我喜欢用借阅例子。");
+            note(owner,origin,"PREFERENCE","derived-teaching-fact");
+            note(owner,null,"NOTE","derived-teaching-fact");
+            note(owner,null,"GOAL","private-background-token");
+            when(model.available()).thenReturn(true);
+            var prompt=new java.util.concurrent.atomic.AtomicReference<String>();
+            doAnswer(call->{
+                java.util.List<MentorModel.Message> messages=call.getArgument(0);
+                prompt.set(messages.toString());
+                ((MentorModel.Delta)call.getArgument(1)).accept("可以继续用你提过的借阅例子。");
+                return null;
+            }).when(model).stream(anyList(),any(),any(),any());
+            var client=login(owner.email());
+            var result=client.send(request(client,owner.account(),UUID.randomUUID()),HttpResponse.BodyHandlers.ofString());
+            assertThat(prompt.get()).contains("private-background-token","我喜欢用借阅例子").doesNotContain("记忆 #","学生手动保存","PREFERENCE");
+            assertThat(result.body()).contains("event:done","借阅例子","/workspace/messages/"+origin)
+                .doesNotContain("记忆 #","private-background-token","derived-teaching-fact","PREFERENCE","学生手动保存");
+        } finally {delete(owner);}
+    }
+
+    private long originalMessage(Fixture owner,String text) {
+        return db.queryForObject("""
+            INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt)
+            VALUES (?,?,?,'继续','COMPLETED',1) RETURNING id
+            """,Long.class,owner.conversation(),UUID.randomUUID(),text);
+    }
+    private long note(Fixture owner,Long source,String category,String body) {
+        return db.queryForObject("INSERT INTO mentor_memory_notes(conversation_id,source_turn_id,category,body) VALUES (?,?,?,?) RETURNING id",
+            Long.class,owner.conversation(),source,category,body);
+    }
+
     @Test void completedReplayRetainsTheSseProtocolOverHttp() throws Exception {
         var fixture = fixture();
         var requestId = UUID.randomUUID();
@@ -525,7 +604,12 @@ class MentorHttpStreamTest extends PostgresIntegrationTest {
     @Test void stalledSocketDoesNotHoldGuardAndDropsBytesAfterInvalidation() throws Exception {
         var fixture = fixture();
         var id = UUID.randomUUID();
-        String sources = json.writeValueAsString(java.util.List.of(java.util.Map.of("id", "S1", "label", "source", "href", "", "excerpt", "x".repeat(8_000_000) + "end-secret-marker")));
+        long file = db.queryForObject("""
+            INSERT INTO mentor_files(conversation_id,request_id,file_name,content_type,sha256,extracted_text,file_bytes)
+            VALUES (?,?,'large.pdf','application/pdf',?,'fixture',?) RETURNING id
+            """, Long.class,fixture.conversation(),UUID.randomUUID(),"e".repeat(64),new byte[]{65});
+        String sources = json.writeValueAsString(java.util.List.of(java.util.Map.of("id", "S1", "label", "large.pdf",
+                "href", "/api/mentor/files/"+file, "excerpt", "x".repeat(8_000_000) + "end-secret-marker")));
         db.update("INSERT INTO mentor_turns(conversation_id,request_id,student_message,mentor_reply,status,attempt,sources) VALUES (?,?,'hello','answer','COMPLETED',1,CAST(? AS jsonb))", fixture.conversation(), id, sources);
         var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
         try {

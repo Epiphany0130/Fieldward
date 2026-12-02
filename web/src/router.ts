@@ -17,6 +17,7 @@ export const router = createRouter({
     { path: '/resume/final', name: 'resume-final', component: () => import('./views/ResumeFinalView.vue'), meta: { title: '简历成稿', role: 'STUDENT' } },
     ...(diagnosisPort ? [{ path: '/workspace/diagnosis', name: 'diagnosis', component: () => import('./views/DiagnosisView.vue'), meta: { title: '方向诊断', role: 'STUDENT' } }] : []),
     { path: '/workspace/realtime-preview', name: 'realtime-preview', component: () => import('./components/RealtimeSession.vue'), meta: { title: '音视频设备检查', role: 'STUDENT' } },
+    { path: '/workspace/messages/:id', name: 'mentor-message-source', component: () => import('./views/MentorMessageSourceView.vue'), meta: { title: '原始留言', role: 'STUDENT' } },
     { path: '/workspace/credits', name: 'credits', component: () => import('./views/CreditsView.vue'), meta: { title: '我的积分', role: 'STUDENT' } },
     { path: '/workspace/interview', name: 'interview-setup', component: () => import('./views/InterviewSetupView.vue'), meta: { title: '准备模拟面试', role: 'STUDENT' } },
     { path: '/workspace/interview-reports', name: 'interview-reports', component: () => import('./views/InterviewReportsView.vue'), meta: { title: '我的面经', role: 'STUDENT' } },

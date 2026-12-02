@@ -41,6 +41,11 @@ class MentorLibraryController {
         this.turns = turns;
     }
 
+    @GetMapping("/turns/{id}/source")
+    ResponseEntity<MentorPublicSources.Message> originalMessage(@AuthenticationPrincipal AccountPrincipal student,@PathVariable @Positive long id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(memory.sourceMessage(student.accountId(),id));
+    }
+
     @GetMapping("/materials")
     MentorMemory.Materials materials(@AuthenticationPrincipal AccountPrincipal student,
                                 @RequestParam(required = false) @Positive Long beforeResume,

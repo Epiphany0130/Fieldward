@@ -12,7 +12,7 @@ import org.apache.ibatis.annotations.Select;
 interface MentorMemoryMapper {
     String NOTES = """
             note.id::text AS id, note.category, note.body, note.created_at,
-            note.source_turn_id::text AS source_turn_id, turn.side_chat_id::text AS side_id, side.title AS side_title
+            note.source_turn_id::text AS source_turn_id, turn.side_chat_id::text AS side_id, side.title AS side_title, turn.student_message AS original_message
             FROM mentor_memory_notes note
             LEFT JOIN mentor_turns turn ON turn.conversation_id = note.conversation_id AND turn.id = note.source_turn_id
             LEFT JOIN mentor_side_chats side ON side.conversation_id = turn.conversation_id AND side.id = turn.side_chat_id
@@ -97,7 +97,7 @@ interface MentorMemoryMapper {
     Original original(@Param("conversation") long conversation, @Param("id") long id);
 
     record Note(String id, String category, String body, OffsetDateTime createdAt, String sourceTurnId,
-                String sideId, String sideTitle) {}
+                String sideId, String sideTitle, String originalMessage) {}
     record FileInfo(String id, String name, String contentType, OffsetDateTime createdAt, int sizeBytes, boolean readable,
                     String ocrStatus) {}
     record FileExcerpt(String id, String name, String body, boolean ocr) {}

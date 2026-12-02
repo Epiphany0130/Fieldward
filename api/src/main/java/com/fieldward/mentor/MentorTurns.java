@@ -59,8 +59,12 @@ class MentorTurns {
         var active = mapper.active(conversation, side);
         var watched = watch == null ? null : mapper.observe(conversation, side, watch);
         String nextBefore = stored.size() > PAGE_SIZE ? Long.toString(page.getLast().id()) : null;
-        return new History(Long.toString(accountId), available,
-                page.reversed().stream().map(this::view).toList(), nextBefore, view(active), view(watched));
+        var visible = new java.util.ArrayList<>(page);
+        if (active!=null) visible.add(active);
+        if (watched!=null) visible.add(watched);
+        var sources = memory.publicSources(conversation,visible);
+        return new History(Long.toString(accountId), available, page.reversed().stream().map(turn -> view(turn,sources)).toList(),
+                nextBefore,view(active,sources),view(watched,sources));
     }
 
     @Transactional
@@ -237,8 +241,13 @@ class MentorTurns {
 
     TurnView view(StoredTurn turn) {
         if (turn == null) return null;
-        return new TurnView(Long.toString(turn.id()), turn.requestId(), turn.studentMessage(), turn.mentorReply(),
-                turn.status(), turn.createdAt(), memory.readSources(turn.sources()),
+        return view(turn,memory.publicSources(turn.conversationId(),List.of(turn)));
+    }
+    private TurnView view(StoredTurn turn,java.util.Map<Long,List<MentorMemory.Source>> byTurn) {
+        if (turn==null) return null;
+        var sources=byTurn.get(turn.id());
+        return new TurnView(Long.toString(turn.id()), turn.requestId(), turn.studentMessage(), memory.validateReferences(turn.mentorReply(),sources),
+                turn.status(), turn.createdAt(), sources,
                 turn.sideChatId()==null && turn.status()==MentorTurnMapper.Status.COMPLETED && ChatDirectionIntent.parse(turn.studentMessage())!=null
                     ? directionChanges.action(turn.id()) : null);
     }
