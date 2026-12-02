@@ -72,6 +72,17 @@ class LeverJobSourceTest {
         var malformed = new LeverJobSource(new JsonMapper(), uri -> "{}");
         assertThatThrownBy(() -> malformed.fetchChanges(null)).isInstanceOf(IllegalStateException.class);
     }
+    @Test void overlappingPagesCountOnePostingAndRejectAnInconsistentFetch() {
+        String posting = """
+                {"id":"1","text":"Software Intern","descriptionPlain":"SQL","hostedUrl":"https://jobs.lever.co/getwingapp/1"}
+                """.strip();
+        String full = "[" + posting + ",{\"text\":\"Senior Engineer\"}".repeat(99) + "]";
+        var second = new java.util.concurrent.atomic.AtomicReference<>(posting);
+        var source = new LeverJobSource(new JsonMapper(), uri -> uri.getQuery().contains("skip=0&") ? full : "[" + second.get() + "]");
+        assertThat(source.fetchChanges(null).jobs()).extracting(JobSource.SourceJob::sourceJobId).containsExactly("1");
+        second.set(posting.replace("SQL","Python"));
+        assertThatThrownBy(() -> source.fetchChanges(null)).isInstanceOf(IllegalStateException.class);
+    }
     @Test void multiPageResultsDoNotTriggerSnapshotClosure() {
         String fullPage = "[" + ("{\"id\":\"x\",\"text\":\"Senior Engineer\"},".repeat(99)) + "{\"id\":\"x\",\"text\":\"Senior Engineer\"}]";
         var count = new java.util.concurrent.atomic.AtomicInteger();

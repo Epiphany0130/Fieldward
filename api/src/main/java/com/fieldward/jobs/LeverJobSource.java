@@ -6,7 +6,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -38,7 +39,7 @@ class LeverJobSource implements JobSource {
     public Set<String> allowedHosts() { return Set.of("jobs.lever.co"); }
 
     public SourceBatch fetchChanges(String cursor) {
-        var jobs = new ArrayList<SourceJob>();
+        var jobs = new LinkedHashMap<String,SourceJob>();
         try {
             for (int page = 0; page < MAX_PAGES; page++) {
                 var uri = URI.create("https://api.lever.co/v0/postings/" + board + "?mode=json&skip=" + page * PAGE_SIZE + "&limit=" + PAGE_SIZE);
@@ -87,9 +88,12 @@ class LeverJobSource implements JobSource {
                         if (!content.isBlank()) hasContent = true;
                     }
                     if (!hasContent) throw new IllegalStateException("Empty Lever description");
-                    jobs.add(new SourceJob(id, title, raw.toString(), url));
+                    var job = new SourceJob(id,title,raw.toString(),url);
+                    var previous = jobs.putIfAbsent(id,job);
+                    if (previous != null && !previous.equals(job))
+                        throw new IllegalStateException("Conflicting Lever posting across pages");
                 }
-                if (data.size() < PAGE_SIZE) return new SourceBatch(null, jobs, false);
+                if (data.size() < PAGE_SIZE) return new SourceBatch(null, List.copyOf(jobs.values()), false);
             }
             throw new IllegalStateException("Lever board exceeds page limit");
         } catch (Exception e) { throw new IllegalStateException("Lever board fetch failed", e); }

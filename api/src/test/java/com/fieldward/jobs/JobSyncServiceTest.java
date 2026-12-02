@@ -62,6 +62,32 @@ class JobSyncServiceTest extends PostgresIntegrationTest {
         assertThat(db.queryForObject("SELECT status FROM jobs WHERE id=?", String.class, id)).isEqualTo("REMOVED");
     }
     @Test @Transactional
+    void successiveEventsForOneKeyInACursorFeedKeepTheirVersionOrder() {
+        JobSource source = new JobSource() {
+            public String id() { return "ordered-feed"; }
+            public boolean authorized() { return true; }
+            public java.util.Set<String> allowedHosts() { return java.util.Set.of("example.com"); }
+            public SourceBatch fetchChanges(String cursor) {
+                return new SourceBatch("next",List.of(
+                        new SourceJob("a","Intern","Java","https://example.com/a"),
+                        new SourceJob("a","Intern","SQL","https://example.com/a"),
+                        new SourceJob("a","Intern","SQL","https://example.com/a",false)));
+            }
+        };
+        mapper.register(source.id(),true);
+        var service = new JobSyncService(mapper,List.of(source),txManager);
+        try {
+            service.sync(source.id());
+            assertThat(db.queryForList("""
+                    SELECT v.requirements FROM job_versions v JOIN jobs j ON j.id=v.job_id
+                    WHERE j.source_id=? ORDER BY v.id
+                    """,String.class,source.id())).containsExactly("Java","SQL");
+            assertThat(db.queryForObject("SELECT status FROM jobs WHERE source_id=?",String.class,source.id()))
+                    .isEqualTo("SOURCE_CLOSED");
+        } finally { service.close(); }
+    }
+
+    @Test @Transactional
     void refusesUnauthorizedSourceBeforeFetching() {
         db.update("INSERT INTO job_sources(id,name,authorized) VALUES ('unauthorized','Unauthorized',false)");
         JobSource source = new JobSource() {

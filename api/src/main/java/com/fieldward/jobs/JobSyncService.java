@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 
 @Service
 public class JobSyncService {
+    private static final int WRITE_BATCH_SIZE = 500;
     static final ThreadLocal<java.util.concurrent.atomic.AtomicBoolean> deadline = new ThreadLocal<>();
     private static void checkDeadline(long expiresAt) {
         var expired = deadline.get();
@@ -45,14 +46,24 @@ public class JobSyncService {
                 var current = mapper.position(sourceId, true);
                 mapper.setTimeout(remainingMillis(expiresAt));
                 if (current.generation() != position.generation()) return null;
-                if (source.tracksMissingForVerification()) mapper.markUnseen(sourceId);
+                var seen = new java.util.HashSet<String>();
+                var pending = new java.util.LinkedHashMap<String,JobSource.SourceJob>();
                 for (var job : batch.jobs()) {
                     checkDeadline(expiresAt);
                     if (job == null || job.sourceJobId() == null || job.sourceJobId().isBlank() || job.title() == null || job.title().isBlank() || job.requirements() == null || job.sourceUrl() == null) throw new IllegalStateException("Invalid source job");
                     if (!JobSourcePolicy.permits(source, job.sourceUrl())) throw new IllegalStateException("Job source URL is not allowed");
-                    mapper.save(sourceId, job);
+                    // A cursor-based source may send successive revisions for one key in the same feed.
+                    if (pending.size() == WRITE_BATCH_SIZE || pending.containsKey(job.sourceJobId())) {
+                        mapper.saveBatch(sourceId,List.copyOf(pending.values()));
+                        pending.clear();
+                    }
+                    pending.put(job.sourceJobId(),job);
+                    seen.add(job.sourceJobId());
                 }
-                if (source.completeSnapshot() && batch.completeSnapshot()) mapper.closeMissing(sourceId, batch.jobs().stream().map(JobSource.SourceJob::sourceJobId).collect(java.util.stream.Collectors.toSet()));
+                mapper.saveBatch(sourceId,List.copyOf(pending.values()));
+                String[] seenKeys = seen.toArray(String[]::new);
+                if (source.tracksMissingForVerification()) mapper.markUnseen(sourceId,seenKeys);
+                if (source.completeSnapshot() && batch.completeSnapshot()) mapper.closeMissing(sourceId,seenKeys);
                 checkDeadline(expiresAt);
                 mapper.advance(sourceId, batch.cursor());
                 return new SyncResult(batch.jobs().size(), batch.cursor());

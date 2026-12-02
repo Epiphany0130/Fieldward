@@ -31,28 +31,58 @@ class JobMapper {
         return rows.getFirst().value();
     }
     void save(String sourceId, JobSource.SourceJob job) {
-        long id = db.queryForObject("""
-            INSERT INTO jobs(source_id, source_job_id) VALUES (?, ?)
-            ON CONFLICT (source_id, source_job_id) DO UPDATE SET source_job_id=EXCLUDED.source_job_id
-            RETURNING id
-            """, Long.class, sourceId, job.sourceJobId());
-        db.update("UPDATE jobs SET needs_verification=false WHERE id=?", id);
-        db.update("UPDATE jobs SET status=CASE WHEN status='REMOVED' THEN status WHEN ? THEN 'ACTIVE' ELSE 'SOURCE_CLOSED' END WHERE id=?", job.active(), id);
+        saveBatch(sourceId,List.of(job));
+    }
+    /** The sync transaction holds the source generation lock. Keys are unique within this batch. */
+    void saveBatch(String sourceId, List<JobSource.SourceJob> jobs) {
+        if (jobs.isEmpty()) return;
+        String[] keys = jobs.stream().map(JobSource.SourceJob::sourceJobId).toArray(String[]::new);
+        String[] states = jobs.stream().map(job -> job.active() ? "ACTIVE" : "SOURCE_CLOSED").toArray(String[]::new);
         db.update("""
-            INSERT INTO job_versions(job_id,title,requirements,source_url)
-            SELECT ?,?,?,? WHERE NOT EXISTS (
-              SELECT 1 FROM (SELECT title, requirements, source_url FROM job_versions WHERE job_id=? ORDER BY id DESC LIMIT 1) latest
-              WHERE title=? AND requirements=? AND source_url=?)
-            """, id, job.title(), job.requirements(), job.sourceUrl(), id, job.title(), job.requirements(), job.sourceUrl());
-        db.update("UPDATE job_versions SET verified_at=now() WHERE id=(SELECT id FROM job_versions WHERE job_id=? ORDER BY id DESC LIMIT 1)", id);
+                INSERT INTO jobs(source_id,source_job_id,status,needs_verification)
+                SELECT ?, feed.key, feed.state, false FROM unnest(?::text[],?::text[]) feed(key,state)
+                WHERE NOT EXISTS (SELECT 1 FROM jobs j WHERE j.source_id=? AND j.source_job_id=feed.key)
+                ON CONFLICT (source_id,source_job_id) DO NOTHING
+                """,sourceId,keys,states,sourceId);
+        db.update("""
+                UPDATE jobs j SET needs_verification=false,
+                    status=CASE WHEN j.status='REMOVED' THEN j.status ELSE feed.state END
+                FROM unnest(?::text[],?::text[]) feed(key,state)
+                WHERE j.source_id=? AND j.source_job_id=feed.key
+                    AND (j.needs_verification OR (j.status<>'REMOVED' AND j.status<>feed.state))
+                """,keys,states,sourceId);
+        db.update("""
+                WITH compared AS (
+                    SELECT j.id AS job_id, latest.id AS version_id, feed.title, feed.requirements, feed.url,
+                        (latest.title, latest.requirements, latest.source_url)
+                            IS DISTINCT FROM (feed.title, feed.requirements, feed.url) AS changed
+                    FROM unnest(?::text[],?::text[],?::text[],?::text[]) feed(key,title,requirements,url)
+                    JOIN jobs j ON j.source_id=? AND j.source_job_id=feed.key
+                    LEFT JOIN LATERAL (
+                        SELECT id,title,requirements,source_url FROM job_versions
+                        WHERE job_id=j.id ORDER BY id DESC LIMIT 1
+                    ) latest ON true
+                ), added AS (
+                    INSERT INTO job_versions(job_id,title,requirements,source_url)
+                    SELECT job_id,title,requirements,url FROM compared WHERE changed
+                )
+                UPDATE job_versions v SET verified_at=now()
+                FROM compared c WHERE NOT c.changed AND v.id=c.version_id AND v.verified_at<>now()
+                """,keys,jobs.stream().map(JobSource.SourceJob::title).toArray(String[]::new),
+                jobs.stream().map(JobSource.SourceJob::requirements).toArray(String[]::new),
+                jobs.stream().map(JobSource.SourceJob::sourceUrl).toArray(String[]::new),sourceId);
     }
-    void markUnseen(String sourceId) {
-        db.update("UPDATE jobs SET needs_verification=true WHERE source_id=? AND status='ACTIVE'", sourceId);
+    void markUnseen(String sourceId, String[] seen) {
+        db.update("""
+                UPDATE jobs SET needs_verification=true WHERE source_id=? AND status='ACTIVE'
+                    AND NOT needs_verification AND NOT (source_job_id=ANY(?::text[]))
+                """,sourceId,seen);
     }
-    void closeMissing(String sourceId, java.util.Set<String> seen) {
-        var existing = db.query("SELECT source_job_id FROM jobs WHERE source_id=? AND status='ACTIVE'", (rs, n) -> rs.getString(1), sourceId);
-        for (String id : existing) if (!seen.contains(id))
-            db.update("UPDATE jobs SET status='SOURCE_CLOSED' WHERE source_id=? AND source_job_id=? AND status='ACTIVE'", sourceId, id);
+    void closeMissing(String sourceId, String[] seen) {
+        db.update("""
+                UPDATE jobs SET status='SOURCE_CLOSED' WHERE source_id=? AND status='ACTIVE'
+                    AND NOT (source_job_id=ANY(?::text[]))
+                """,sourceId,seen);
     }
     void advance(String sourceId, String cursor) {
         db.update("UPDATE job_sources SET cursor=?, last_verified_at=now(), sync_generation=sync_generation+1 WHERE id=?", cursor, sourceId);
