@@ -1,4 +1,4 @@
-// Run from ProductDiagnosisBrowserTest, which starts Spring and seeds the isolated student.
+// ProductDiagnosisBrowserTest and BeginnerBrowserJourneyIT start an isolated Spring server.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { terminate } from './pcm-e2e-checks.js'
 
+const beginner = process.argv[3] === 'beginner' ? await import('./beginner-journey.mjs') : null
 const interview = process.argv[3] === "interview"
 const apiPort = Number(process.argv[2])
 assert(Number.isInteger(apiPort) && apiPort > 0 && apiPort <= 65535)
@@ -121,6 +122,7 @@ try {
   const evaluate = browser.evaluate
   await browser.call('Page.navigate', {url: base + '/login'})
   await until('login form', () => evaluate(`!!document.querySelector('#password')`))
+  if (beginner) await beginner.registerBeginner({evaluate, until}, email, password)
   await evaluate(`(() => {
     const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     window.capturedTracks = [];
@@ -132,6 +134,7 @@ try {
     await evaluate(`{ const field = document.querySelector(${JSON.stringify(selector)}); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input', {bubbles:true})); }`)
   }
   await evaluate(`document.querySelector('button[type="submit"]').click()`)
+  if (beginner) await beginner.enterBeginnerJourney({evaluate, until})
   await until('authenticated student workspace', () => evaluate(`location.pathname === '/workspace' && document.body.innerText.includes('学生工作台')`))
   const route = interview ? '/workspace/interview' : '/workspace/diagnosis'
   await until('workspace link', () => evaluate(`!!document.querySelector('main a[href="${route}"]')`))
@@ -173,6 +176,7 @@ try {
     await until('topic review conversation', () => evaluate(`location.pathname === '/workspace' && new URLSearchParams(location.search).has('side') && document.body.innerText.includes('面经复习')`))
   } else await until('visible diagnosis completion', () => evaluate(`document.querySelector('main [role="status"]')?.textContent.includes('诊断报告已完成')`))
   await until('released audio device', () => evaluate(`capturedTracks.length === 1 && capturedTracks[0].kind === 'audio' && capturedTracks[0].readyState === 'ended'`))
+  if (beginner) await beginner.finishBeginnerJourney({evaluate, until})
   console.log(interview ? 'Job interview, two audio turns, saved report and topic chat passed.' : 'Phone diagnosis, report and audio cleanup passed.')
 } finally {
   try { await terminate(chrome) }
