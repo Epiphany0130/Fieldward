@@ -7,9 +7,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Receives three acknowledgements from the same open jobs page; never calls the list endpoint. */
+/** Times rendering acknowledgements from the same open jobs page. */
 final class JobRefreshBrowserProbe {
-    static void measure(Path root, int port, String email, String password, Runnable edit, LongSupplier changeEvidence) throws Exception {
+    static long measure(Path root, int port, String email, String password, LongSupplier publish, LongSupplier changeEvidence) throws Exception {
         var builder = new ProcessBuilder("node", root.resolve("realtime-service/browser-test/job-refresh-browser.mjs").toString(),
                 root.resolve("web").toString(), Integer.toString(port));
         builder.environment().put("FIELDWARD_TEST_EMAIL", email);
@@ -22,10 +22,11 @@ final class JobRefreshBrowserProbe {
         });
         try (var out = new BufferedReader(new InputStreamReader(child.getInputStream()))) {
             assertThat(out.readLine()).as("baseline displayed in Chrome").isEqualTo("baseline");
-            edit.run();
-            long jobStart = System.nanoTime();
+            long jobStart = publish.getAsLong();
+            assertThat(out.readLine()).as("edited source visible without previous score").isEqualTo("hidden");
+            report("source-publication-to-old-score-hidden", jobStart);
             assertThat(out.readLine()).as("updated job and ordering displayed").isEqualTo("job");
-            report("job-score-sorted", jobStart);
+            long rankVisible = report("source-publication-to-new-ranking", jobStart);
             long newEvidence = changeEvidence.getAsLong();
             long evidenceStart = System.nanoTime();
             assertThat(out.readLine()).as("reordered jobs both link to the new Python evidence")
@@ -33,6 +34,7 @@ final class JobRefreshBrowserProbe {
             report("evidence-scores-sorted", evidenceStart);
             assertThat(child.waitFor(10, TimeUnit.SECONDS)).isTrue();
             assertThat(child.exitValue()).isZero();
+            return rankVisible;
         } finally {
             terminate(child);
             child.waitFor();
@@ -46,7 +48,9 @@ final class JobRefreshBrowserProbe {
         }
     }
 
-    private static void report(String stage, long start) {
-        System.out.printf("job-refresh-browser %s %.3f ms%n",stage,(System.nanoTime()-start)/1e6);
+    private static long report(String stage, long start) {
+        long observed = System.nanoTime();
+        System.out.printf("job-refresh-browser %s %.3f ms%n",stage,(observed-start)/1e6);
+        return observed;
     }
 }

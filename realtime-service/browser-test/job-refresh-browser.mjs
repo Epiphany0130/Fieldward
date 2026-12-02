@@ -4,15 +4,15 @@ import {withSignedInChrome} from './signed-in-chrome.mjs'
 
 function readPage() {
   const cards = [...document.querySelectorAll('main > article')]
-  const rows = cards.map(card => {
+  const rows = cards.filter(card => /^Fixture (A|B) Intern$/.test(card.querySelector('h2')?.innerText)).map(card => {
     const blocks = [...card.querySelectorAll('p')].filter(p => p.checkVisibility())
     const score = blocks.map(p => p.innerText).join('\n').match(/AI 识别要求的证据覆盖率估算：(\d+)%/)
     const supported = blocks.filter(p => p.innerText.includes('AI 关联通过证据'))
       .map(p => [p.innerText.split(' · ')[0],Number(p.querySelector('a')?.innerText.trim())])
-    return {title:card.querySelector('h2')?.innerText, score:score ? Number(score[1]) : null, supported}
+    return {title:card.querySelector('h2')?.innerText.replace(/ Intern$/,''), requirements:card.querySelector('p[style*="white-space"]')?.innerText.trim(), score:score ? Number(score[1]) : null, supported}
   })
   const reads = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname==='/api/jobs/matches').length
-  return {rows,reads,document:performance.timeOrigin}
+  return {rows,reads,count:cards.length,document:performance.timeOrigin}
 }
 
 await withSignedInChrome(async ({browser,base,until}) => {
@@ -27,7 +27,18 @@ await withSignedInChrome(async ({browser,base,until}) => {
   }
   const baseline = await visible('baseline', [['Fixture A',100],['Fixture B',50]],
     ({rows}) => rows.every(row => row.supported.length===1 && row.supported[0][0]==='SQL'))
+  assert.equal(baseline.count,8)
   process.stdout.write('baseline\n')
+  await until('new source text and invalidated old score', async () => {
+    const state = await snapshot()
+    const edit = state.rows.find(row => row.title === 'Fixture A')
+    if (state.reads <= baseline.reads || edit?.requirements !== 'Python') return false
+    assert.equal(state.document,baseline.document)
+    assert.ok(edit.score === null || edit.score === 0)
+    process.stderr.write('job-refresh-browser first-current-card score=' + (edit.score ?? 'pending') + '\n')
+    return true
+  })
+  process.stdout.write('hidden\n')
   const job = await visible('edited job scores and order',[['Fixture B',50],['Fixture A',0]],
     state => state.reads>baseline.reads && state.rows[0].supported[0]?.[0]==='SQL')
   assert.equal(job.document,baseline.document)

@@ -11,7 +11,8 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.UUID;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
@@ -35,16 +36,17 @@ import static org.mockito.Mockito.*;
         "server.address=127.0.0.1", "server.servlet.session.cookie.secure=false",
         "fieldward.admin.email=", "fieldward.admin.password=", "fieldward.mentor.api-key=",
         "fieldward.jobs.lever-china-enabled=false", "fieldward.jobs.lever-wing-enabled=false",
-        "fieldward.jobs.sync-initial-delay-ms=600000", "fieldward.jobs.match-enabled=true",
+        "fieldward.jobs.sync-initial-delay-ms=1000", "fieldward.jobs.sync-interval-ms=1000",
+        "fieldward.jobs.personal-analysis-daily-limit=80", "fieldward.jobs.match-enabled=true",
         "fieldward.jobs.match-initial-delay-ms=5000", "fieldward.jobs.personal-analysis-initial-delay-ms=5000",
         "fieldward.jobs.match-interval-ms=5000", "fieldward.jobs.personal-analysis-interval-ms=5000"})
 class JobRefreshLatencyIT extends PostgresIntegrationTest {
-    private static final String SOURCE = "latency-fixture";
+    private static final String SOURCE = "lever-getwingapp";
     private static final String EMAIL = "fixture@example.invalid";
     private static final String PASSWORD = "synthetic-test-only";
     private static final String PYTHON = "python-ai:python";
     @Autowired JdbcTemplate db;
-    @Autowired JobMapper jobs;
+    @Autowired FixtureBoard board;
     @Autowired JsonMapper json;
     @Autowired PasswordEncoder passwords;
     @Autowired TransactionTemplate tx;
@@ -54,26 +56,60 @@ class JobRefreshLatencyIT extends PostgresIntegrationTest {
 
     @TestConfiguration
     static class SourceConfiguration {
-        @Bean JobSource syntheticSource() {
-            return new JobSource() {
-                public String id() { return SOURCE; }
-                public boolean authorized() { return true; }
-                public Set<String> allowedHosts() { return Set.of("jobs.example.invalid"); }
-                public SourceBatch fetchChanges(String cursor) { throw new UnsupportedOperationException(); }
-            };
+        @Bean FixtureBoard fixtureBoard(JsonMapper json) { return new FixtureBoard(json); }
+        @Bean JobSource syntheticSource(JsonMapper json, FixtureBoard board) { return new LeverJobSource(json,board); }
+    }
+
+    /** An in-memory HTTP response boundary. Parsing, pagination, source filtering and DB writes are real. */
+    static final class FixtureBoard implements LeverJobSource.Transport {
+        record Snapshot(List<String> pages, AtomicLong firstFetch) {}
+        private final JsonMapper json;
+        private volatile Snapshot published = new Snapshot(List.of("[]"), new AtomicLong());
+        private final ThreadLocal<Snapshot> fetching = new ThreadLocal<>();
+        FixtureBoard(JsonMapper json) { this.json = json; }
+        Snapshot snapshot(String requirement, boolean populated) {
+            var records = new ArrayList<Map<String,String>>();
+            records.add(post("B","SQL；Python",true));
+            if (populated) {
+                for (int i=0;i<6;i++) records.add(post("stable-"+i,"SQL；Python",true));
+                for (int i=0;i<93;i++) records.add(post("experienced-"+i,"SQL",false));
+            }
+            records.add(post("A",requirement,true));
+            if (populated) records.add(post("experienced-last","SQL",false));
+            var pages = new ArrayList<String>();
+            for (int offset=0;offset<records.size();offset+=100)
+                pages.add(json.writeValueAsString(records.subList(offset,Math.min(records.size(),offset+100))));
+            return new Snapshot(List.copyOf(pages),new AtomicLong());
+        }
+        private static Map<String,String> post(String id,String skills,boolean eligible) {
+            return Map.of("id",id,"text","Fixture " + id + (eligible ? " Intern" : " Senior"),
+                    "descriptionPlain",skills,"hostedUrl","https://jobs.lever.co/getwingapp/"+id);
+        }
+        public String get(URI uri) {
+            if ("mode=json&skip=0&limit=100".equals(uri.getQuery())) {
+                fetching.set(published);
+                fetching.get().firstFetch().compareAndSet(0,System.nanoTime());
+                return fetching.get().pages().getFirst();
+            }
+            assertThat(uri.getQuery()).isEqualTo("mode=json&skip=100&limit=100");
+            return fetching.get().pages().get(1);
         }
     }
 
     @Test void sampleCommittedChangesThroughScheduledWorkersAndAuthenticatedList() throws Exception {
+        var firstBackgroundAnalysis = new AtomicLong();
+        var revisedPublication = new AtomicLong();
         when(model.available()).thenReturn(true);
         when(model.completeJson(anyString(), any(), anyInt(), any(), any())).thenAnswer(invocation -> {
             Map<?, ?> payload = invocation.getArgument(1);
             if (payload.containsKey("jobText")) {
-                var requirements = Arrays.stream(payload.get("jobText").toString().split("；"))
+                var requirements = Arrays.stream(payload.get("jobText").toString().strip().split("；"))
                         .map(skill -> new JobMatchService.Requirement(capability(skill), skill, skill)).toList();
                 return json.valueToTree(Map.of("requirements", requirements));
             }
-            var clauses = Arrays.asList(payload.get("job").toString().split("；"));
+            if ("Python".equals(payload.get("job").toString().strip()) && Thread.currentThread().getName().equals("personal-job-analysis"))
+                firstBackgroundAnalysis.compareAndSet(0,System.nanoTime());
+            var clauses = Arrays.asList(payload.get("job").toString().strip().split("；"));
             var findings = clauses.stream().map(skill -> {
                 var evidence = ((List<?>) payload.get("evidence")).stream()
                         .map(PersonalJobAnalysisService.Evidence.class::cast)
@@ -93,24 +129,33 @@ class JobRefreshLatencyIT extends PostgresIntegrationTest {
         evidence(owner, PYTHON, "NEEDS_PRACTICE", "initial-python");
         String browserRoot = System.getProperty("fieldward.job-browser-root");
         if (browserRoot != null) {
-            tx.executeWithoutResult(status -> { save("A", "SQL"); save("B", "SQL；Python"); });
-            JobRefreshBrowserProbe.measure(java.nio.file.Path.of(browserRoot), port, EMAIL, PASSWORD,
-                    () -> tx.executeWithoutResult(status -> save("A", "Python")),
+            publishAndAwaitSync("SQL",true);
+            long rankVisible = JobRefreshBrowserProbe.measure(java.nio.file.Path.of(browserRoot), port, EMAIL, PASSWORD,
+                    () -> {
+                        long published = publishAndAwaitSync("Python",true);
+                        revisedPublication.set(published);
+                        return published;
+                    },
                     () -> tx.execute(status -> {
                         evidence(owner, "sql", "NEEDS_PRACTICE", "recheck-sql");
                         return evidence(owner, PYTHON, "PASSED", "recheck-python");
                     }));
+            assertThat(firstBackgroundAnalysis.get()).as("scheduled analysis of revised A before the ranked page")
+                    .isBetween(revisedPublication.get(),rankVisible);
+            System.out.printf("job-refresh-source publication-to-background-model-request %.3f ms%n",
+                    (firstBackgroundAnalysis.get()-revisedPublication.get())/1e6);
+            assertThat(db.queryForObject("SELECT count(*) FROM job_versions", Integer.class)).isEqualTo(9);
             return;
         }
         var csrf = get("/api/auth/csrf");
         send(request("/api/auth/login").header(csrf.path("headerName").asString(), csrf.path("token").asString())
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("email", EMAIL, "password", PASSWORD)))).build());
-        tx.executeWithoutResult(status -> { save("A", "SQL"); save("B", "SQL；Python"); });
+        publishAndAwaitSync("SQL",false);
         long baselineStart = System.nanoTime();
         var baseline = await("baseline-complete", baselineStart, list(), rows -> ordered(rows, "A", 100, "B", 50) && extracted(rows));
         long oldVersion = baseline.get(0).path("match").path("jobVersion").asLong();
 
-        tx.executeWithoutResult(status -> save("A", "Python"));
+        publishAndAwaitSync("Python",false);
         long jobStart = System.nanoTime();
         var updated = firstRead();
         Predicate<JsonNode> jobReady = rows -> {
@@ -168,8 +213,29 @@ class JobRefreshLatencyIT extends PostgresIntegrationTest {
     private long evidence(long owner, String capability, String outcome, String id) {
         return db.queryForObject("INSERT INTO capability_evidence(account_id,capability_id,source_type,source_id,outcome) VALUES (?,?,'LEARNING',?,?) RETURNING id", Long.class, owner, capability, id, outcome);
     }
-    private void save(String id, String skills) {
-        jobs.save(SOURCE, new JobSource.SourceJob(id, "Fixture " + id, skills, "https://jobs.example.invalid/" + id));
+    private long publishAndAwaitSync(String requirement, boolean populated) {
+        var next = board.snapshot(requirement,populated);
+        long publishedAt = System.nanoTime();
+        board.published = next;
+        long timeout = publishedAt + Duration.ofSeconds(10).toNanos();
+        while (System.nanoTime() < timeout) {
+            boolean committed = Boolean.TRUE.equals(db.queryForObject("""
+                    SELECT COALESCE((SELECT btrim(v.requirements, E'\\n ') = ? FROM job_versions v JOIN jobs j ON j.id=v.job_id
+                        WHERE j.source_id=? AND j.source_job_id='A' ORDER BY v.id DESC LIMIT 1),false)
+                    """,Boolean.class,requirement,SOURCE));
+            if (committed) {
+                long fetchedAt = next.firstFetch().get();
+                assertThat(fetchedAt).isGreaterThanOrEqualTo(publishedAt);
+                int count = db.queryForObject("SELECT count(*) FROM jobs WHERE source_id=? AND status='ACTIVE'",Integer.class,SOURCE);
+                assertThat(count).isEqualTo(populated ? 8 : 2);
+                System.out.printf("job-refresh-source %s pages=%d active=%d publication-to-fetch=%.3f ms publication-to-observed-commit=%.3f ms%n",
+                        requirement, next.pages().size(),count,(fetchedAt-publishedAt)/1e6,(System.nanoTime()-publishedAt)/1e6);
+                return publishedAt;
+            }
+            try { Thread.sleep(20); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IllegalStateException(interrupted); }
+        }
+        throw new AssertionError("Scheduled source sync did not publish " + requirement);
     }
     private HttpRequest.Builder request(String path) {
         return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(5));

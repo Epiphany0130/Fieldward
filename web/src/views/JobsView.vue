@@ -10,7 +10,7 @@ import { account } from '../session'
 import { scanForOwner } from '../jobScan.mjs'
 import { syncHintDrafts, isHintDirty } from '../hintDrafts.mjs'
 import { submitProgressSelection } from '../applicationProgressSelection.mjs'
-import { mergeCachedAnalyses } from '../jobCachedAnalysis.mjs'
+import { jobMatchCaption, mergeCachedAnalyses } from '../jobCachedAnalysis.mjs'
 interface Job { id: number; sourceId: string; title: string; requirements: string; sourceUrl: string; verifiedAt: string; needsVerification: boolean }
 interface Requirement { capabilityId: string | null; title: string; sourceText: string }
 interface Match { status: string; jobVersion: number; evidenceVersion: number; evidenceDigest: string | null; updatedAt: string | null; result: { percent: number | null; matched: { requirement: Requirement; evidenceId: number; sourceType: string; sourceId: string }[]; pending: Requirement[]; missing: Requirement[] } }
@@ -278,18 +278,8 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
       <h2>{{ job.title }}</h2>
       <p>来源：{{ job.sourceId }} · {{ jobFreshnessLabel(job.verifiedAt, job.needsVerification) }}</p>
       <p>岗位可能随时变动，请打开来源确认是否仍可投递。</p>
-      <p v-if="match.status === 'DIAGNOSIS_REQUIRED'">完成首次诊断后查看能力证据覆盖率。</p>
-      <p v-else-if="match.result.percent !== null">AI 估算的能力证据覆盖率：{{ match.result.percent }}% · 岗位版本 {{ match.jobVersion }}</p>
-      <template v-else-if="!analysisOptions?.dailyLimit || analyses[job.id]?.percent == null">
-        <p v-if="match.status === 'ESTIMATE'">岗位要求与能力证据的关联尚待核验，无法计算覆盖率。</p>
-        <p v-else-if="match.status === 'UNVERIFIED'">岗位要求尚待核验，暂无法计算匹配度。</p>
-        <p v-else-if="match.status === 'FAILED'">岗位要求暂时无法处理。</p>
-        <p v-else-if="match.status === 'READY'">暂无足够的岗位能力要求，无法计算匹配度。</p>
-        <p v-else-if="match.status === 'PROCESSING'">正在处理岗位要求…</p>
-        <p v-else>岗位要求等待核验，暂无法计算匹配度。</p>
-      </template>
-      <p v-if="match.status === 'ESTIMATE' && match.result.percent !== null">该比例基于 AI 提取和映射的能力要求，可能遗漏或误判，仅供参考，不代表综合岗位匹配。地点、毕业届别、到岗时间及实习时长未计入。</p>
-      <p v-else-if="match.status === 'ESTIMATE'">以下要求和证据关联由 AI 提取，可能遗漏或误判，尚待核验。地点、毕业届别、到岗时间和实习时长请以岗位原文为准。</p>
+      <p>{{ jobMatchCaption(match.status, analyses[job.id]) }}</p>
+      <p v-if="match.status === 'ESTIMATE'">覆盖率按已通过验证的能力所对应的岗位要求占比计算。你可以查看 AI 识别的要求和关联证据。地点、毕业届别、到岗时间及实习时长仅作提示。</p>
       <details v-if="match.status === 'ESTIMATE'">
         <summary>查看能力证据依据</summary>
         <div v-for="{ requirement: item, label, evidence } in jobEvidenceRows(match.result)" :key="challengeKey(match.jobVersion, item)">
@@ -306,7 +296,6 @@ onUnmounted(() => { alive = false; if (timer) clearInterval(timer) })
         <p v-if="failedAnalyses[job.id]" role="alert">{{ failedAnalyses[job.id] }}</p>
         <button v-if="failedAnalyses[job.id]" type="button" :disabled="analyzing !== null" @click="retryAnalysis({ job, match })">重试分析</button>
         <div v-if="analyses[job.id]">
-          <p v-if="analyses[job.id].percent !== null">AI 识别要求的证据覆盖率估算：{{ analyses[job.id].percent }}%。按 AI 提取的要求中有通过证据支持的比例计算；自述和待验证项不算通过。提取或映射可能遗漏或误判，请对照原文判断。</p><p v-else>{{ analyses[job.id].reason || '要求覆盖或证据不足，无法计算覆盖率；请查看待验证项。' }}</p>
           <p v-for="finding in analyses[job.id].findings" :key="finding.requirement">{{ finding.requirement }} · {{ ({ SUPPORTED: 'AI 关联通过证据，关联待核验', SELF_REPORTED: '简历自述，待验证', PENDING: '待验证', MISSING: '暂无依据' } as Record<string,string>)[finding.status] }}<span v-if="finding.evidenceIds.length"> · {{ finding.status === 'SUPPORTED' ? '通过证据' : '尚需练习的核验证据' }} <a v-for="id in finding.evidenceIds" :key="id" :href="`/api/jobs/personal-analysis/evidence/${id}`" target="_blank" rel="noopener noreferrer">{{ id }} </a></span><span v-if="finding.resumeQuote"> · 简历原文：{{ finding.resumeQuote }}</span></p>
         </div>
       </template>
