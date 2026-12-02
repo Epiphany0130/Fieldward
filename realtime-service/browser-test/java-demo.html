@@ -4,13 +4,13 @@
 <button id="start">开始说话</button><button id="end">结束说话</button><button id="interrupt">中断</button><button id="stop">断开</button><p role="status" id="status"></p>
 <script type="module">
 import { PcmClient, makePcmCapture } from './pcm-client.js'
-import { startDiagnosis } from './java-diagnosis.js'
+import { startIntentDiagnosis } from './java-diagnosis.js'
 import { javaHttp } from './java-http.js'
 import { createDiagnosisDemo } from './java-demo.js'
 const status=document.querySelector('#status'); let audio,url
 const stopAudio=()=>{audio?.pause();audio=undefined;if(url)URL.revokeObjectURL(url);url=undefined}
 const pcm=new PcmClient({getMedia:c=>navigator.mediaDevices.getUserMedia(c),makeSocket:u=>new WebSocket(u),makeCapture:makePcmCapture,onStatus:s=>{status.textContent=s},stopAudio,playAudio:bytes=>{stopAudio();url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));audio=new Audio(url);audio.onended=stopAudio;audio.play().catch(()=>{status.textContent='浏览器阻止了音频播放。'})}})
-const demo=createDiagnosisDemo({start:args=>startDiagnosis({...javaHttp(),pcm,...args}),onStatus:s=>{status.textContent=s}})
+const demo=createDiagnosisDemo({start:args=>startIntentDiagnosis({...javaHttp(),pcm,...args}),onStatus:s=>{status.textContent=s}})
 const form=document.querySelector('#form')
 form.elements.account.addEventListener('input',()=>demo.setAccount(form.elements.account.value))
 form.onsubmit=e=>{e.preventDefault();demo.start({accountId:form.elements.account.value,directionId:form.elements.direction.value,port:Number(form.elements.port.value),requestId:crypto.randomUUID()})}

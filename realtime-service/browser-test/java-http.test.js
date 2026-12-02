@@ -27,6 +27,11 @@ test('rejects non-realtime destinations and Java failures', async () => {
   assert.equal(calls,1)
 })
 
+test('intent cancellation accepts successful empty response',async()=>{
+ const client=javaHttp(async url=>url==='/api/auth/csrf'?new Response(JSON.stringify({headerName:'X-CSRF',token:'t'}),{status:200}):new Response(null,{status:200}))
+ await client.post('/api/realtime/diagnosis-intents/00000000-0000-4000-8000-000000000001/cancel',{accountId:'42'})
+})
+
 test('Java adapter hands a started session and grant to PCM handshake', async () => {
   const calls=[]; const id='00000000-0000-4000-8000-000000000001'
   const fetcher=async (url,options)=>{

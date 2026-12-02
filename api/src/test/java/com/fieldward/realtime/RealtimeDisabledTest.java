@@ -10,6 +10,21 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class RealtimeDisabledTest {
+    @Test void diagnosisIntentEndpointsRequireEnabledAndMatchingAccount() {
+        var sessions=mock(RealtimeSessionService.class); var auth=mock(RealtimeAuthorization.class); var intents=mock(DiagnosisIntent.class);
+        var account=mock(com.fieldward.account.AccountPrincipal.class); when(account.accountId()).thenReturn(42L);
+        var disabled=new RealtimeController(sessions,auth); disabled.setIntents(intents);
+        assertThatThrownBy(() -> disabled.issueIntent(account,new RealtimeController.AccountBinding("42"))).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var enabled=new RealtimeController(sessions,auth,null,true); enabled.setIntents(intents); var id=java.util.UUID.randomUUID();
+        assertThatThrownBy(() -> enabled.issueIntent(account,new RealtimeController.AccountBinding("43"))).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> enabled.startIntent(account,id,new RealtimeController.IntentStart("43","java-backend","PHONE"))).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> enabled.cancelIntent(account,id,new RealtimeController.AccountBinding("43"))).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verifyNoInteractions(intents);
+        enabled.issueIntent(account,new RealtimeController.AccountBinding("42"));
+        enabled.startIntent(account,id,new RealtimeController.IntentStart("42","java-backend","PHONE"));
+        enabled.cancelIntent(account,id,new RealtimeController.AccountBinding("42"));
+        verify(intents).issue(42); verify(intents).start(42,id,"java-backend","PHONE"); verify(intents).cancel(42,id);
+    }
     @Test void finishIsDisabledOverHttpAndDoesNotMutate() throws Exception {
         var sessions = mock(RealtimeSessionService.class);
         var authorization = mock(RealtimeAuthorization.class);
@@ -92,8 +107,8 @@ class RealtimeDisabledTest {
         assertThatThrownBy(() -> controller.start(account, new RealtimeController.Start("SKILLS", "PHONE", "wrong", null, null, null, "43")))
             .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         verifyNoInteractions(diagnosis);
-        controller.start(account, new RealtimeController.Start("DIAGNOSIS", "PHONE", "request", "java-backend", null, null, "42"));
-        verify(diagnosis).start(42, "java-backend", "PHONE", "request");
+        assertThatThrownBy(() -> controller.start(account, new RealtimeController.Start("DIAGNOSIS", "PHONE", "request", "java-backend", null, null, "42"))).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verifyNoInteractions(diagnosis);
         verifyNoInteractions(sessions);
     }
     @Test void diagnosisContextRequiresBothCredentialsAndUsesBoundAccount() {

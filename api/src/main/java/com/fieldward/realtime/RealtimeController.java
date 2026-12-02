@@ -18,6 +18,9 @@ class RealtimeController {
     private final boolean enabled;
     private final com.fieldward.mentor.DiagnosisSessions diagnosis;
     private final com.fieldward.mentor.InterviewSessions interviews;
+    private DiagnosisIntent intents;
+    @org.springframework.beans.factory.annotation.Autowired
+    void setIntents(DiagnosisIntent intents) { this.intents=intents; }
     @org.springframework.beans.factory.annotation.Autowired
     RealtimeController(RealtimeSessionService sessions, RealtimeAuthorization authorization, com.fieldward.mentor.DiagnosisSessions diagnosis, com.fieldward.mentor.InterviewSessions interviews) {
         this(sessions, authorization, diagnosis, interviews, false);
@@ -40,13 +43,32 @@ class RealtimeController {
     record Finish(@NotBlank @Size(max=150) String requestId) {}
     record Grant(String token) {}
     record AccountBinding(@NotBlank String accountId) {}
+    record IntentStart(@NotBlank String accountId, @NotBlank @Size(max=150) String directionId, @NotBlank String mode) {}
+    record IntentId(UUID id) {}
+    @PostMapping("/diagnosis-intents")
+    IntentId issueIntent(@AuthenticationPrincipal AccountPrincipal account, @Valid @RequestBody AccountBinding input) {
+        requireEnabled();
+        if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN);
+        return new IntentId(intents.issue(account.accountId()));
+    }
+    @PostMapping("/diagnosis-intents/{id}/start")
+    RealtimeSessionService.SessionView startIntent(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody IntentStart input) {
+        requireEnabled();
+        if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN);
+        return intents.start(account.accountId(),id,input.directionId(),input.mode());
+    }
+    @PostMapping("/diagnosis-intents/{id}/cancel")
+    void cancelIntent(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody AccountBinding input) {
+        requireEnabled();
+        if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN);
+        intents.cancel(account.accountId(),id);
+    }
     @PostMapping
     RealtimeSessionService.SessionView start(@AuthenticationPrincipal AccountPrincipal account, @Valid @RequestBody Start input) {
         requireEnabled();
         if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "当前登录账号已变更");
         if ("DIAGNOSIS".equals(input.purpose())) {
-            if (input.directionId() == null || input.directionId().isBlank()) throw new IllegalArgumentException("missing direction");
-            return diagnosis.start(account.accountId(), input.directionId(), input.mode(), input.requestId());
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "请先创建诊断意图");
         }
         if ("INTERVIEW".equals(input.purpose())) {
             if (input.resumeVersion()==null) throw new IllegalArgumentException("missing resume version");

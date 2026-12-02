@@ -1,5 +1,44 @@
 // Local experiments only. Java and Python production realtime remain disabled.
 const owners = new WeakMap()
+// The creation intent is issued by Java; cancel is serialized with start on the server.
+export async function startIntentDiagnosis({post,pcm,accountId,directionId,port,isCurrent,signal}) {
+  const account=Number(accountId)
+  if(typeof accountId!=='string'||!/^[1-9]\d*$/.test(accountId)||!Number.isSafeInteger(account)||typeof directionId!=='string'||!directionId.trim()||!Number.isInteger(port)||port<1||port>65535||typeof post!=='function'||typeof pcm?.connectReady!=='function'||typeof isCurrent!=='function') throw Error('invalid diagnosis request')
+  if(signal?.aborted||!isCurrent()) throw Error('diagnosis connection cancelled')
+  owners.get(pcm)?.stop?.()
+  const owner={accountId}; owners.set(pcm,owner)
+  let intent,sessionId,started=false,connected=false,connectionGeneration,cancelPromise
+  let wake; const interrupted=new Promise(resolve=>{wake=()=>resolve(interruptedMarker)}),interruptedMarker=Symbol('interrupted')
+  const wait=async pending=>{const value=await Promise.race([pending,interrupted]);if(value===interruptedMarker)throw Error('cancelled');return value}
+  const validId=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+  const cancelled=()=>signal?.aborted||!isCurrent()||owners.get(pcm)!==owner
+  const stop=()=>{signal?.removeEventListener('abort',onAbort);wake();if(owners.get(pcm)===owner&&connectionGeneration!==undefined&&pcm.generation===connectionGeneration)pcm.stop?.();if(started&&!connected)void cancel()}
+  const cancel=()=>{
+    if(!intent||!isCurrent())return Promise.resolve(false)
+    if(!cancelPromise)cancelPromise=Promise.resolve().then(()=>{if(!isCurrent())throw Error('account changed');return post(`/api/realtime/diagnosis-intents/${intent}/cancel`,{accountId})}).then(()=>true,()=>false)
+    return cancelPromise
+  }
+  const onAbort=()=>{stop();void cancel()}
+  owner.stop=stop;signal?.addEventListener('abort',onAbort,{once:true})
+  try {
+    const issued=await wait(post('/api/realtime/diagnosis-intents',{accountId}))
+    if(!validId(issued?.id))throw Error('intent unavailable')
+    intent=issued.id
+    if(cancelled())throw Error('cancelled')
+    started=true
+    const session=await wait(post(`/api/realtime/diagnosis-intents/${intent}/start`,{accountId,directionId,mode:'PHONE'}))
+    if(validId(session?.id))sessionId=session.id
+    if(cancelled()||!sessionId||session.status!=='ACTIVE')throw Error('session unavailable')
+    const grant=await wait(post(`/api/realtime/${sessionId}/grant`))
+    if(cancelled()||typeof grant?.token!=='string'||!grant.token)throw Error('grant unavailable')
+    const ready=pcm.connectReady({port,account,session:sessionId,grant:grant.token});connectionGeneration=pcm.generation
+    await wait(ready);if(cancelled())throw Error('cancelled')
+    connected=true;return {sessionId,stop}
+  } catch {
+    stop();const safe=!started||await cancel()
+    const error=new Error('diagnosis connection failed');error.compensation=safe?'confirmed':'unconfirmed';error.sessionId=sessionId;throw error
+  } finally {if(!connected)signal?.removeEventListener('abort',onAbort)}
+}
 export async function startDiagnosis({ post, get, pcm, accountId, directionId, requestId, port, isCurrent, signal }) {
   const account = Number(accountId)
   if (typeof accountId !== 'string' || !/^[1-9]\d*$/.test(accountId) || !Number.isSafeInteger(account) ||
