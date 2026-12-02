@@ -2,10 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ApiError, api, errorMessage } from '../api'
 import { streamMentor, type MentorHistory, type MentorTurn, type StudentMessage } from '../mentor'
+import MentorDirectionChange from './MentorDirectionChange.vue'
 import MentorMarkdown from './MentorMarkdown.vue'
 
 const props = defineProps<{ accountId: string; sideId: string | null; readOnly?: boolean }>()
-const emit = defineEmits<{ expired: [] }>()
+const emit = defineEmits<{ expired: []; directionChanged: [] }>()
 const turns = ref<MentorTurn[]>([])
 const loading = ref(true)
 const loadingEarlier = ref(false)
@@ -117,6 +118,7 @@ async function send(input: StudentMessage) {
         partial.value += event.text
       } else {
         merge([event.turn])
+        if (event.name === 'done' && event.turn.directionChange) void syncHistory()
         active.value = event.turn.status === 'STREAMING' ? event.turn : null
         if (event.name !== 'turn') partial.value = ''
       }
@@ -205,6 +207,8 @@ onBeforeUnmount(() => {
           </article>
           <article v-if="turn.status === 'COMPLETED'" class="bubble mentor-bubble" aria-label="Mentor 回复">
             <MentorMarkdown :content="turn.mentorReply ?? ''" />
+            <MentorDirectionChange v-if="!sideId && !readOnly && turn.directionChange" :key="turn.directionChange.id"
+                :owner="accountId" :action="turn.directionChange" @confirmed="emit('directionChanged')" @expired="emit('expired')" />
             <details v-if="turn.sources?.length" class="mentor-sources">
               <summary>查看本轮资料来源（{{ turn.sources.length }}）</summary>
               <ol>

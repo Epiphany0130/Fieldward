@@ -18,6 +18,11 @@ class DirectionChangeController {
         CareerController.requireOwner(account, request.accountId());
         return changes.propose(account.accountId(), request.directionId());
     }
+    @PostMapping("/{id}/cancel")
+    void cancel(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody CareerController.AccountInput input) {
+        CareerController.requireOwner(account,input.accountId());
+        changes.cancel(account.accountId(),id);
+    }
     @PostMapping("/{id}/confirm")
     DirectionChangeService.DirectionView confirm(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody CareerController.AccountInput input) {
         CareerController.requireOwner(account, input.accountId());

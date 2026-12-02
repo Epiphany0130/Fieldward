@@ -210,7 +210,7 @@ interface MentorTurnMapper {
                       Status status, int attempt, OffsetDateTime createdAt, Long sideChatId, String sources) {}
 
     record TurnView(String id, String requestId, String studentMessage, String mentorReply,
-                    Status status, OffsetDateTime createdAt, List<MentorMemory.Source> sources) {}
+                    Status status, OffsetDateTime createdAt, List<MentorMemory.Source> sources, DirectionChangeService.ChatAction directionChange) {}
 
     record Side(String id, String title, String verificationId) {}
 

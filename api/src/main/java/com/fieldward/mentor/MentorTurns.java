@@ -19,6 +19,8 @@ class MentorTurns {
     private static final int PAGE_SIZE = 30;
     private static final int CONTEXT_BUDGET = 56_000;
     private final MentorTurnMapper mapper;
+    private final ChatDirectionChanges directionChat;
+    private final DirectionChangeService directionChanges;
     private final CapabilityChallenges challenges;
     private static final java.util.regex.Pattern CHALLENGE = java.util.regex.Pattern.compile("^质疑记录\\s+(\\d{1,19})[：:]\\s*(.+)$", java.util.regex.Pattern.DOTALL);
     private final CreditService credits;
@@ -32,7 +34,9 @@ class MentorTurns {
     private final InterviewReports interviews;
     private final com.fieldward.jobs.ApplicationService applications;
 
-    MentorTurns(MentorTurnMapper mapper, MentorMemory memory, MentorProvenance provenance, CareerPlans careers, SkillSessions skills, CreditService credits, ExpiredCreditCleanup expiredCredits, LearningMapper learning, InterviewReports interviews, com.fieldward.jobs.ApplicationService applications, MentorGenerationBarrier barrier, CapabilityChallenges challenges) {
+    MentorTurns(MentorTurnMapper mapper, MentorMemory memory, MentorProvenance provenance, CareerPlans careers, SkillSessions skills, CreditService credits, ExpiredCreditCleanup expiredCredits, LearningMapper learning, InterviewReports interviews, com.fieldward.jobs.ApplicationService applications, MentorGenerationBarrier barrier, CapabilityChallenges challenges, ChatDirectionChanges directionChat, DirectionChangeService directionChanges) {
+        this.directionChat = directionChat;
+        this.directionChanges = directionChanges;
         this.challenges = challenges;
         this.barrier = barrier;
         this.applications = applications;
@@ -66,6 +70,7 @@ class MentorTurns {
         if (message.indexOf(0) >= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "消息包含不支持的字符");
         }
+        var directionRequest = side == null ? directionChat.interpret(accountId,message) : null;
         long conversation = requireConversation(mapper.lockConversation(accountId));
         requireSide(conversation, side);
         if (careers.needsOnboarding(conversation)) {
@@ -83,21 +88,26 @@ class MentorTurns {
             if (previous.status() == MentorTurnMapper.Status.COMPLETED) return previous;
         }
         boolean applicationMessage = freeApplicationMessage(message);
-        if (!available && !applicationMessage) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "当前环境尚未配置 Mentor 模型");
+        if (!available && !applicationMessage && directionRequest == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "当前环境尚未配置 Mentor 模型");
         if (mapper.active(conversation, side) != null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Mentor 正在回复，请稍后再试");
         }
+        StoredTurn turn;
         if (previous != null) {
             credits.releaseIfPresent(creditRequest(previous));
-            var retry = mapper.retry(previous.id(), LEASE_SECONDS);
-            provenance.bindClaim(retry);
-            if (!applicationMessage) credits.reserveAi(accountId, creditRequest(retry), "FREE");
-            return retry;
+            turn = mapper.retry(previous.id(), LEASE_SECONDS);
+        } else {
+            turn = mapper.start(conversation, side, requestId, message, LEASE_SECONDS);
         }
-        var turn = mapper.start(conversation, side, requestId, message, LEASE_SECONDS);
         provenance.bindClaim(turn);
+        if (directionRequest != null) {
+            String reply = directionChat.reply(accountId,turn.id(),directionRequest);
+            var completed = mapper.complete(turn.id(), turn.attempt(), reply, memory.writeSources(List.of()));
+            if (completed == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "对话已过期");
+            return completed;
+        }
         if (!applicationMessage) credits.reserveAi(accountId, creditRequest(turn), "FREE");
-        memory.capture(turn);
+        if (previous==null) memory.capture(turn);
         return turn;
     }
 
@@ -228,12 +238,14 @@ class MentorTurns {
     TurnView view(StoredTurn turn) {
         if (turn == null) return null;
         return new TurnView(Long.toString(turn.id()), turn.requestId(), turn.studentMessage(), turn.mentorReply(),
-                turn.status(), turn.createdAt(), memory.readSources(turn.sources()));
+                turn.status(), turn.createdAt(), memory.readSources(turn.sources()),
+                turn.sideChatId()==null && turn.status()==MentorTurnMapper.Status.COMPLETED && ChatDirectionIntent.parse(turn.studentMessage())!=null
+                    ? directionChanges.action(turn.id()) : null);
     }
 
     TurnView interruptedView(StoredTurn turn) {
         return new TurnView(Long.toString(turn.id()), turn.requestId(), turn.studentMessage(), null,
-                MentorTurnMapper.Status.INTERRUPTED, turn.createdAt(), List.of());
+                MentorTurnMapper.Status.INTERRUPTED, turn.createdAt(), List.of(), null);
     }
 
     List<MentorTurnMapper.Side> sides(long accountId) {

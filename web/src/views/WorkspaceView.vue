@@ -114,7 +114,7 @@ onBeforeUnmount(() => ownerGuard.invalidate())
 
 <template>
   <main id="main" tabindex="-1" class="page workspace-page" :aria-busy="loading">
-    <RouterLink v-if="diagnosisPort" :to="{ name: 'diagnosis' }">电话诊断</RouterLink>
+    <RouterLink v-if="diagnosisPort" :to="{ name: 'diagnosis' }">开始方向诊断</RouterLink>
     <RouterLink to="/workspace/credits">我的积分</RouterLink> · <RouterLink :to="{ name: 'interview-reports' }">我的面经</RouterLink> · <RouterLink :to="{ name: 'interview-setup' }">准备模拟面试</RouterLink>
     <p v-if="loading" role="status" class="workspace-feedback">正在打开工作台…</p>
     <div v-else-if="message" class="surface workspace-feedback">
@@ -166,7 +166,7 @@ onBeforeUnmount(() => ownerGuard.invalidate())
           </header>
           <KeepAlive :max="8">
             <MentorChat v-if="account" :key="`${workspace.conversationId}:${selectedSide?.id ?? 'main'}`"
-                        :account-id="account.id" :side-id="selectedSide?.id ?? null" @expired="chatExpired" />
+                        :account-id="account.id" :side-id="selectedSide?.id ?? null" @expired="chatExpired" @direction-changed="loadWorkspace" />
           </KeepAlive>
         </section>
 

@@ -1,6 +1,12 @@
 import { ApiError, requestApi } from './api'
 
+export interface DirectionChangeAction {
+  id: string
+  status: 'PENDING' | 'CONFIRMED' | 'CANCELLED' | 'STALE'
+}
+
 export interface MentorTurn {
+  directionChange?: DirectionChangeAction | null
   id: string
   requestId: string
   studentMessage: string | null

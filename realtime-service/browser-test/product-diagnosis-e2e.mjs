@@ -13,8 +13,8 @@ import {registerStudent} from './student-browser-actions.mjs'
 import { terminate } from './pcm-e2e-checks.js'
 
 const scenario = process.argv[3] || 'diagnosis'
-assert(['diagnosis','interview','beginner','experienced','video-interview'].includes(scenario))
-const beginner = scenario === 'beginner' ? await import('./beginner-journey.mjs') : null
+assert(['diagnosis','interview','beginner','experienced','direction-chat','video-interview'].includes(scenario))
+const beginner = ['beginner','direction-chat'].includes(scenario) ? await import('./beginner-journey.mjs') : null
 const videoInterview = scenario === 'video-interview'
 const interview = scenario === 'interview' || videoInterview
 const experienced = scenario === 'experienced' ? await import('./experienced-journey.mjs') : null
@@ -164,6 +164,7 @@ try {
   await once(chrome, 'spawn')
   const browser = devTools(chrome)
   await browser.attach()
+  if (scenario === 'direction-chat') await browser.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true})
   const evaluate = browser.evaluate
   await browser.call('Page.navigate', {url: base + '/login'})
   await until('login form', () => evaluate(`!!document.querySelector('#password')`))
@@ -260,6 +261,7 @@ try {
     await experienced.checkUpdatedResume(driver,upload,temp)
   }
   if (beginner) await beginner.finishBeginnerJourney({evaluate, until})
+  if (scenario === 'direction-chat') await (await import('./direction-chat.mjs')).exerciseDirectionChat(driver)
   console.log(scenario + ' student browser journey passed.')
 } finally {
   try { await terminate(chrome) }
