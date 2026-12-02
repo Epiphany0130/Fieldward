@@ -34,6 +34,71 @@ class LocalDiagnosisReservationTest extends PostgresIntegrationTest {
         return owner;
     }
 
+    @Test void forwardMigrationPreservesAnExistingPausedPhoneCheckpoint() throws Exception {
+        try (var postgres = io.zonky.test.db.postgres.embedded.EmbeddedPostgres.start()) {
+            var source = postgres.getPostgresDatabase();
+            org.flywaydb.core.Flyway.configure().dataSource(source).baselineVersion("1").load().baseline();
+            org.flywaydb.core.Flyway.configure().dataSource(source).target("59").load().migrate();
+            var legacy = new JdbcTemplate(source);
+            long owner = legacy.queryForObject("""
+                    INSERT INTO accounts(email,display_name,password_hash,role)
+                    VALUES ('migration@test.invalid','Migration','fixture','STUDENT') RETURNING id
+                    """,Long.class);
+            var session = UUID.randomUUID();
+            legacy.update("""
+                    INSERT INTO realtime_sessions(id,account_id,start_request,purpose,mode,status,local_synthetic,
+                                                  revision,summary,local_diagnosis_question)
+                    VALUES (?,?,'v59','DIAGNOSIS','PHONE','PAUSED',true,1,'已保存一轮','接下来如何验证？')
+                    """,session,owner);
+            org.flywaydb.core.Flyway.configure().dataSource(source).target("60").load().migrate();
+            assertThat(legacy.queryForObject("""
+                    SELECT count(*) FROM realtime_sessions WHERE id=? AND mode='PHONE' AND status='PAUSED'
+                    AND revision=1 AND summary='已保存一轮' AND local_diagnosis_question='接下来如何验证？'
+                    AND local_diagnosis_lighting IS NULL
+                    """,Integer.class,session)).isOne();
+        }
+    }
+
+    @Test void idleVideoExpiryInvalidatesTheRegisteredOperation() {
+        long owner = studentWithDirection();
+        var session = intents.start(owner,intents.issue(owner),"java-backend","VIDEO").id();
+        var operation = UUID.randomUUID();
+        long epoch = sessions.registerDiagnosisOperation(owner,session,operation);
+        db.update("UPDATE realtime_sessions SET updated_at=now()-interval '31 minutes' WHERE id=?",session);
+        sessions.expire();
+        assertThat(sessions.get(owner,session).status()).isEqualTo("PAUSED");
+        assertThatThrownBy(() -> sessions.authorizeDiagnosisRecovery(owner,session,operation,epoch))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void videoAdmissionBindsModeBeforeSpendingGrantAndSavesOnlyLightingAdvice() throws Exception {
+        long owner = studentWithDirection();
+        var intent = intents.issue(owner);
+        var video = intents.start(owner,intent,"java-backend","VIDEO").id();
+        var grant = authorization.issue(owner,video);
+        var json = new tools.jackson.databind.ObjectMapper();
+        var payload = json.createObjectNode().put("accountId",owner).put("sessionId",video.toString());
+        var wrongMode = json.treeToValue(payload.put("mode","PHONE"),RealtimeGrantAdmissionController.Admission.class);
+        assertThatThrownBy(() -> admission.consume(SECRET,grant,wrongMode)).isInstanceOf(ResponseStatusException.class);
+        var missingLight = json.treeToValue(payload.put("mode","VIDEO"),RealtimeGrantAdmissionController.Admission.class);
+        assertThatThrownBy(() -> admission.consume(SECRET,grant,missingLight)).isInstanceOf(ResponseStatusException.class);
+        var valid = json.treeToValue(payload.put("lighting","DARK"),RealtimeGrantAdmissionController.Admission.class);
+        assertThat(admission.consume(SECRET,grant,valid).accepted()).isTrue();
+        var replay = json.treeToValue(payload.put("lighting","BRIGHT"),RealtimeGrantAdmissionController.Admission.class);
+        assertThatThrownBy(() -> admission.consume(SECRET,grant,replay)).isInstanceOf(ResponseStatusException.class);
+        var operation = UUID.randomUUID();
+        var epoch = sessions.registerDiagnosisOperation(owner,video,operation);
+        var input = new com.fieldward.mentor.DiagnosisReports.Input("java-backend","测试",java.util.List.of(),"不应替换亮度提示");
+        var event = new RealtimeInternalController.RecoverDiagnosis(owner,video,operation,"finish","report",input,epoch);
+        var report = internal.recoverDiagnosis(SECRET,event);
+        assertThat(report.presentation()).contains("单帧亮度","整体偏暗");
+        assertThat(report.findings()).isEmpty();
+        assertThat(db.queryForObject("SELECT input->>'presentationAdvice' FROM diagnosis_reports WHERE session_id=?",String.class,video))
+                .isEqualTo(report.presentation());
+        assertThat(internal.recoverDiagnosis(SECRET,event)).isEqualTo(report);
+        assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=?",Integer.class,owner)).isZero();
+    }
+
     @Test void onlyOneReservationUntilDisconnectedAndKnownUnusedOrCompleted() {
         long owner = studentWithDirection();
         var session = intents.start(owner, intents.issue(owner), "java-backend", "PHONE").id();

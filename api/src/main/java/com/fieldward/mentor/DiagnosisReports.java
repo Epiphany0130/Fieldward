@@ -92,13 +92,24 @@ public class DiagnosisReports {
     @Transactional
     public Report complete(long account, UUID session, String request, Input input) {
         if (request == null || request.isBlank() || request.length()>150 || input == null || input.directionId()==null || input.summary()==null || input.summary().length()>2000 || input.findings()==null || input.findings().size()>100 || (input.presentationAdvice()!=null && input.presentationAdvice().length()>500)) throw new IllegalArgumentException("invalid report");
-        var row = db.query("SELECT purpose,mode,status FROM realtime_sessions WHERE id=? AND account_id=? FOR UPDATE", (r,n)->new String[]{r.getString(1),r.getString(2),r.getString(3)}, session, account).stream().findFirst().orElseThrow(this::missing);
+        record Binding(String purpose, String mode, String status, String lighting, boolean local) {}
+        var binding = db.query("""
+                SELECT purpose,mode,status,local_diagnosis_lighting,local_synthetic
+                FROM realtime_sessions WHERE id=? AND account_id=? FOR UPDATE
+                """, (r,n) -> new Binding(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getBoolean(5)),
+                session,account).stream().findFirst().orElseThrow(this::missing);
+        Input storedInput = input;
+        if ("VIDEO".equals(binding.mode()) && binding.local()) {
+            if (binding.lighting() == null) throw conflict();
+            String advice = com.fieldward.realtime.LocalCallLighting.valueOf(binding.lighting()).suggestion();
+            storedInput = new Input(input.directionId(),input.summary(),input.findings(),advice);
+        }
         var existing = db.query("SELECT request_id,input::text FROM diagnosis_reports WHERE session_id=? AND account_id=?", (r,n)->new String[]{r.getString(1),r.getString(2)}, session, account);
         if (!existing.isEmpty()) {
-            if (!request.equals(existing.getFirst()[0]) || !json.readTree(existing.getFirst()[1]).equals(json.valueToTree(input))) throw conflict();
+            if (!request.equals(existing.getFirst()[0]) || !json.readTree(existing.getFirst()[1]).equals(json.valueToTree(storedInput))) throw conflict();
             return get(account, session);
         }
-        if (!"DIAGNOSIS".equals(row[0]) || !"COMPLETED".equals(row[2])) throw conflict();
+        if (!"DIAGNOSIS".equals(binding.purpose()) || !"COMPLETED".equals(binding.status())) throw conflict();
         var direction = db.query("SELECT direction_id FROM diagnosis_session_context WHERE session_id=?", (r,n)->r.getString(1), session).stream().findFirst().orElseThrow(this::conflict);
         if (!direction.equals(input.directionId())) throw conflict();
         var versions = db.query("SELECT route_version FROM diagnosis_session_context WHERE session_id=? AND route_version IS NOT NULL", (r,n)->r.getInt(1), session);
@@ -110,10 +121,10 @@ public class DiagnosisReports {
         var assessed = input.findings().stream().filter(f -> !f.outcome().equals("PENDING")).map(Finding::capabilityId).toList();
         var pending = ids.stream().filter(id -> !assessed.contains(id)).toList();
         var tasks = route.stream().filter(c -> input.findings().stream().noneMatch(f -> f.capabilityId().equals(c.capabilityId()) && f.outcome().equals("PASSED"))).map(RouteItem::objective).toList();
-        String presentation = "PHONE".equals(row[1]) ? "未评估" : input.presentationAdvice();
+        String presentation = "PHONE".equals(binding.mode()) ? "未评估" : storedInput.presentationAdvice();
         if (presentation == null || presentation.isBlank()) presentation = "暂无建议";
         var report = new Report(session,input.directionId(),input.summary(),List.copyOf(input.findings()),pending,tasks,presentation);
-        db.update("INSERT INTO diagnosis_reports(session_id,account_id,request_id,input,report) VALUES (?,?,?,CAST(? AS jsonb),CAST(? AS jsonb))", session, account, request, json.writeValueAsString(input), json.writeValueAsString(report));
+        db.update("INSERT INTO diagnosis_reports(session_id,account_id,request_id,input,report) VALUES (?,?,?,CAST(? AS jsonb),CAST(? AS jsonb))", session, account, request, json.writeValueAsString(storedInput), json.writeValueAsString(report));
         return report;
     }
 }

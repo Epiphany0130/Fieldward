@@ -37,7 +37,7 @@ class LocalDiagnosisProgressController {
     private void authorize(String credential, String grant, long owner, UUID session) {
         if (!auth.serviceCredential(credential) || grant==null || !auth.verify(grant,owner,session))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-        experiment.requirePhone(owner,session);
+        if (!"PHONE".equals(experiment.requireLocal(owner,session))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
     @GetMapping("/api/internal/realtime/local-diagnosis-progress/{session}")
     LocalDiagnosisProgress.Progress restore(@RequestHeader(value="X-Realtime-Service",required=false) String credential,

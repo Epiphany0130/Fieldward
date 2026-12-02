@@ -91,10 +91,10 @@ class SharedGrantAuthority(GrantAuthority):
         super().__init__(secret, clock)
         self.api = api
 
-    def issue(self, account, session, grant):
+    def issue(self, account, session, grant, **media):
         ticket = super().issue(account, session, grant)
         try:
-            result = self.api.consume_grant(account, session, grant)
+            result = self.api.consume_grant(account, session, grant, **media)
             if not isinstance(result, dict) or result.get('accepted') is not True:
                 raise ValueError('grant admission not confirmed')
         except BaseException:

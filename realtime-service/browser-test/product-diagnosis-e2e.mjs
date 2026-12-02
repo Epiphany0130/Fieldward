@@ -13,9 +13,12 @@ import {registerStudent} from './student-browser-actions.mjs'
 import { terminate } from './pcm-e2e-checks.js'
 
 const scenario = process.argv[3] || 'diagnosis'
-assert(['diagnosis','interview','beginner','experienced','direction-chat','video-interview','paused-diagnosis'].includes(scenario))
+assert(['diagnosis','interview','beginner','experienced','direction-chat','video-interview','video-diagnosis','video-diagnosis-mobile','paused-diagnosis'].includes(scenario))
 const beginner = ['beginner','direction-chat'].includes(scenario) ? await import('./beginner-journey.mjs') : null
 const videoInterview = scenario === 'video-interview'
+const videoDiagnosis = scenario.startsWith('video-diagnosis')
+const videoCall = videoInterview || videoDiagnosis
+const diagnosisStart = videoDiagnosis ? '开始视频诊断' : '开始电话诊断'
 const interview = scenario === 'interview' || videoInterview
 const experienced = scenario === 'experienced' ? await import('./experienced-journey.mjs') : null
 const upload = process.env.FIELDWARD_TEST_DOCX
@@ -159,12 +162,12 @@ try {
   chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-pipe', '--disable-background-networking',
     '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required',
     ...proxyFlags,
-    '--use-fake-device-for-media-stream', ...(videoInterview ? [] : ['--use-fake-ui-for-media-stream']), '--user-data-dir=' + path.join(temp, 'chrome')],
+    '--use-fake-device-for-media-stream', ...(videoCall ? [] : ['--use-fake-ui-for-media-stream']), '--user-data-dir=' + path.join(temp, 'chrome')],
     {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']})
   await once(chrome, 'spawn')
   const browser = devTools(chrome)
   await browser.attach()
-  if (scenario === 'direction-chat') await browser.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true})
+  if (['direction-chat','video-diagnosis-mobile'].includes(scenario)) await browser.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true})
   const mobile = process.env.FIELDWARD_TEST_MOBILE === '1'
   if (mobile) {
     await browser.call('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:3,mobile:true})
@@ -185,7 +188,7 @@ try {
     const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     window.capturedTracks = [];
     window.sampledCameraFrames = 0;
-    if (${videoInterview}) {
+    if (${videoCall}) {
       const draw=CanvasRenderingContext2D.prototype.drawImage;
       CanvasRenderingContext2D.prototype.drawImage=function(source,...args) {
         if (source instanceof HTMLVideoElement && source.srcObject?.getVideoTracks().some(t=>t.readyState==='live') && this.canvas.width===32 && this.canvas.height===24) window.sampledCameraFrames++;
@@ -223,16 +226,25 @@ try {
       option.parentElement.value = option.value; option.parentElement.dispatchEvent(new Event('change', {bubbles:true})); return true;
     })()`))
   }
-  if (videoInterview) {
+  if (videoCall) {
+    await until('visible mode choice', () => evaluate(`!!document.querySelector('input[value="VIDEO"]')?.getClientRects().length && !!document.querySelector('input[value="PHONE"]:checked')`))
     await evaluate(`document.querySelector('input[value="VIDEO"]').click()`)
     const camera = setting => browser.call('Browser.setPermission',{permission:{name:'camera'},setting,origin:base},null)
     await browser.call('Browser.setPermission',{permission:{name:'microphone'},setting:'granted',origin:base},null)
     await camera('denied')
-    await clickButton('开始模拟面试')
+    await clickButton(interview ? '开始模拟面试' : diagnosisStart)
     await until('denied camera and cancelled reservation', () => evaluate(`capturedTracks.length === 0 && sampledCameraFrames === 0 &&
       document.querySelector('main [role="status"]')?.textContent.includes('设备权限') &&
       performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/cancel'))`))
     await camera('granted')
+  }
+  if (videoDiagnosis) {
+    await clickButton(diagnosisStart)
+    await waitForFrame('Received','opened')
+    await until('microphone ready', () => evaluate(`document.querySelector('main [role="status"]')?.textContent.includes('已连接')`))
+    await clickButton('断开')
+    await until('released devices after explicit disconnect', () => evaluate(`sampledCameraFrames===1 &&
+      capturedTracks.length===2 && capturedTracks.every(t=>t.readyState==='ended')`))
   }
   async function performCall(interview, title) {
     const opened = browser.frames.get('Network.webSocketFrameReceived/opened') || 0
@@ -241,9 +253,10 @@ try {
     const chunksBefore = browser.frames.get('Network.webSocketFrameSent/pcm_chunk') || 0
     await checkMobilePage('call setup')
     const tracksBefore = await evaluate('capturedTracks.length')
-    await clickButton(interview ? '开始模拟面试' : '开始电话诊断')
+    const samplesBefore = await evaluate('sampledCameraFrames')
+    await clickButton(interview ? '开始模拟面试' : diagnosisStart)
     await waitForFrame('Received', 'opened', opened + 1)
-    if (videoInterview) await until('single local camera sample and released video track', () => evaluate(`sampledCameraFrames===1 && capturedTracks.some(t=>t.kind==='video' && t.readyState==='ended')`))
+    if (videoCall) await until('single local camera sample and released video track', () => evaluate(`sampledCameraFrames===${samplesBefore + 1} && capturedTracks.slice(${tracksBefore}).some(t=>t.kind==='video' && t.readyState==='ended')`))
     await clickButton('开始说话')
     await waitForFrame('Sent', 'pcm_chunk', chunksBefore + 3)
     await clickButton('结束说话')
@@ -264,7 +277,7 @@ try {
       await clickButton('在旁聊中复习')
       await until('topic review conversation', () => evaluate(`location.pathname === '/workspace' && new URLSearchParams(location.search).has('side') && document.body.innerText.includes('面经复习')`))
     } else await until('visible diagnosis completion', () => evaluate(`document.querySelector('main [role="status"]')?.textContent.includes('诊断报告已完成')`))
-    const expectedKinds = videoInterview ? ['audio','video'] : ['audio']
+    const expectedKinds = videoCall ? ['audio','video'] : ['audio']
     await until('released selected devices', () => evaluate(`capturedTracks.every(t=>t.readyState==='ended') &&
       JSON.stringify(capturedTracks.slice(${tracksBefore}).map(t=>t.kind).sort())===${JSON.stringify(JSON.stringify(expectedKinds))}`))
   }
@@ -272,6 +285,11 @@ try {
     const {exercisePausedDiagnosis} = await import('./paused-diagnosis.mjs')
     await exercisePausedDiagnosis({evaluate, until, clickButton, waitForFrame, frames: browser.frames, email, password, otherEmail: process.env.FIELDWARD_OTHER_TEST_EMAIL})
   } else await performCall(interview, '后端实习合成岗位')
+  if (videoDiagnosis) {
+    await until('dedicated report link', () => evaluate(`(() => {const link=[...document.querySelectorAll('main a')].find(a=>a.textContent.includes('查看诊断报告')); if(link) link.click(); return !!link})()`))
+    await until('lighting in direction report', () => evaluate(`document.querySelector('main h1')?.textContent==='方向诊断报告' &&
+      document.querySelector('[aria-label="诊断报告"]')?.textContent.includes('单帧亮度') && document.body.innerText.includes('待验证')`))
+  }
   if (experienced) {
     await experienced.openJobInterview(driver)
     await performCall(true, '合成数据分析实习')

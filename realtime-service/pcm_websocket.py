@@ -7,6 +7,7 @@ import hmac
 import json
 import threading
 
+from local_call_media import call_media
 from mimo_turn import TurnError
 from pcm_segment import PcmSegment
 from websocket_transport import WebSocketTransport
@@ -18,7 +19,7 @@ def fake_pcm_secret(secret):
 
 
 class PcmWebSocketTransport(WebSocketTransport):
-    def __init__(self, secret, coordinator_factory, clock, authority=None, diagnosis_factory=None, diagnosis_coordinator_factory=None):
+    def __init__(self, secret, coordinator_factory, clock, authority=None, diagnosis_factory=None, diagnosis_coordinator_factory=None, local_video=False):
         if diagnosis_factory is None:
             if authority is not None:
                 raise ValueError('synthetic PCM cannot use Java grant authority')
@@ -27,6 +28,9 @@ class PcmWebSocketTransport(WebSocketTransport):
         self.factory = coordinator_factory
         if diagnosis_factory is not None and (not callable(diagnosis_factory) or authority is None):
             raise ValueError('diagnosis requires shared authority')
+        if local_video and diagnosis_factory is None:
+            raise ValueError('video requires a bound diagnosis')
+        self.local_video = local_video
         self.diagnosis_factory = diagnosis_factory
         self.diagnosis_coordinator_factory = diagnosis_coordinator_factory
         self.pending_diagnoses = []
@@ -40,7 +44,7 @@ class PcmWebSocketTransport(WebSocketTransport):
         self.renew_interval = None  # Explicit opt-in for local synthetic tests only.
         self.renew_timeout = 5
 
-    async def _issue_ticket(self, account, session, grant):
+    async def _issue_ticket(self, account, session, grant, **media):
         # A network/DNS worker can outlive its timeout. Never queue unbounded
         # admission work; keep the slot until the actual worker exits.
         if not self._admission_slots.acquire(blocking=False):
@@ -57,7 +61,7 @@ class PcmWebSocketTransport(WebSocketTransport):
             except Exception: pass
         future.add_done_callback(discard_if_stale)
         def run():
-            try: future.set_result(self.authority.issue(account, session, grant))
+            try: future.set_result(self.authority.issue(account, session, grant, **media))
             except BaseException as error: future.set_exception(error)
             finally: self._admission_slots.release()
         try:
@@ -118,19 +122,21 @@ class PcmWebSocketTransport(WebSocketTransport):
         revision = 0
         try:
             message = await self._read(reader, 5)
-            if message.get('type') != 'open' or message.get('mode') != 'PHONE':
+            media = call_media(message) if self.local_video else {}
+            mode = message.get('mode')
+            if message.get('type') != 'open' or (not self.local_video and mode != 'PHONE'):
                 raise ValueError
-            opened = {'type': 'opened', 'capabilities': {'audio': True, 'video': False}}
+            opened = {'type': 'opened', 'capabilities': {'audio': True, 'video': mode == 'VIDEO'}}
             if self.diagnosis_factory:
                 account, session, grant = message.get('account_id'), message.get('session_id'), message.get('grant')
-                ticket = await self._issue_ticket(account, session, grant)
+                ticket = await self._issue_ticket(account, session, grant, **media)
                 diagnosis = self.diagnosis_factory()
                 from diagnosis_session import DiagnosisSession
                 if type(diagnosis) is not DiagnosisSession:
                     raise ValueError('PCM requires a guarded diagnosis session')
                 if diagnosis.authority is not self.authority:
                     raise ValueError('mismatched authority')
-                started = await asyncio.wait_for(asyncio.to_thread(diagnosis.begin, account, session, grant, 'PHONE', ticket), 5)
+                started = await asyncio.wait_for(asyncio.to_thread(diagnosis.begin, account, session, grant, mode, ticket), 5)
                 expires = diagnosis.grant_deadline
                 prompt = started['plan']['question']
                 if message['mode'] == 'PHONE':

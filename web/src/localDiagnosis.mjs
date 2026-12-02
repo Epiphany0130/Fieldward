@@ -22,15 +22,15 @@ export function createProductDiagnosis({ port, getAccount, onState, pcm, post = 
     controller = undefined
     onState('已断开', false)
   }
-  async function start(directionId, resumeSessionId) {
+  async function start(directionId, mode = 'PHONE', resumeSessionId) {
     const accountId = getAccount()
-    if (!port || !accountId || !directionId || controller || pending.has(accountId)) return
+    if (!['PHONE','VIDEO'].includes(mode) || !port || !accountId || !directionId || controller || pending.has(accountId)) return
     const epoch = ++generation
     controller = new AbortController()
     pending.add(accountId)
     onState('连接中', false)
     try {
-      const result = await startIntentDiagnosis({ port, post, pcm, accountId, directionId, resumeSessionId,
+      const result = await startIntentDiagnosis({ port, post, pcm, accountId, directionId, mode, resumeSessionId,
         signal: controller.signal, isCurrent: () => getAccount() === accountId })
       if (generation !== epoch || getAccount() !== accountId) { result.stop(); return }
       connection = result
@@ -42,7 +42,7 @@ export function createProductDiagnosis({ port, getAccount, onState, pcm, post = 
       else if (generation === epoch) {
         const message = error.code === 'DIAGNOSIS_RESERVATION_HELD'
           ? '上一次诊断仍有积分预留，请先核实积分记录。'
-          : '连接失败，请检查麦克风权限和本地服务后重试。'
+          : (mode === 'VIDEO' ? '连接失败，请检查摄像头、麦克风的设备权限和本地服务后重试。' : '连接失败，请检查麦克风权限和本地服务后重试。')
         onState(message, false)
       }
     } finally {
@@ -106,9 +106,9 @@ export function browserDiagnosis({ port, getAccount, onState, onInvalidated, onC
     }
   }
   return { stop,
-    async start(directionId, resumeSessionId) {
+    async start(directionId, mode = 'PHONE', resumeSessionId) {
       const epoch = ++generation
-      if (await validate(epoch) && epoch === generation) await flow.start(directionId, resumeSessionId)
+      if (await validate(epoch) && epoch === generation) await flow.start(directionId, mode, resumeSessionId)
     },
     async revalidate() { await validate(generation) },
     dispose() { unsubscribe(); stop() },

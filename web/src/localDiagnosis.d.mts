@@ -7,7 +7,7 @@ export function browserDiagnosis(options: {
   onInvalidated: () => void
   onState: (text: string, connected: boolean) => void
 }): {
-  start(directionId: string, resumeSessionId?: string): Promise<void>
+  start(directionId: string, mode?: 'PHONE' | 'VIDEO', resumeSessionId?: string): Promise<void>
   stop(): void
   dispose(): void
   revalidate(): Promise<void>

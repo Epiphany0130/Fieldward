@@ -40,7 +40,7 @@ watch(() => [account.value?.id, String(route.params.directionId)] as const, asyn
       </template>
       <h3>待验证能力</h3>
       <p>{{ snapshot.diagnosis.pending.map(id => titles.get(id) ?? id).join('、') || '本次诊断没有列出待验证能力。' }}</p>
-      <h3>仪态反馈</h3><p>{{ snapshot.diagnosis.presentation }}</p>
+      <h3>画面反馈</h3><p>{{ snapshot.diagnosis.presentation }}</p>
       <h3>建议学习任务</h3>
       <ol v-if="snapshot.diagnosis.routeTasks.length"><li v-for="(task, index) in snapshot.diagnosis.routeTasks" :key="index">{{ task }}</li></ol>
       <p v-else>可以在个人学习路线中自由选课。</p>

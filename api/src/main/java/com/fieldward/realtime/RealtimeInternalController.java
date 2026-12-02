@@ -61,7 +61,7 @@ class RealtimeInternalController {
     private void authenticateDiagnosis(String credential, String grant, long accountId, UUID sessionId) {
         if (!enabled && localDiagnosis == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         checkCredentials(credential, grant, accountId, sessionId);
-        if (localDiagnosis != null) localDiagnosis.requirePhone(accountId, sessionId);
+        if (localDiagnosis != null) localDiagnosis.requireLocal(accountId, sessionId);
     }
     @GetMapping("/{sessionId}/interview-context")
     com.fieldward.mentor.InterviewSessions.Context interviewContext(@RequestHeader(value="X-Realtime-Service",required=false) String credential,
@@ -113,7 +113,7 @@ class RealtimeInternalController {
         if (!enabled && localDiagnosis == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         if (!authorization.serviceCredential(credential)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         if (localDiagnosis != null) {
-            try { localDiagnosis.requirePhone(event.accountId(), event.sessionId()); }
+            try { localDiagnosis.requireLocal(event.accountId(), event.sessionId()); }
             catch (ResponseStatusException error) {
                 if (error.getStatusCode().value() == 404) throw new ResponseStatusException(HttpStatus.GONE, "诊断恢复已失效");
                 throw error;
@@ -147,7 +147,7 @@ class RealtimeInternalController {
             @Valid @RequestBody DiagnosisOperation event) {
         if (!enabled && localDiagnosis == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         if (!authorization.serviceCredential(credential)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-        if (localDiagnosis != null) localDiagnosis.requirePhone(event.accountId(), event.sessionId());
+        if (localDiagnosis != null) localDiagnosis.requireLocal(event.accountId(), event.sessionId());
         boolean cancelled = sessions.cancelDiagnosisOperation(event.accountId(), event.sessionId(), event.operationId());
         return new DiagnosisOperationOutcome(cancelled, !cancelled);
     }

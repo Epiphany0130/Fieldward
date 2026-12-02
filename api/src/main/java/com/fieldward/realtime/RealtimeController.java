@@ -61,7 +61,7 @@ class RealtimeController {
     RealtimeSessionService.SessionView startIntent(@AuthenticationPrincipal AccountPrincipal account, @PathVariable UUID id, @Valid @RequestBody IntentStart input) {
         requireDiagnosisEnabled();
         if (!Long.toString(account.accountId()).equals(input.accountId())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN);
-        if (localDiagnosis != null && !"PHONE".equals(input.mode()))
+        if (localDiagnosis != null && !"PHONE".equals(input.mode()) && !"VIDEO".equals(input.mode()))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST);
         return intents.start(account.accountId(),id,input.directionId(),input.mode());
     }
@@ -103,7 +103,7 @@ class RealtimeController {
         requireDiagnosisEnabled();
         var session = sessions.get(account.accountId(), id);
         if (!session.status().equals("ACTIVE")) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "会话未进行");
-        if (localDiagnosis != null) localDiagnosis.requirePhone(account.accountId(), id);
+        if (localDiagnosis != null) localDiagnosis.requireLocal(account.accountId(), id);
         return new Grant(authorization.issue(account.accountId(), id));
     }
     @PostMapping("/{id}/abort-before-provider")

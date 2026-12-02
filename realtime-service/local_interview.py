@@ -8,6 +8,7 @@ from java_api import JavaApi
 from local_diagnosis import fake_post
 from mimo_turn import MimoTurnCoordinator
 from pcm_segment import PcmSegment
+from local_call_media import call_media
 from websocket_transport import WebSocketTransport
 
 
@@ -36,13 +37,7 @@ class LocalInterviewSocket(WebSocketTransport):
 
     async def interview(self, reader, writer):
         opened = await self._read(reader, 5)
-        mode = opened.get('mode')
-        expected = {'type', 'account_id', 'session_id', 'grant', 'mode'}
-        if mode == 'VIDEO':
-            expected.add('lighting')
-        if (opened.get('type') != 'open' or mode not in ('PHONE', 'VIDEO')
-                or set(opened) != expected or (mode == 'VIDEO' and opened['lighting'] not in ('DARK','BRIGHT','BACKLIT','EVEN'))):
-            raise ValueError
+        admission = call_media(opened)
         session, digest, expiry = self._authorize(opened)
         self.used[digest] = expiry
         grant = opened['grant']
@@ -62,9 +57,6 @@ class LocalInterviewSocket(WebSocketTransport):
                 raise ValueError
             return message
 
-        admission = {'mode': mode}
-        if mode == 'VIDEO':
-            admission['lighting'] = opened['lighting']
         prompt = (await event('admit', **admission))['question']
         await self._send(writer, {'type': 'opened', 'question': prompt})
         for ordinal in (1, 2):

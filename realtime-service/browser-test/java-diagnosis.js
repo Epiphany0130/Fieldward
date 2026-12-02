@@ -1,9 +1,9 @@
 // Local experiments only. Java and Python production realtime remain disabled.
 const owners = new WeakMap()
 // The creation intent is issued by Java; cancel is serialized with start on the server.
-export async function startIntentDiagnosis({post,pcm,accountId,directionId,port,isCurrent,signal,resumeSessionId}) {
+export async function startIntentDiagnosis({post,pcm,accountId,directionId,port,isCurrent,signal,mode='PHONE',resumeSessionId}) {
   const account=Number(accountId)
-  if(typeof accountId!=='string'||!/^[1-9]\d*$/.test(accountId)||!Number.isSafeInteger(account)||typeof directionId!=='string'||!directionId.trim()||!Number.isInteger(port)||port<1||port>65535||typeof post!=='function'||typeof pcm?.connectReady!=='function'||typeof isCurrent!=='function') throw Error('invalid diagnosis request')
+  if(!['PHONE','VIDEO'].includes(mode)||typeof accountId!=='string'||!/^[1-9]\d*$/.test(accountId)||!Number.isSafeInteger(account)||typeof directionId!=='string'||!directionId.trim()||!Number.isInteger(port)||port<1||port>65535||typeof post!=='function'||typeof pcm?.connectReady!=='function'||typeof isCurrent!=='function') throw Error('invalid diagnosis request')
   if(signal?.aborted||!isCurrent()) throw Error('diagnosis connection cancelled')
   owners.get(pcm)?.stop?.()
   const owner={accountId}; owners.set(pcm,owner)
@@ -28,12 +28,12 @@ export async function startIntentDiagnosis({post,pcm,accountId,directionId,port,
     if(cancelled())throw Error('cancelled')
     started=true
     const path = resumeSessionId ? `/api/realtime/diagnosis-intents/${intent}/resume` : `/api/realtime/diagnosis-intents/${intent}/start`
-    const session=await wait(post(path,{accountId,directionId,mode:'PHONE',...(resumeSessionId && {sessionId:resumeSessionId})}))
+    const session=await wait(post(path,{accountId,directionId,mode,...(resumeSessionId && {sessionId:resumeSessionId})}))
     if(validId(session?.id))sessionId=session.id
     if(cancelled()||!sessionId||(resumeSessionId && sessionId!==resumeSessionId)||session.status!=='ACTIVE')throw Error('session unavailable')
     const grant=await wait(post(`/api/realtime/${sessionId}/grant`))
     if(cancelled()||typeof grant?.token!=='string'||!grant.token)throw Error('grant unavailable')
-    const ready=pcm.connectReady({port,account,session:sessionId,grant:grant.token});connectionGeneration=pcm.generation
+    const ready=pcm.connectReady({port,account,session:sessionId,grant:grant.token,mode});connectionGeneration=pcm.generation
     await wait(ready);if(cancelled())throw Error('cancelled')
     connected=true;return {sessionId,stop}
   } catch (cause) {

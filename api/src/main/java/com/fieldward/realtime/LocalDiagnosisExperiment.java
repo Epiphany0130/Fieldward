@@ -14,13 +14,18 @@ import org.springframework.stereotype.Component;
 final class LocalDiagnosisExperiment {
     private final JdbcTemplate db;
 
-    void requirePhone(long account, UUID id) {
+    String requireLocal(long account, UUID id) {
         var local = db.queryForList("""
-                SELECT local_synthetic AND purpose='DIAGNOSIS' AND mode='PHONE'
+                SELECT CASE WHEN local_synthetic AND purpose='DIAGNOSIS' THEN mode ELSE 'DENIED' END
                 FROM realtime_sessions WHERE id=? AND account_id=?
-                """, Boolean.class, id, account);
+                """, String.class, id, account);
         if (local.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        if (!local.getFirst()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if ("DENIED".equals(local.getFirst())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return local.getFirst();
+    }
+
+    void recordLighting(UUID session, LocalCallLighting lighting) {
+        db.update("UPDATE realtime_sessions SET local_diagnosis_lighting=? WHERE id=? AND local_diagnosis_lighting IS NULL",lighting.name(),session);
     }
 
     LocalDiagnosisExperiment(@Value("${server.address:}") String address, JdbcTemplate db) {

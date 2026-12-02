@@ -36,7 +36,7 @@ class DiagnosisIntent {
                 JOIN realtime_provider_gate g ON g.session_id=s.id AND g.segment=s.segment
                 WHERE i.account_id=? AND i.local_synthetic AND i.state='CONSUMED'
                     AND i.expires_at<=clock_timestamp() AND s.status='ACTIVE'
-                    AND s.local_synthetic AND s.purpose='DIAGNOSIS' AND s.mode='PHONE' AND g.state='NOT_STARTED'
+                    AND s.local_synthetic AND s.purpose='DIAGNOSIS' AND g.state='NOT_STARTED'
                 FOR UPDATE OF s SKIP LOCKED
                 """, UUID.class, account);
         for (UUID session : abandoned) {
@@ -53,7 +53,7 @@ class DiagnosisIntent {
                     ON g.session_id=s.id AND g.segment=s.segment-1
                 JOIN credit_reservations r ON r.request_id='realtime:' || s.id || ':' || g.segment
                 WHERE i.account_id=? AND i.local_synthetic AND i.state='CONSUMED' AND i.session_id=s.id
-                    AND s.account_id=i.account_id AND s.local_synthetic AND s.purpose='DIAGNOSIS' AND s.mode='PHONE'
+                    AND s.account_id=i.account_id AND s.local_synthetic AND s.purpose='DIAGNOSIS'
                     AND s.status='PAUSED' AND g.state='ABORTED' AND r.status='RELEASED'
                 """, account);
     }
@@ -78,7 +78,7 @@ class DiagnosisIntent {
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         if (localDiagnosis != null) {
             if (!row.localSynthetic()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-            if (row.session() != null) localDiagnosis.requirePhone(account, row.session());
+            if (row.session() != null) localDiagnosis.requireLocal(account, row.session());
         }
         return row;
     }

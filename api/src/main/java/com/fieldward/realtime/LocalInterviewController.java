@@ -48,16 +48,8 @@ class LocalInterviewController {
                  @Positive Long jobVersion, @Size(max=150) String directionId, @Pattern(regexp="PHONE|VIDEO") @NotNull String mode) {}
     record Open(UUID id, String grant) {}
     record Owner(@NotBlank String accountId) {}
-    enum Lighting {
-        DARK("本次采样画面整体偏暗，可增加前方照明。"),
-        BRIGHT("本次采样画面整体偏亮，可降低灯光强度或曝光。"),
-        BACKLIT("本次采样的画面中央比周围暗，可调整灯的位置并在前方补光。"),
-        EVEN("本次采样未显示明显的过亮、过暗或中央偏暗。可在相同光线下继续练习。");
-        final String advice;
-        Lighting(String advice) { this.advice=advice; }
-    }
     record Session(@Positive long accountId, @NotNull UUID sessionId, @Pattern(regexp="PHONE|VIDEO") String mode,
-                   Lighting lighting) {
+                   LocalCallLighting lighting) {
         Session(long account, UUID id) { this(account,id,null,null); }
     }
     record Turn(@Positive long accountId, @NotNull UUID sessionId, @Min(1) @Max(2) int ordinal, @Min(1) @Max(160000) int samples) {}
@@ -176,7 +168,7 @@ class LocalInterviewController {
                         "下次练习时可说明判断依据，并给出可核验的例子。"));
         String summary="本地合成电话练习已完成两轮。以下为复习建议，能力仍待验证。";
         if ("VIDEO".equals(session.mode())) {
-            summary="本地合成视频练习已完成两轮。画面建议（单帧亮度）：" + event.lighting().advice;
+            summary="本地合成视频练习已完成两轮。" + event.lighting().suggestion();
         }
         return reports.complete(owner,id,request,new InterviewReports.Input(target(context),summary,topics));
     }

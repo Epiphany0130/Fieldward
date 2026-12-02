@@ -8,12 +8,17 @@ import { diagnosisPort } from '../diagnosisConfig'
 import { browserDiagnosis } from '../localDiagnosis.mjs'
 
 const direction = ref<CareerState['current']>(null)
+const mode = ref<'PHONE' | 'VIDEO'>('PHONE')
 const status = ref('')
 interface Progress { sessionId: string; status: string; revision: number; summary: string; question: string }
 const saved = ref<Progress | null>(null)
 const question = ref('')
 const loadedProgress = ref(false)
 let progressGeneration = 0
+const completedDirection = ref('')
+const connected = ref(false)
+const connecting = ref(false)
+let active = true
 let retry: ReturnType<typeof setTimeout> | undefined
 async function loadProgress() {
   clearTimeout(retry)
@@ -33,10 +38,6 @@ async function loadProgress() {
     }
   }
 }
-const completedDirection = ref('')
-const connected = ref(false)
-const connecting = ref(false)
-let active = true
 const flow = diagnosisPort && browserDiagnosis({
   port: diagnosisPort,
   onQuestion: text => { if (active && text) question.value = text },
@@ -62,10 +63,10 @@ async function loadDirection() {
   }
 }
 async function begin() {
-  if (!flow || !direction.value || connecting.value || connected.value || !loadedProgress.value || (saved.value && saved.value.status !== 'PAUSED')) return
+  if (!flow || !direction.value || connecting.value || connected.value || (mode.value === 'PHONE' && (!loadedProgress.value || (saved.value && saved.value.status !== 'PAUSED')))) return
   completedDirection.value = ''
   connecting.value = true
-  try { await flow.start(direction.value.directionId, saved.value?.sessionId) }
+  try { await flow.start(direction.value.directionId, mode.value, mode.value === 'PHONE' ? saved.value?.sessionId : undefined) }
   finally { connecting.value = false; if (!connected.value) void loadProgress() }
 }
 function stop() { flow && flow.stop() }
@@ -91,20 +92,26 @@ onBeforeUnmount(() => {
 <template>
   <main id="main" class="page" tabindex="-1">
     <RouterLink :to="{name:'workspace'}">返回工作台</RouterLink>
-    <h1>电话诊断</h1>
+    <h1>方向诊断</h1>
     <p>本地实验使用麦克风和合成回复。开始后会预留测试积分，请使用测试账号。</p>
     <p v-if="direction">当前方向：{{ direction.directionTitle }}</p>
     <RouterLink v-else :to="{name:'career-direction'}">选择求职方向</RouterLink>
+    <fieldset :disabled="connecting || connected">
+      <legend>诊断方式</legend>
+      <label><input v-model="mode" type="radio" value="PHONE"> 电话</label>
+      <label><input v-model="mode" type="radio" value="VIDEO"> 视频</label>
+    </fieldset>
+    <p v-if="mode === 'VIDEO'">浏览器会采样一帧并立即关闭摄像头，只发送亮度分类。画面建议仅供练习，不计入能力和岗位匹配。</p>
     <p role="status">{{ status }}</p>
     <RouterLink v-if="completedDirection" :to="{ name: 'direction-diagnosis-report', params: { directionId: completedDirection } }">查看诊断报告与个人学习路线</RouterLink>
-    <template v-if="!connected && saved">
+    <template v-if="!connected && mode === 'PHONE' && saved">
       <p>已保存 {{ saved.revision }} 轮。{{ saved.summary }}</p>
       <p>当前问题：{{ saved.question }}</p>
       <p v-if="saved.status === 'REVIEW'">本次通话的费用待核实，请查看积分记录。</p>
       <p v-else-if="saved.status === 'ACTIVE'">正在等待当前连接结束。</p>
     </template>
-    <button v-if="!connected" class="button button-primary" :disabled="!direction || connecting || !loadedProgress || (!!saved && saved.status !== 'PAUSED')" @click="begin">
-      {{ saved ? '继续电话诊断' : '开始电话诊断' }}
+    <button v-if="!connected" class="button button-primary" :disabled="!direction || connecting || (mode === 'PHONE' && (!loadedProgress || (!!saved && saved.status !== 'PAUSED')))" @click="begin">
+      {{ mode === 'VIDEO' ? '开始视频诊断' : saved ? '继续电话诊断' : '开始电话诊断' }}
     </button>
     <template v-if="connected && flow">
       <CallCreditStatus v-if="account" :owner="account.id" stage="DIAGNOSIS" />
@@ -113,7 +120,7 @@ onBeforeUnmount(() => {
       <button class="button" @click="flow.endTurn">结束说话</button>
       <button class="button button-primary" @click="flow.complete">完成诊断</button>
     </template>
-    <button v-if="connecting || connected" class="button" @click="stop">{{ connected ? '暂停诊断' : '断开' }}</button>
+    <button v-if="connecting || connected" class="button" @click="stop">{{ connected && mode === 'PHONE' ? '暂停诊断' : '断开' }}</button>
     <p><RouterLink :to="{name:'credits'}">查看积分记录</RouterLink></p>
   </main>
 </template>

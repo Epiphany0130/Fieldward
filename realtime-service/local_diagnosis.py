@@ -71,7 +71,7 @@ async def serve(secret, port, path):
     api = LocalSyntheticApi(f'http://127.0.0.1:{port}', secret)
     service = LocalPcmDiagnosisService(
         secret.encode(), api, lambda: MimoTurnCoordinator(fake_post), SyntheticPlanner,
-        path, test_only=True, shared_admission=True, renewal_interval=120)
+        path, test_only=True, shared_admission=True, renewal_interval=120, local_video=True)
     try:
         server = await service.start()
         print(f'Local diagnosis port: {server.sockets[0].getsockname()[1]}', flush=True)

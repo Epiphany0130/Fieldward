@@ -4,20 +4,21 @@ This directory contains a fake provider and loopback-only TCP and test WebSocket
 
 An `open` frame contains `account_id`, `session_id`, `mode` (`PHONE` or `VIDEO`), and a Java-compatible `grant`. It must arrive within five seconds. The service validates the signature, account, session, expiry and maximum five-minute lifetime, then responds with `opened`. Subsequent `media` frames have a zero-based `sequence` and base64 `data`; the service responds with `ack` in order. A `close` frame closes the provider and connection; disconnect, invalid frames, idle timeout, expiry and service shutdown also clean up. Frames are limited to 64 KiB. Reconnecting requires a fresh grant and starts sequence numbering again.
 
-Standalone demos use process-local replay protection until grant expiry. The local product diagnosis records single-use admission in Java’s database. New Java grants include a random nonce so a new grant can be issued within the same second; older grants remain valid until they expire. Keep the experiment on trusted loopback listeners. Java defaults to disabled. The local profile opens the authenticated phone diagnosis paths described below. The current bounded free-text checkpoint cannot prove that submitted text excludes a transcript, and the segment charge is provisional rather than measured provider cost.
+Standalone demos use process-local replay protection until grant expiry. The local product diagnosis records single-use admission in Java’s database. New Java grants include a random nonce so a new grant can be issued within the same second; older grants remain valid until they expire. Keep the experiment on trusted loopback listeners. Java defaults to disabled. The local profile opens the authenticated diagnosis paths described below. The current bounded free-text checkpoint cannot prove that submitted text excludes a transcript, and the segment charge is provisional rather than measured provider cost.
 
 Run `python3 -m unittest discover -s tests` from this directory. The transport tests require permission to bind a loopback socket.
 
 From `api/`, run `mvn -Dfieldward.browser-pcm=true -Dtest=PythonJavaHttpIntegrationTest test` to exercise the browser diagnosis client with headless Chrome. Set `CHROME_PATH` for a nonstandard browser location. Java creates a synthetic session and grant in isolated PostgreSQL. Chrome generates a 440 Hz tone with Web Audio, sends PCM over a real loopback WebSocket, receives synthetic reply audio and requests the diagnosis report. The test checks report acknowledgement, microphone-track cleanup, one stored report, one credit consumption and a settled reservation.
 
-## Signed-in student phone diagnosis
+## Signed-in student phone and video diagnosis
 
 Use an isolated local Fieldward database and a synthetic student account with a selected career direction and test credits. Start the Java API with the Spring profile `local-diagnosis`, `server.address=127.0.0.1` and a randomly generated `FIELDWARD_REALTIME_SECRET` of at least 32 bytes. Provide the same secret to Python through its environment. Keep it out of the Vite environment and the browser.
 
 1. Create an owner-only recovery directory outside the repository, for example with `mkdir -m 700 "$HOME/.fieldward-local-diagnosis"`. Preserve this directory across restarts to retry interrupted operations.
 2. From the repository root, run `python3 realtime-service/local_diagnosis.py --java-port 18080 --outbox "$HOME/.fieldward-local-diagnosis/outbox.sqlite"`. The service prints its loopback port.
 3. Launch the Vite development server with `VITE_FIELDWARD_DIAGNOSIS_PORT=<printed-port> npm --prefix web run dev`. Set `FIELDWARD_API_PORT` for both Java and Vite when using a different Java port. Open Vite over HTTP on `127.0.0.1` or `localhost`.
-4. Sign in and choose **电话诊断** on the workspace. **开始电话诊断** reserves test credits for the current direction. Grant microphone access, record a short turn, then choose **完成诊断** to save the synthetic report and settle the reservation. The reply tone indicates a completed audio turn. The report leaves capabilities pending.
+4. Sign in and choose **开始方向诊断** on the workspace. Select **电话** or **视频** and start the diagnosis to reserve test credits for the current direction. Both modes request microphone access. Video also requests the camera, samples one 32×24 frame in the browser and immediately stops the video track. Java binds the selected mode and the four-value lighting category to the session at admission. Only the category leaves the browser.
+5. Record a short turn and choose **完成诊断**, then **查看诊断报告与个人学习路线**. The report leaves capabilities pending. Video lighting appears as a practice suggestion separate from ability findings and job-match scores.
 
 The browser obtains its account, creation intent, session and short-lived grant from the signed-in Java service. The Python process uses the synthetic-turn permission and database-backed admission. Disconnecting a registered synthetic operation releases its unused reservation. If the browser leaves before registration, the next local start can reclaim the hold once its five-minute creation intent expires. A reservation with unknown external cost remains protected and blocks a second hold. Production builds omit this route.
 
@@ -32,7 +33,7 @@ Start the Java API on `server.address=127.0.0.1` with the `local-interview` Spri
 
 Video mode samples a 32 × 24 image in the browser. It estimates overall brightness and compares the central quarter of the frame with the whole image. The loopback service receives one lighting category and the final report contains an associated lighting suggestion. The frame stays in the browser. This path measures framing brightness only and creates zero skill findings. Camera denial ends the attempt and releases its reservation.
 
-A user cancellation releases the reservation. If the browser or runner exits abruptly, the local profile checks every minute for abandoned reservations older than six minutes. To run the signed-in diagnosis, phone interview and video interview journeys using freshly generated test credentials, execute `mvn -f api/pom.xml -Dfieldward.browser-product=true -Dtest=ProductDiagnosisBrowserTest test`.
+A user cancellation releases the reservation. If the browser or runner exits abruptly, the local profile checks every minute for abandoned reservations older than six minutes. To run the signed-in phone and video diagnosis and interview journeys using freshly generated test credentials, execute `mvn -f api/pom.xml -Dfieldward.browser-product=true -Dtest=ProductDiagnosisBrowserTest test`.
 
 ## Local browser fake (test only)
 

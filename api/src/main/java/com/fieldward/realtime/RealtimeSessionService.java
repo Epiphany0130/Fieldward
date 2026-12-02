@@ -116,7 +116,7 @@ public class RealtimeSessionService {
             else db.update("INSERT INTO realtime_provider_gate(session_id,segment,state) VALUES (?,?,'STARTED') ON CONFLICT DO NOTHING", id, segment);
             db.update("""
                     UPDATE realtime_sessions SET status='PAUSED', segment=segment+?,
-                        diagnosis_epoch=diagnosis_epoch+CASE WHEN local_synthetic AND purpose='DIAGNOSIS' AND mode='PHONE' THEN ? ELSE 0 END,
+                        diagnosis_epoch=diagnosis_epoch+CASE WHEN local_synthetic AND purpose='DIAGNOSIS' THEN ? ELSE 0 END,
                         updated_at=now() WHERE id=?
                     """,aborted,aborted,id);
         }
@@ -139,7 +139,7 @@ public class RealtimeSessionService {
         if (session.status().equals("PAUSED") && segment > 0 && Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM realtime_provider_gate WHERE session_id=? AND segment=? AND state='ABORTED') AND NOT EXISTS(SELECT 1 FROM realtime_provider_gate WHERE session_id=? AND segment=?)", Boolean.class, id, segment-1, id, segment))) return session;
         if (!session.status().equals("ACTIVE") || db.update("UPDATE realtime_provider_gate SET state='ABORTED' WHERE session_id=? AND segment=? AND state='NOT_STARTED'", id, segment) != 1) throw conflict("会话费用待核实，无法释放预留");
         credits.releaseIfPresent("realtime:" + id + ":" + segment);
-        boolean invalidateDiagnosis = localDiagnosis != null && "DIAGNOSIS".equals(session.purpose()) && "PHONE".equals(session.mode());
+        boolean invalidateDiagnosis = localDiagnosis != null && "DIAGNOSIS".equals(session.purpose());
         db.update("UPDATE realtime_sessions SET status='PAUSED',segment=segment+1,diagnosis_epoch=diagnosis_epoch+?,updated_at=now() WHERE id=?",
                 invalidateDiagnosis ? 1 : 0, id);
         return read(accountId, id, false);
@@ -200,7 +200,7 @@ public class RealtimeSessionService {
         long actual = db.queryForObject("SELECT diagnosis_epoch FROM realtime_sessions WHERE id=?", Long.class, id);
         if (actual == epoch) {
             if (Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM diagnosis_reports WHERE session_id=?)", Boolean.class, id))) return false;
-            if (localDiagnosis != null && "PHONE".equals(current.mode()) && "ACTIVE".equals(current.status())
+            if (localDiagnosis != null && "ACTIVE".equals(current.status())
                     && Boolean.TRUE.equals(db.queryForObject("""
                         SELECT EXISTS (SELECT 1 FROM realtime_provider_gate g JOIN realtime_sessions s
                             ON s.id=g.session_id AND s.segment=g.segment

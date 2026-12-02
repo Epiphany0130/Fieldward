@@ -55,8 +55,9 @@ class JavaApi:
     def provider_start(self, account, session, grant):
         return self._request('/provider-start', grant, {'accountId': account, 'sessionId': session})
 
-    def consume_grant(self, account, session, grant):
-        return self._request('/consume-grant', grant, {'accountId': account, 'sessionId': session})
+    def consume_grant(self, account, session, grant, *, mode=None, lighting=None):
+        media = {key: value for key, value in (('mode', mode), ('lighting', lighting)) if value is not None}
+        return self._request('/consume-grant', grant, {'accountId': account, 'sessionId': session, **media})
 
     def renew_grant(self, account, session, grant):
         return self._request('/renew-grant', grant, {'accountId': account, 'sessionId': session})['token']

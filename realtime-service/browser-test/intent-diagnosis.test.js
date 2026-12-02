@@ -38,3 +38,16 @@ test('superseded pending start is cancelled and cannot replace a newer connectio
  const first=startIntentDiagnosis({...opts,pcm,post});const rejected=assert.rejects(first,e=>e.compensation==='confirmed');await new Promise(r=>setTimeout(r,0))
  const second=await startIntentDiagnosis({...opts,pcm,post});await rejected;assert.equal(calls.includes(`/api/realtime/diagnosis-intents/${iid}/cancel`),true);second.stop()
 })
+
+test('the selected video mode binds the direction session and camera handshake', async () => {
+  const modes = []
+  const post = async (path, body) => {
+    if (path.endsWith('/diagnosis-intents')) return {id:iid}
+    if (path.endsWith('/start')) { modes.push(body.mode); return {id:sid, status:'ACTIVE'} }
+    return {token:'g'}
+  }
+  const pcm = {connectReady: async options => modes.push(options.mode)}
+  const result = await startIntentDiagnosis({...opts, mode:'VIDEO', post, pcm})
+  assert.deepEqual(modes, ['VIDEO','VIDEO'])
+  result.stop()
+})

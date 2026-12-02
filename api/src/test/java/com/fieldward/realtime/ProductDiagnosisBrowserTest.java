@@ -53,8 +53,15 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
         runStudentJourney("paused-diagnosis");
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"video-diagnosis","video-diagnosis-mobile"})
+    void studentChoosesVideoDiagnosisAndReadsLightingAdviceInTheReport(String scenario) throws Exception {
+        runStudentJourney(scenario);
+    }
+
     private void runStudentJourney(String scenario) throws Exception {
-        boolean interview = scenario.contains("interview");
+        boolean interview = scenario.endsWith("interview");
+        boolean videoDiagnosis = scenario.startsWith("video-diagnosis");
         var email = UUID.randomUUID() + "@test.invalid";
         var password = UUID.randomUUID().toString();
         long owner = db.queryForObject("""
@@ -134,8 +141,16 @@ class ProductDiagnosisBrowserTest extends PostgresIntegrationTest {
         }
         UUID session = db.queryForObject("""
                 SELECT session_id FROM diagnosis_creation_intents WHERE account_id=? AND state='CONSUMED'
-                    AND direction_id='java-backend' AND mode='PHONE'
-                """, UUID.class, owner);
+                    AND direction_id='java-backend' AND mode=? AND session_id IN (SELECT id FROM realtime_sessions WHERE status='COMPLETED')
+                """, UUID.class, owner, videoDiagnosis ? "VIDEO" : "PHONE");
+        if (videoDiagnosis) {
+            assertThat(db.queryForObject("SELECT report->>'presentation' FROM diagnosis_reports WHERE session_id=?",String.class,session)).contains("单帧亮度");
+            assertThat(db.queryForObject("SELECT count(*) FROM capability_evidence WHERE account_id=? AND outcome<>'PENDING'",Integer.class,owner)).isZero();
+            assertThat(db.queryForObject("""
+                    SELECT count(*) FROM realtime_sessions s JOIN credit_reservations r ON r.request_id='realtime:'||s.id||':0'
+                    WHERE s.account_id=? AND s.mode='VIDEO' AND s.status='PAUSED' AND r.status='RELEASED'
+                    """,Integer.class,owner)).isEqualTo(2);
+        }
         assertThat(db.queryForObject("SELECT status FROM realtime_sessions WHERE id=? AND account_id=?", String.class, session, owner)).isEqualTo("COMPLETED");
         assertThat(db.queryForObject("SELECT report->>'summary' FROM diagnosis_reports WHERE account_id=? AND session_id=?", String.class, owner, session))
                 .isEqualTo("本地合成诊断已完成，能力仍待验证。");
