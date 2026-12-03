@@ -355,8 +355,8 @@ onBeforeUnmount(() => {
 .turn { display: grid; gap: .65rem; min-width: 0; }
 .bubble { min-width: 0; max-width: min(100%, 44rem); padding: .65rem .8rem; border-radius: .65rem; overflow-wrap: anywhere; }
 .user-bubble p, .mentor-sources p { white-space: pre-wrap; line-height: 1.65; }
-.user-bubble { justify-self: end; background: #e6eee3; border: 1px solid #d6e1d4; }
-.mentor-bubble { justify-self: start; background: #f6f7f2; border: 1px solid #dfe6dc; }
+.user-bubble { justify-self: end; background: #eee6f6; border: 1px solid #e1d5eb; }
+.mentor-bubble { justify-self: start; background: #f9f7f5; border: 1px solid #e9e3e6; }
 .mentor-sources { margin-top: .65rem; padding-top: .55rem; border-top: 1px solid var(--outline); font-size: .85rem; }
 .mentor-sources summary { cursor: pointer; color: var(--primary); }
 .mentor-sources ol { display: grid; gap: .55rem; padding-left: 1.3rem; margin: .65rem 0 0; }
@@ -365,8 +365,8 @@ onBeforeUnmount(() => {
 .turn-feedback { display: flex; justify-content: start; align-items: center; flex-wrap: wrap; gap: .4rem; color: var(--muted); font-size: .87rem; }
 .chat-notice { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin: 0 .9rem .7rem; }
 .chat-notice .notice { flex: 1 1 12rem; }
-.setup-notice { background: #eff1e7; color: var(--muted); }
-.composer { display: grid; gap: .55rem; border-top: 1px solid #dde6dc; padding: .8rem .9rem; }
+.setup-notice { background: #f4eff6; color: var(--muted); }
+.composer { display: grid; gap: .55rem; border-top: 1px solid var(--outline); padding: .8rem .9rem; }
 .composer textarea { resize: vertical; line-height: 1.55; }
 .composer-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
 .composer-actions span { margin-right: auto; font-size: .8rem; }

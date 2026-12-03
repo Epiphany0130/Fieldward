@@ -9,7 +9,7 @@ export function accountHome() {
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', redirect: { name: 'login' } },
+    { path: '/', name: 'home', component: () => import('./views/HomeView.vue'), meta: { title: 'AI 求职导师' } },
     { path: '/login', name: 'login', component: () => import('./views/AuthView.vue'), meta: { title: '登录' } },
     { path: '/register', name: 'register', component: () => import('./views/AuthView.vue'), meta: { title: '注册' } },
     { path: '/resume/edit', name: 'resume-draft', component: () => import('./views/ResumeDraftView.vue'), meta: { title: '简历制作', role: 'STUDENT' } },

@@ -44,7 +44,7 @@ async function submit() {
     <aside class="auth-intro">
       <div class="auth-intro-copy">
         <p class="auth-intro-title">从你的真实经历<br />开始求职</p>
-        <p>为实习和校招准备第一份简历。</p>
+        <p>上传简历，和 Mentor 一起准备实习与校招。</p>
       </div>
       <div class="auth-art" aria-hidden="true">
         <span></span><span></span><span></span>

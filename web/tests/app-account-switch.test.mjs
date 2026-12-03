@@ -24,7 +24,12 @@ test('actual App remounts routed view on account change and stale view stays det
   let mounts = 0, unmounts = 0, resolveOld
   const old = new Promise(resolve => { resolveOld = resolve })
   const view = Vue.defineComponent({ setup() { const id=account.value.id; mounts++; const value=Vue.ref(id); if(id==='1') old.then(() => value.value='stale'); return () => Vue.h('p', value.value) }, unmounted() { unmounts++ } })
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'jobs', component: view }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/', name: 'jobs', component: view },
+    { path: '/workspace', name: 'workspace', component: view },
+    { path: '/resume/edit', name: 'resume-draft', component: view },
+    { path: '/workspace/interview', name: 'interview-setup', component: view },
+  ] })
   const renderer = Vue.createRenderer({
     createElement: type => ({ type, children: [], props: {} }), createText: text => ({ text }), createComment: text => ({ text }),
     setText: (node, text) => { node.text = text }, setElementText: (node, text) => { node.text = text },
